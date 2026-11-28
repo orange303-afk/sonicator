@@ -99,7 +99,7 @@ The Windows acceptance installer is built with
 `packaging/windows/build-msi.ps1 -BuildDir build -OutputDir dist/0.4.0/learning-acceptance`:
 
 - `dist/0.4.0/learning-acceptance/SONICATOR-0.4.0-Windows-x64.msi`
-- sha256 `9dc16ce6a2ccbfb8b1eaa2f5e11d2e566296544b83b42610db5e9a093df430c4`
+- sha256 `75abfbc69ec8660322404dca6a82c801fe01f2c3fcf938c9bbdf63c92575fa59`
 
 The executable embeds `learning_model.json` (`learning_model.v1`, `minimumGroups`,
 `tagAcceptThreshold` are present in the binary) and starts without reading the contribution export.
