@@ -14,6 +14,9 @@ struct AutoFixture
         db = std::make_unique<Database>(t.dir.getChildFile("autotag.sqlite"));
         repo = std::make_unique<SampleRepository>(*db);
         repo->createTables();
+        // The shared classifier is process-wide; another test may have loaded the shipped model and
+        // the learning artifact. This fixture tests the rule path, so it starts from no prototypes.
+        AcousticClassifierService::getSharedAdaptiveClassifier().clear();
     }
     int64_t add(const juce::String& relative, int samples = 4410)
     {
