@@ -109,6 +109,10 @@ python packaging/make-source-bundle.py build dist
 
 The packager uses WiX **5.0.2** and its matching UI extension. The MSI is per-machine and supports
 feature selection, repair, same-version reinstall, major upgrade, downgrade refusal and uninstall.
+The welcome dialog uses a 164-pixel vertical plate built from `resources/branding/installer-big.png`;
+the top banner uses `resources/branding/installer-square.png` at its right edge. Both BMPs are
+generated at build time by `packaging/windows/make-installer-art.py` because WiX fixes their sizes
+(493×312 and 493×58) and the dialog text overlays the surface.
 The application goes under Program Files/SONICATOR; VST3 under Common Files/VST3/SONICATOR.vst3.
 ONNX and redistributable MSVC CRT DLLs are shipped app-locally in both loading directories.
 There is no global VC-redist installation custom action. Unsigned Windows installers/binaries

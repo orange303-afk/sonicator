@@ -40,6 +40,10 @@
     <ui:WixUI Id="WixUI_FeatureTree"/>
     <UIRef Id="WixUI_ErrorProgressText"/>
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)"/>
+    <!-- The dialog image is the vertical artwork cropped to WiX's 493x312 panel; the banner keeps
+         the same surface and carries the square mark at the right edge. -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmp)"/>
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmp)"/>
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Run the application first to create or update your library. Restart/rescan your DAW to find the VST3 plugin. This installer is unsigned."/>
   </Package>
 </Wix>
