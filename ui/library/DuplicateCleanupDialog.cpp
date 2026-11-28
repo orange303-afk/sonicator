@@ -465,6 +465,7 @@ void DuplicateCleanupDialog::timerCallback()
     cancel.setVisible(false);
     close.setVisible(true);
     resized();
+    resized();
     if (onFinished) onFinished(removed, linked, lastSummary);
     if (! problems.isEmpty())
         error.setTooltip(problems.joinIntoString("\n"));
@@ -479,12 +480,16 @@ void DuplicateCleanupDialog::resized()
     intro.setBounds(area.removeFromTop(38));
     area.removeFromTop(studio::spacingTight);
 
-    auto footer = dialogs::Surface::footerArea(getLocalBounds());
-    close.setBounds(footer.removeFromRight(110));
-    footer.removeFromRight(8);
-    cancel.setBounds(footer.removeFromRight(110));
-    footer.removeFromRight(8);
-    clean.setBounds(footer.removeFromRight(140));
+    auto footer = area.removeFromBottom(studio::iconButtonSize);
+    area.removeFromBottom(studio::spacingWide);
+    if (close.isVisible())
+        close.setBounds(footer.removeFromRight(110));
+    else
+    {
+        clean.setBounds(footer.removeFromRight(140));
+        footer.removeFromRight(studio::spacingTight);
+        cancel.setBounds(footer.removeFromRight(96));
+    }
 
     auto actionRow = area.removeFromBottom(studio::controlHeight);
     actionLabel.setBounds(actionRow.removeFromLeft(150));
@@ -498,11 +503,11 @@ void DuplicateCleanupDialog::resized()
     error.setBounds(area.removeFromBottom(22));
 
     auto lists = area;
-    auto left = lists.removeFromLeft(320);
+    auto left = lists.removeFromLeft(lists.getWidth() * 2 / 5);
     groupHeading.setBounds(left.removeFromTop(18));
     left.removeFromTop(4);
     groupList.setBounds(left);
-    lists.removeFromLeft(studio::spacingUnit);
+    lists.removeFromLeft(studio::spacing);
     memberHeading.setBounds(lists.removeFromTop(18));
     lists.removeFromTop(4);
     memberList.setBounds(lists);

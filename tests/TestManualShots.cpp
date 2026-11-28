@@ -426,7 +426,6 @@ TEST_CASE("Manual plates render from the real components", "[.manual-shots]")
 
         SplitDialog split({ shown }, settings, [](SplitOptions) { return true; });
         split.setLookAndFeel(&look);
-        split.setSize(560, 470);
         split.resized();
         juce::MessageManager::getInstance()->runDispatchLoopUntil(120);
         manual::capture(split, 2, "split.png");
@@ -434,7 +433,6 @@ TEST_CASE("Manual plates render from the real components", "[.manual-shots]")
 
         ExtractDialog extract({ shown }, settings, [](ExtractOptions) { return true; });
         extract.setLookAndFeel(&look);
-        extract.setSize(560, 380);
         extract.resized();
         juce::MessageManager::getInstance()->runDispatchLoopUntil(120);
         manual::capture(extract, 2, "extract.png");
@@ -485,7 +483,6 @@ TEST_CASE("Manual plates render from the real components", "[.manual-shots]")
         batch::BatchProcessingDialog dialog(prepared.batch,
                                             t.dir.getChildFile("batch-presets.json"));
         dialog.setLookAndFeel(&look);
-        dialog.setSize(1000, 660);
         dialog.resized();
         juce::MessageManager::getInstance()->runDispatchLoopUntil(200);
         manual::capture(dialog, 2, "batch.png");

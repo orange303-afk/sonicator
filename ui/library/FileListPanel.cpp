@@ -19,6 +19,26 @@ juce::String formatLengthText(const double seconds)
     out << juce::String(minutes).paddedLeft('0', 2) << ":" << juce::String(rest).paddedLeft('0', 2);
     return out;
 }
+juce::String formatFileSizeText(const int64_t bytes)
+{
+    if (bytes < 0) return "--";
+    if (bytes < 1024) return juce::String((int) bytes) + " B";
+    static const char* const units[] { "KB", "MB", "GB", "TB" };
+    double value = (double) bytes / 1024.0;
+    int unit = 0;
+    while (value >= 1024.0 && unit < 3) { value /= 1024.0; ++unit; }
+    // One decimal below 100 reads "9.8 MB" and "12.3 MB" at the same width. A round number and
+    // anything past 100 drop it: the decimal would only cost width. (JUCE takes 0 decimal places
+    // as "keep everything", so the whole case is rounded here rather than formatted there.)
+    if (value < 100.0 && std::abs(value - std::round(value)) > 0.049)
+        return juce::String(value, 1) + " " + units[unit];
+    return juce::String((int64_t) std::llround(value)) + " " + units[unit];
+}
+juce::String formatDateText(const int64_t millisecondsSinceEpoch)
+{
+    if (millisecondsSinceEpoch <= 0) return "--";
+    return juce::Time(millisecondsSinceEpoch).formatted("%Y-%m-%d");
+}
 juce::String sampleStatusText(const SampleRecord& r, bool ignored)
 {
     if (r.missing) return "Missing";
@@ -138,6 +158,9 @@ FileListPanel::FileListPanel()
     h.addColumn("GENRE",13,84,60,180);
     h.addColumn("FORMAT",2,66,48,120);
     h.addColumn("LENGTH",3,78,56,140);
+    // The file itself: how big it is and when it was created on disk.
+    h.addColumn("SIZE",14,80,60,120);
+    h.addColumn("CREATED",15,94,78,150);
     h.addColumn("RATE",4,78,56,140);
     h.addColumn("CH",5,56,40,80);
     h.addColumn("TAGS",7,130,70,350);
@@ -148,6 +171,16 @@ FileListPanel::FileListPanel()
     h.setStretchToFitActive(true);
     h.setSortColumnId(1,true);
 }
+void FileListPanel::resized()
+{
+    table.setBounds(getLocalBounds());
+    // TableListBox fits the columns before the list knows its final width, so the list can report an
+    // overflow for one layout step and flash a horizontal scrollbar while a divider drags the pane.
+    // Fitting again against the settled width leaves a bar only when the columns truly cannot fit.
+    table.getHeader().resizeAllColumnsToFit(table.getVisibleContentWidth());
+    table.setMinimumContentWidth(table.getHeader().getTotalWidth());
+}
+
 void FileListPanel::lookAndFeelChanged() { refreshTheme(); }
 void FileListPanel::refreshTheme()
 {
@@ -651,6 +684,8 @@ void FileListPanel::paintCell(juce::Graphics& g,int row,int col,int w,int h,bool
         case 5: value = stereoPartners.count(r.id) != 0 ? "L+R"
             : (r.numChannels > 0 ? juce::String(r.numChannels) : "--"); break;
         case 6: value = sampleStatusText(r, ignored); break;
+        case 14: value = formatFileSizeText(r.fileSize); break;
+        case 15: value = formatDateText(r.dateCreated); break;
     }
     g.setColour(isIncompatible(r.compatibility) || r.error.isNotEmpty()
         ? (theme::isDark ? juce::Colour(0xffff8b8b) : juce::Colour(0xffb3261e))

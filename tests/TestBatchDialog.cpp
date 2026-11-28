@@ -232,4 +232,19 @@ TEST_CASE("A running batch freezes configuration and preview controls", "[batch]
     REQUIRE(child<juce::TextButton>(dialog, "batchCancel")->isEnabled());
     dialog.setRunning(false);
     REQUIRE(child<juce::TextButton>(dialog, "batchStart")->isEnabled());
+
+    dialog.setSize(700, 400);
+    const auto* cancel = child<juce::TextButton>(dialog, "batchCancel");
+    const auto* setup = child<juce::TextButton>(dialog, "batchPreparePreview");
+    const auto* setupViewport = setup->findParentComponentOfClass<juce::Viewport>();
+    REQUIRE(setupViewport != nullptr);
+    REQUIRE(setupViewport->isVisible());
+    REQUIRE(dialog.getLocalBounds().contains(cancel->getBounds()));
+
+    dialog.showReport({});
+    REQUIRE_FALSE(setupViewport->isVisible());
+    REQUIRE_FALSE(child<juce::TextButton>(dialog, "batchStart")->isVisible());
+    const auto* report = child<juce::TextEditor>(dialog, "batchReport");
+    REQUIRE(report->isVisible());
+    REQUIRE_FALSE(report->getBounds().intersects(cancel->getBounds()));
 }

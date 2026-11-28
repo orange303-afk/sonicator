@@ -9,6 +9,7 @@
 #include "core/smart/AcousticClassifierService.h"
 #include "ui/shell/ThemedDialogs.h"
 #include <algorithm>
+#include <cmath>
 
 namespace sonicator {
 namespace {
@@ -600,6 +601,7 @@ void SettingsPanel::setDatabaseStatus(const juce::String& text, bool error)
     databaseStatus.setColour(juce::Label::textColourId, error
         ? (theme::isDark ? juce::Colour(0xffff8b8b) : juce::Colour(0xffb3261e)) : theme::muted);
     databaseStatus.setText(text, juce::dontSendNotification);
+    resized();
 }
 
 void SettingsPanel::lookAndFeelChanged()
@@ -846,8 +848,20 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
             control.setBounds(area.removeFromLeft(juce::jmin(220, area.getWidth())));
         });
     };
-    auto note = [&add](juce::Label& label, int height, int gapBefore)
+    auto note = [&add, width](juce::Label& label, int gapBefore)
     {
+        label.setMinimumHorizontalScale(1.0f);
+        label.setJustificationType(juce::Justification::topLeft);
+        const auto border = label.getBorderSize();
+        const auto font = label.getFont();
+        juce::AttributedString text;
+        text.append(label.getText(), font);
+        juce::TextLayout layout;
+        layout.createLayout(text, (float) juce::jmax(1, width - labelColumn - border.getLeftAndRight()));
+        const int lineHeight = (int) std::ceil(font.getHeight());
+        const int height = juce::jmax((int) std::ceil(layout.getHeight()),
+                                     juce::jmax(1, layout.getNumLines()) * lineHeight)
+                         + border.getTopAndBottom() + studio::spacingUnit;
         add(height, gapBefore, [&label](juce::Rectangle<int> area)
         {
             label.setBounds(area.withTrimmedLeft(labelColumn));
@@ -859,7 +873,7 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
     if (scaleLabel.isVisible()) row(scaleLabel, scaleBox, studio::spacingTight);
     section(languageHeading, studio::spacingSection);
     row(languageLabel, languageBox, studio::spacingTight);
-    note(languageNote, 34, 6);
+    note(languageNote, studio::spacingTight);
 
     if (libraryHeading.isVisible())
     {
@@ -870,9 +884,10 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
             databaseFieldBounds = area;
             databaseLabel.setBounds(area.reduced(0, 3));
         });
-        add(studio::controlHeight, 6, [this](juce::Rectangle<int> area)
+        const int actionIndent = width - labelColumn >= 344 ? labelColumn : 0;
+        add(studio::controlHeight, studio::spacingTight, [this, actionIndent](juce::Rectangle<int> area)
         {
-            auto right = area.withTrimmedLeft(labelColumn);
+            auto right = area.withTrimmedLeft(actionIndent);
             const auto width = (right.getWidth() - 16) / 3;
             moveDatabase.setBounds(right.removeFromLeft(width));
             right.removeFromLeft(8);
@@ -880,20 +895,20 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
             right.removeFromLeft(8);
             relocateDatabase.setBounds(right);
         });
-        add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)
+        add(studio::controlHeight, studio::spacingTight, [this, actionIndent](juce::Rectangle<int> area)
         {
-            backupDatabase.setBounds(area.withTrimmedLeft(labelColumn).removeFromLeft(180));
+            backupDatabase.setBounds(area.withTrimmedLeft(actionIndent).removeFromLeft(180));
         });
-        note(libraryNote, 36, 6);
-        note(databaseStatus, 22, 2);
-        add(26, 6, [this](juce::Rectangle<int> area)
+        note(libraryNote, studio::spacingTight);
+        if (databaseStatus.getText().isNotEmpty()) note(databaseStatus, studio::spacingUnit);
+        add(studio::controlHeight, studio::spacing, [this](juce::Rectangle<int> area)
         {
             auto right = area.withTrimmedLeft(labelColumn);
-            spectrumCacheToggle.setBounds(right.removeFromLeft(220));
-            right.removeFromLeft(8);
-            clearSpectrumCache.setBounds(right.removeFromLeft(120));
+            clearSpectrumCache.setBounds(right.removeFromRight(112));
+            right.removeFromRight(studio::spacingTight);
+            spectrumCacheToggle.setBounds(right);
         });
-        note(spectrumCacheNote, 24, 2);
+        note(spectrumCacheNote, studio::spacingUnit);
     }
 
     // Search behaviour is not a catalog control, so the plugin window shows it too: typing in the
@@ -901,17 +916,17 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
     section(searchHeading, studio::spacingSection);
     add(26, studio::spacingTight, [this](juce::Rectangle<int> area)
     { searchHistoryOnClickToggle.setBounds(area.withTrimmedLeft(labelColumn)); });
-    note(searchHistoryNote, 52, 2);
+    note(searchHistoryNote, studio::spacingUnit);
 
     section(tagsHeading, studio::spacingSection);
     add(26, studio::spacingTight, [this](juce::Rectangle<int> area)
     { roundTagMenuToggle.setBounds(area.withTrimmedLeft(labelColumn)); });
-    note(roundTagMenuNote, 52, 2);
+    note(roundTagMenuNote, studio::spacingUnit);
 
     section(editingHeading, studio::spacingSection);
     add(26, studio::spacingTight, [this](juce::Rectangle<int> area)
     { alwaysOverwriteToggle.setBounds(area.withTrimmedLeft(labelColumn)); });
-    note(alwaysOverwriteNote, 58, 2);
+    note(alwaysOverwriteNote, studio::spacingUnit);
     add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)
     {
         overwriteDisposalLabel.setBounds(area.removeFromLeft(labelColumn));
@@ -921,16 +936,16 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
     section(workspaceHeading, studio::spacingSection);
     add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)
     { resetLayout.setBounds(area.withTrimmedLeft(labelColumn).removeFromLeft(200)); });
-    note(workspaceNote, 36, 2);
+    note(workspaceNote, studio::spacingUnit);
 
     if (contributeDataToggle.isVisible())
     {
         section(privacyHeading, studio::spacingSection);
         add(26, studio::spacingTight, [this](juce::Rectangle<int> area)
         { contributeDataToggle.setBounds(area.withTrimmedLeft(labelColumn)); });
-        note(contributionNote, 34, 4);
+        note(contributionNote, studio::spacingUnit);
         if (contributionStatus.isVisible())
-            note(contributionStatus, 34, 2);
+            note(contributionStatus, studio::spacingUnit);
         add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)
         {
             auto right = area.withTrimmedLeft(labelColumn);
@@ -1117,5 +1132,6 @@ void SettingsPanel::refreshSpectrumCacheNote()
     spectrumCacheNote.setText("Spectral cache: " + juce::String(spectrumCacheFileCount(folder))
         + " file(s), " + juce::String(megabytes, 1) + " MB. A cached file opens instantly; "
         "changing a file drops its entry.", juce::dontSendNotification);
+    if (getWidth() > 0) resized();
 }
 } // namespace sonicator

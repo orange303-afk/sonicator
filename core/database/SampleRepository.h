@@ -104,6 +104,11 @@ public:
     bool symlinkFlagsComplete() const;
     // Used by duplicate cleanup: a replaced copy becomes a link, a restored one stops being one.
     void setSymlinkFlags(const juce::StringArray& paths, bool link);
+    // Reads each file's own creation time into samples.created for rows that are still zero: a
+    // catalog written before the column existed, or a file that has been reanalysed since. One pass
+    // in id order with the same chunked transactions as the symlink pass; false when cancelled.
+    bool refreshCreatedDates(const std::function<bool()>& cancel = {});
+    bool createdDatesComplete() const;
     void setMissing(const std::vector<int64_t>& ids);
     int count(bool includeIgnored = false) const;
     int countInFolder(const juce::String& folder, bool includeDiscContents = true) const;

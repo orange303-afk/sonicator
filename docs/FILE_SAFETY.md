@@ -73,8 +73,9 @@ LIBRARY menu, where it stays reachable on narrow windows). It hides rows whose p
 link, including copies replaced by links in duplicate cleanup. `samples.is_link` is written when a
 file is analysed and by the cleanup itself; a catalog written before that column existed gets one
 background pass over its paths the first time the option is enabled, with progress in the status
-line. The column is additive: the catalog schema version is not raised, so an older 0.1.x build can
-still open the same catalog and simply ignores the column.
+line. The column is additive: it raised no schema version of its own, so a 0.2.x build that knows
+`samples.is_link` opens the same catalog and a build that predates it simply ignores the column. (The
+current schema is 21; that number comes from `samples.created`, not from this column.)
 
 ## Replaced originals: Trash or permanent
 

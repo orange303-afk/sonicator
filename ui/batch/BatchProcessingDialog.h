@@ -64,9 +64,9 @@ private:
     std::vector<ProcessStep> steps;
     std::vector<juce::String> presetIds;
     std::vector<std::unique_ptr<StepRow>> rows;
-    juce::Label title, summary, phase, reportLabel, previewLabel, destinationLabel;
-    juce::Viewport stepsViewport;
-    juce::Component stepsContent;
+    juce::Label title, summary, phase, reportLabel, stepsLabel, outputLabel, previewLabel;
+    juce::Component setupContent, stepsContent;
+    juce::Viewport setupViewport, stepsViewport;
     juce::TextButton addStepButton { "Add step" }, presetBoxButton { "Preset..." };
     juce::ComboBox presetBox;
     juce::TextButton savePresetButton { "Save preset" }, deletePresetButton { "Delete preset" };

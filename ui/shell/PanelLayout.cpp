@@ -63,7 +63,11 @@ PanelLayoutBounds computePanelLayout(juce::Rectangle<int> workspace, const Panel
         // Shrink the two sides in proportion to how far each is above its own minimum. If even the
         // minimums do not fit, every panel takes a share of what is left.
         out.compact = true;
-        const int sideBudget = available - juce::jmin(minLibraryWidth, juce::jmax(1, available / 3));
+        const bool minimumsFit = available >= minLibraryWidth
+            + juce::jmin(folders, minFoldersWidth) + juce::jmin(analysis, minAnalysisWidth);
+        const int libraryWidth = minimumsFit ? minLibraryWidth
+            : juce::jmin(minLibraryWidth, juce::jmax(1, available / 3));
+        const int sideBudget = available - libraryWidth;
         if (folders + analysis > sideBudget && sideBudget > 0)
         {
             const int overflow = folders + analysis - sideBudget;

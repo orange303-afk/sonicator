@@ -282,6 +282,8 @@ private:
     std::future<FolderGenreAssignment> folderGenreWork;
     std::future<bool> symlinkFlagWork;
     std::atomic<bool> cancelSymlinkFlags { false };
+    std::future<bool> createdDateWork;
+    std::atomic<bool> cancelCreatedDates { false };
     // Catalog rows for cleaned duplicates are removed off the message thread; the timer reloads.
     std::future<void> cleanupCatalogWork;
     juce::String pendingCleanupSummary;
@@ -353,6 +355,10 @@ private:
     PanelSplitter foldersDivider { PanelSplitter::Axis::columns, "folders" };
     PanelSplitter analysisDivider { PanelSplitter::Axis::columns, "analysis" };
     PanelSplitter previewDivider { PanelSplitter::Axis::rows, "preview" };
+    // The panel rectangles the last layout produced. A drag of a splitter or a window resize repaints
+    // the whole window: Windows otherwise keeps the pixels a panel vacated when the message loop is
+    // busy, which are visible as torn dark strips along the panel edges.
+    std::vector<juce::Rectangle<int>> lastPanelRects;
     int dragBaseFolders = 0, dragBaseAnalysis = 0, dragBasePreview = 0;
     void timerCallback() override;
     void darkModeSettingChanged() override;
@@ -455,6 +461,10 @@ private:
     // catalog was written before the flag existed. Polled by the main timer.
     void startSymlinkFlagRefresh();
     void finishSymlinkFlagRefresh();
+    // One pass that reads the filesystem creation time for rows written before samples.created
+    // existed. Started by the main timer once the catalog is idle; polled by the same timer.
+    void startCreatedDateRefresh();
+    void finishCreatedDateRefresh();
     void setIgnoreSymlinks(bool enabled);
     void finishCleanupCatalogUpdate();
     void showFavoriteContextMenu(const juce::String& path, juce::Point<int> screenPosition);

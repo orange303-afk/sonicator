@@ -379,21 +379,22 @@ TEST_CASE("Analysis notes are drawn in the muted colour", "[ui][studio]")
              + std::abs((int) a.getGreen() - (int) b.getGreen())
              + std::abs((int) a.getBlue() - (int) b.getBlue());
     };
-    int glyphs = 0;
-    long long toMuted = 0, toBlack = 0;
+    // The card paints its own panel surface, so the stroke's core is the pixel furthest from it;
+    // antialiased edges blend into the surface and would only dilute the measurement.
+    int strongest = 0;
+    juce::Colour ink = theme::panel;
     for (int y = 0; y < image.getHeight(); ++y)
         for (int x = 0; x < image.getWidth(); ++x)
         {
             const auto pixel = image.getPixelAt(x, y);
-            if (pixel.getAlpha() < 100) continue;       // the card paints no background
-            ++glyphs;
-            toMuted += distance(pixel, theme::muted);
-            toBlack += distance(pixel, juce::Colours::black);
+            if (pixel.getAlpha() < 100) continue;
+            const auto fromPanel = distance(pixel, theme::panel);
+            if (fromPanel > strongest) { strongest = fromPanel; ink = pixel; }
         }
-    REQUIRE(glyphs > 0);
-    // Every glyph must be recognisably the muted token, not the default black of an unset colour.
-    REQUIRE(toMuted / glyphs < toBlack / glyphs);
-    REQUIRE(toMuted / glyphs < 80);
+    REQUIRE(strongest > 40);
+    // The note's ink must be the muted token, not the default black of an unset colour.
+    REQUIRE(distance(ink, theme::muted) < distance(ink, juce::Colours::black));
+    REQUIRE(distance(ink, theme::muted) < 40);
 }
 
 TEST_CASE("The analysis meta line wraps in a narrow panel", "[ui][studio]")
@@ -471,7 +472,13 @@ TEST_CASE("A batch selection sizes the analysis card to its content", "[ui][stud
     auto* card = dynamic_cast<AnalysisCard*>(findDescendantWithID(app, "analysisDetails"));
     REQUIRE(card != nullptr);
     REQUIRE(card->content().stats.empty());
-    REQUIRE(card->getHeight() == card->preferredHeight(card->getWidth()));
+    // The card owns the whole column, so the empty area below its last row is its surface.
+    REQUIRE(card->getHeight() >= card->preferredHeight(card->getWidth()));
+    auto* column = card->getParentComponent();
+    while (column != nullptr && dynamic_cast<juce::Viewport*>(column) == nullptr)
+        column = column->getParentComponent();
+    REQUIRE(column != nullptr);
+    REQUIRE(card->getHeight() == juce::jmax(column->getHeight(), card->preferredHeight(card->getWidth())));
 }
 
 TEST_CASE("The search field keeps its placeholder hint", "[ui][studio]")

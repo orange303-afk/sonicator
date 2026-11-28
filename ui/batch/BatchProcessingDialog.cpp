@@ -121,16 +121,20 @@ public:
     }
     void resized() override
     {
-        auto area = getLocalBounds().reduced(2);
+        using studio::spacingUnit;
+        auto area = getLocalBounds();
         enabled.setBounds(area.removeFromLeft(46));
         typeBox.setBounds(area.removeFromLeft(150));
-        parameters.setBounds(area.removeFromLeft(140));
-        area.removeFromLeft(4);
-        auto buttons = area.removeFromRight(230);
-        removeButton.setBounds(buttons.removeFromRight(58));
-        duplicateButton.setBounds(buttons.removeFromRight(78));
-        down.setBounds(buttons.removeFromRight(44));
-        up.setBounds(buttons.removeFromRight(44));
+        area.removeFromLeft(spacingUnit);
+        removeButton.setBounds(area.removeFromRight(68));
+        area.removeFromRight(spacingUnit);
+        duplicateButton.setBounds(area.removeFromRight(84));
+        area.removeFromRight(spacingUnit);
+        down.setBounds(area.removeFromRight(52));
+        area.removeFromRight(spacingUnit);
+        up.setBounds(area.removeFromRight(44));
+        area.removeFromRight(studio::spacing);
+        parameters.setBounds(area);
     }
 private:
     int index;
@@ -299,8 +303,6 @@ BatchProcessingDialog::BatchProcessingDialog(PreparedBatch prepared, juce::File 
                 }
             });
     };
-    addAndMakeVisible(destinationLabel);
-
     addAndMakeVisible(previewSource);
     for (size_t i = 0; i < batch.sources.size(); ++i)
         previewSource.addItem(batch.sources[i].path.getFileName(), (int) i + 1);
@@ -312,13 +314,28 @@ BatchProcessingDialog::BatchProcessingDialog(PreparedBatch prepared, juce::File 
     playWet.onClick = [this] { if (onPlayPreview && wetFile.existsAsFile()) onPlayPreview(wetFile, true); };
     stopPreview.onClick = [this] { if (onStopPreview) onStopPreview(); };
     playDry.setEnabled(false); playWet.setEnabled(false);
-    addAndMakeVisible(previewLabel);
-    previewLabel.setColour(juce::Label::textColourId, theme::muted);
+    stepsLabel.setText("PROCESSING STEPS", juce::dontSendNotification);
+    outputLabel.setText("OUTPUT", juce::dontSendNotification);
+    previewLabel.setText("PREVIEW", juce::dontSendNotification);
+    for (auto* heading : { &stepsLabel, &outputLabel, &previewLabel })
+    {
+        heading->setFont(studio::sectionFont());
+        heading->setColour(juce::Label::textColourId, theme::muted);
+        addAndMakeVisible(*heading);
+    }
     addAndMakeVisible(previewStatus);
     previewStatus.setColour(juce::Label::textColourId, theme::muted);
     previewStatus.setFont(fonts::font(12.0f));
 
-    addAndMakeVisible(progressBar);
+    // Only the setup scrolls; the source summary and job actions stay in view.
+    const auto setupControls = getChildren();
+    for (auto* control : setupControls)
+        if (control != &title && control != &summary)
+            setupContent.addAndMakeVisible(control);
+    setupViewport.setViewedComponent(&setupContent, false);
+    addAndMakeVisible(setupViewport);
+
+    addChildComponent(progressBar);
     progressBar.setPercentageDisplay(false);
     addAndMakeVisible(phase);
     phase.setColour(juce::Label::textColourId, theme::muted);
@@ -351,7 +368,7 @@ BatchProcessingDialog::BatchProcessingDialog(PreparedBatch prepared, juce::File 
     rebuildSteps();
     updateOutputControls();
     refreshFooter();
-    setSize(1000, 840);
+    setSize(848, 644);
     startTimerHz(4);
 }
 
@@ -383,13 +400,63 @@ void BatchProcessingDialog::paint(juce::Graphics& g)
 
 void BatchProcessingDialog::resized()
 {
+    using namespace studio;
     auto area = dialogs::Surface::contentArea(getLocalBounds());
-    dialogs::Surface::titleArea(getLocalBounds());
     title.setBounds(area.removeFromTop(26));
     summary.setBounds(area.removeFromTop(22));
-    area.removeFromTop(4);
+    area.removeFromTop(spacing);
 
-    auto presetRow = area.removeFromTop(30);
+    auto footer = area.removeFromBottom(iconButtonSize);
+    area.removeFromBottom(spacing);
+    cancelButton.setBounds(footer.removeFromRight(104));
+    if (! reportShown)
+    {
+        footer.removeFromRight(spacingTight);
+        startButton.setBounds(footer.removeFromRight(112));
+    }
+    if (running)
+    {
+        auto progressArea = footer.removeFromLeft(120);
+        progressBar.setBounds(progressArea.withSizeKeepingCentre(progressArea.getWidth(), 12));
+        footer.removeFromLeft(spacingTight);
+    }
+    footer.removeFromRight(spacing);
+    phase.setBounds(footer);
+
+    setupViewport.setVisible(! reportShown);
+    if (reportShown)
+    {
+        reportLabel.setBounds(area.removeFromTop(24));
+        area.removeFromTop(spacingUnit);
+        auto buttons = area.removeFromBottom(controlHeight);
+        area.removeFromBottom(spacingTight);
+        reportText.setBounds(area);
+        exportReport.setBounds(buttons.removeFromLeft(132));
+        buttons.removeFromLeft(spacingTight);
+        openFolder.setBounds(buttons.removeFromLeft(152));
+        buttons.removeFromLeft(spacingTight);
+        scanNewFiles.setBounds(buttons.removeFromLeft(132));
+        return;
+    }
+
+    constexpr int wideSetupWidth = 788;
+    constexpr int minimumSetupWidth = 680;
+    constexpr int wideSetupHeight = 496;
+    setupViewport.setBounds(area);
+    const int scrollbar = setupViewport.getScrollBarThickness();
+    const bool compact = area.getWidth() < wideSetupWidth
+        || (area.getHeight() < wideSetupHeight && area.getWidth() - scrollbar < wideSetupWidth);
+    const int setupHeight = wideSetupHeight + (compact ? controlHeight + spacingTight : 0);
+    const bool needsVerticalBar = setupHeight > area.getHeight()
+        || (minimumSetupWidth > area.getWidth() && setupHeight > area.getHeight() - scrollbar);
+    setupContent.setSize(juce::jmax(minimumSetupWidth,
+                                  area.getWidth() - (needsVerticalBar ? scrollbar : 0)),
+                         setupHeight);
+    area = setupContent.getLocalBounds();
+
+    stepsLabel.setBounds(area.removeFromTop(20));
+    area.removeFromTop(spacingUnit);
+    auto presetRow = area.removeFromTop(controlHeight);
     presetBox.setBounds(presetRow.removeFromLeft(190));
     presetRow.removeFromLeft(6);
     addStepButton.setBounds(presetRow.removeFromLeft(96));
@@ -397,13 +464,19 @@ void BatchProcessingDialog::resized()
     savePresetButton.setBounds(presetRow.removeFromLeft(100));
     presetRow.removeFromLeft(6);
     deletePresetButton.setBounds(presetRow.removeFromLeft(104));
-    stepsViewport.setBounds(area.removeFromTop(150));
+    area.removeFromTop(spacingTight);
+    constexpr int stepPitch = 36;
+    constexpr int visibleSteps = 4;
+    stepsViewport.setBounds(area.removeFromTop(stepPitch * visibleSteps));
+    const int stepsWidth = stepsViewport.getWidth()
+        - ((int) rows.size() > visibleSteps ? stepsViewport.getScrollBarThickness() : 0);
+    stepsContent.setSize(stepsWidth, juce::jmax(1, (int) rows.size() * stepPitch));
     for (int i = 0; i < (int) rows.size(); ++i)
-        rows[(size_t) i]->setBounds(0, i * 36, stepsViewport.getMaximumVisibleWidth() - 8, 34);
-    stepsContent.setSize(stepsViewport.getMaximumVisibleWidth() - 8,
-                         std::max(1, (int) rows.size() * 36));
-    area.removeFromTop(6);
+        rows[(size_t) i]->setBounds(0, i * stepPitch, stepsWidth, controlHeight);
+    area.removeFromTop(spacing);
 
+    outputLabel.setBounds(area.removeFromTop(20));
+    area.removeFromTop(spacingUnit);
     auto output = area.removeFromTop(30);
     wavToggle.setBounds(output.removeFromLeft(58));
     wavDepth.setBounds(output.removeFromLeft(120));
@@ -419,15 +492,22 @@ void BatchProcessingDialog::resized()
     auto lossy = area.removeFromTop(30);
     mp3Toggle.setBounds(lossy.removeFromLeft(58));
     mp3Mode.setBounds(lossy.removeFromLeft(86));
+    lossy.removeFromLeft(spacingUnit);
     mp3Bitrate.setBounds(lossy.removeFromLeft(96));
+    lossy.removeFromLeft(spacingUnit);
     mp3VbrQuality.setBounds(lossy.removeFromLeft(80));
     lossy.removeFromLeft(10);
     oggToggle.setBounds(lossy.removeFromLeft(58));
     oggQuality.setBounds(lossy.removeFromLeft(100));
-    lossy.removeFromLeft(10);
-    rateBox.setBounds(lossy.removeFromLeft(140));
-    lossy.removeFromLeft(6);
-    channelBox.setBounds(lossy.removeFromLeft(130));
+    auto conversion = lossy.withTrimmedLeft(spacingTight);
+    if (compact)
+    {
+        area.removeFromTop(spacingTight);
+        conversion = area.removeFromTop(controlHeight);
+    }
+    rateBox.setBounds(conversion.removeFromLeft(140));
+    conversion.removeFromLeft(spacingTight);
+    channelBox.setBounds(conversion.removeFromLeft(130));
     area.removeFromTop(6);
     auto row2 = area.removeFromTop(30);
     ditherBox.setBounds(row2.removeFromLeft(160));
@@ -439,45 +519,25 @@ void BatchProcessingDialog::resized()
     auto row3 = area.removeFromTop(30);
     nextToSources.setBounds(row3.removeFromLeft(200));
     row3.removeFromLeft(6);
-    outputFolder.setBounds(row3.removeFromLeft(std::max(120, row3.getWidth() - 90)));
     browseFolder.setBounds(row3.removeFromRight(84));
+    row3.removeFromRight(spacingTight);
+    outputFolder.setBounds(row3);
 
-    area.removeFromTop(6);
-    previewLabel.setText("Preview", juce::dontSendNotification);
+    area.removeFromTop(spacing);
     previewLabel.setBounds(area.removeFromTop(20));
+    area.removeFromTop(spacingUnit);
     auto previewRow = area.removeFromTop(30);
     previewSource.setBounds(previewRow.removeFromLeft(180));
     previewRow.removeFromLeft(6);
     preparePreview.setBounds(previewRow.removeFromLeft(120));
     previewRow.removeFromLeft(6);
     playDry.setBounds(previewRow.removeFromLeft(90));
+    previewRow.removeFromLeft(spacingUnit);
     playWet.setBounds(previewRow.removeFromLeft(100));
+    previewRow.removeFromLeft(spacingUnit);
     stopPreview.setBounds(previewRow.removeFromLeft(70));
     area.removeFromTop(2);
-    previewStatus.setBounds(area.removeFromTop(34));
-
-    auto footer = dialogs::Surface::footerArea(getLocalBounds());
-    cancelButton.setBounds(footer.removeFromRight(110));
-    footer.removeFromRight(8);
-    startButton.setBounds(footer.removeFromRight(100));
-    footer.removeFromRight(12);
-    progressBar.setBounds(footer.removeFromLeft(150));
-    footer.removeFromLeft(8);
-    phase.setBounds(footer);
-
-    if (reportShown)
-    {
-        auto reportArea = getLocalBounds().withTrimmedTop(150).withTrimmedBottom(60).reduced(24);
-        reportLabel.setBounds(reportArea.removeFromTop(20));
-        auto buttons = reportArea.removeFromBottom(30);
-        exportReport.setBounds(buttons.removeFromLeft(130));
-        buttons.removeFromLeft(8);
-        openFolder.setBounds(buttons.removeFromLeft(150));
-        buttons.removeFromLeft(8);
-        scanNewFiles.setBounds(buttons.removeFromLeft(130));
-        reportArea.removeFromTop(4);
-        reportText.setBounds(reportArea);
-    }
+    previewStatus.setBounds(area);
 }
 
 void BatchProcessingDialog::rebuildSteps()
@@ -770,6 +830,10 @@ void BatchProcessingDialog::setRunning(bool value)
     running = value;
     finished = false;
     reportShown = false;
+    for (auto* control : std::array<juce::Component*, 5> {
+             &reportLabel, &reportText, &exportReport, &openFolder, &scanNewFiles })
+        control->setVisible(false);
+    startButton.setVisible(true);
     const bool enabled = ! value;
     for (auto& row : rows) row->setEnabled(enabled);
     juce::Component* controls[] { &addStepButton, &presetBox, &savePresetButton,
@@ -784,6 +848,7 @@ void BatchProcessingDialog::setRunning(bool value)
     startButton.setEnabled(! value && canStart());
     cancelButton.setButtonText(value ? "Cancel job" : "Cancel");
     progressBar.setVisible(value);
+    resized();
     repaint();
 }
 
@@ -811,6 +876,8 @@ void BatchProcessingDialog::showReport(const Report& result)
     scanNewFiles.setVisible(result.completed > 0);
     cancelButton.setButtonText("Close");
     startButton.setEnabled(false);
+    startButton.setVisible(false);
+    progressBar.setVisible(false);
     phase.setText("Finished: " + juce::String(result.completed) + " completed, "
                       + juce::String(result.failed) + " failed, "
                       + juce::String(result.skipped) + " skipped",

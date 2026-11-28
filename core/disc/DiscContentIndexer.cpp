@@ -54,6 +54,8 @@ SampleRecord makeRow(const juce::File& image, const DiscEntry& entry, const juce
                       : (extension.isNotEmpty() ? extension.toUpperCase() : juce::String("AUDIO"));
     row.fileSize = (int64_t) entry.declaredBytes;
     row.dateModified = image.getLastModificationTime().toMilliseconds();
+    // A member inherits the container's dates: the image is the file that exists on disk.
+    row.dateCreated = image.getCreationTime().toMilliseconds();
     row.dateAnalyzed = juce::Time::currentTimeMillis();
     row.duration = 0; row.sampleRate = 0; row.bitsPerSample = 0; row.numChannels = 0;
     row.version = metadataOnlyVersion;

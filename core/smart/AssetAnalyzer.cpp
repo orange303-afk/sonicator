@@ -41,6 +41,7 @@ SampleRecord analyzeMetadataAsset(const juce::File& file, CancelCheck cancel)
     r.format = file.getFileExtension().trimCharactersAtStart(".").toUpperCase();
     r.fileSize = file.getSize();
     r.dateModified = file.getLastModificationTime().toMilliseconds();
+    r.dateCreated = file.getCreationTime().toMilliseconds();
     r.dateAnalyzed = juce::Time::currentTimeMillis();
     r.version = metadataOnlyVersion;
     if (file.hasFileExtension("repatch"))

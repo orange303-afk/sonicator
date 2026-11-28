@@ -11,7 +11,8 @@ struct Tag
     bool builtin = false;
     int sampleCount = 0;
 };
-enum class LibrarySort { Name, Format, Duration, Rate, Channels, Status, Type, Bpm, Key, Genre };
+enum class LibrarySort { Name, Format, Duration, Rate, Channels, Status, Type, Bpm, Key, Genre,
+                         Size, Created };
 struct LibraryFilter
 {
     juce::String text;

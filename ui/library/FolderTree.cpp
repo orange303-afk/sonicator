@@ -80,8 +80,13 @@ private:
 FolderTree::FolderTree()
 {
     addAndMakeVisible(tree); tree.setRootItemVisible(true); tree.setMultiSelectEnabled(false);
-    tree.setColour(juce::TreeView::backgroundColourId,juce::Colours::transparentBlack); tree.setDefaultOpenness(false);
+    // The tree owns its surface: the empty rows under the items are painted here, not by the panel
+    // behind, so the area can never keep stale pixels after a splitter drag.
+    tree.setColour(juce::TreeView::backgroundColourId,theme::panel); tree.setDefaultOpenness(false);
     tree.setIndentSize(14); tree.setWantsKeyboardFocus(true);
+    // Names are elided, never scrolled sideways. Without this a drag of the panel divider leaves the
+    // viewport one frame behind the new width and its horizontal scrollbar blinks in and out.
+    if (auto* viewport = tree.getViewport()) viewport->setScrollBarsShown(true, false);
 }
 FolderTree::~FolderTree() { tree.setRootItem(nullptr); }
 void FolderTree::resized() { tree.setBounds(getLocalBounds()); }
@@ -125,7 +130,7 @@ bool FolderTree::selectPath(juce::TreeViewItem& parent, const juce::String& path
 }
 void FolderTree::lookAndFeelChanged()
 {
-    tree.setColour(juce::TreeView::backgroundColourId,juce::Colours::transparentBlack);
+    tree.setColour(juce::TreeView::backgroundColourId,theme::panel);
     tree.repaint();
 }
 void FolderTree::refresh(SampleRepository& repo)

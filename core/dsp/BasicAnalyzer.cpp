@@ -19,6 +19,7 @@ SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) 
     }
     r.format = file.getFileExtension().trimCharactersAtStart(".").toUpperCase();
     r.fileSize = file.getSize(); r.dateModified = file.getLastModificationTime().toMilliseconds();
+    r.dateCreated = file.getCreationTime().toMilliseconds();
     r.error = validateContainer(file, &r.compatibility);
     if (r.error.isNotEmpty()) return r;
     juce::AudioFormatManager formats; registerSonicatorFormats(formats);

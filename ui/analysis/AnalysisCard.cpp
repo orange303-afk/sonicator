@@ -175,5 +175,10 @@ void AnalysisCard::resized()
     }
 }
 
-void AnalysisCard::paint(juce::Graphics&) {}
+void AnalysisCard::paint(juce::Graphics& g)
+{
+    // The card covers the whole analysis column, so it paints the space below its last row itself:
+    // a repaint the window drops can then never show a stale strip there.
+    g.fillAll(theme::panel);
+}
 } // namespace sonicator

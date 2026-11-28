@@ -14,6 +14,11 @@ juce::String sampleStatusText(const SampleRecord&, bool ignored);
 // LENGTH cell. Under a minute keeps the two decimals a short sample is compared by; longer files
 // read as mm:ss or hh:mm:ss, because a sound designer manages minutes and hours, not 423.75 s.
 juce::String formatLengthText(double seconds);
+// SIZE cell. Bytes under 1 KB stay exact; above that one decimal in the unit the file is compared
+// by, so "9.8 MB" and "12.3 MB" hold the same width as the user scrolls.
+juce::String formatFileSizeText(int64_t bytes);
+// CREATED cell. The file's own creation time in local time; 0 means it has not been read yet.
+juce::String formatDateText(int64_t millisecondsSinceEpoch);
 class FileListPanel final : public juce::Component, public juce::TableListBoxModel
 {
 public:
@@ -68,7 +73,7 @@ public:
     void cellClicked(int row,int column,const juce::MouseEvent&) override;
     void cellDoubleClicked(int row,int column,const juce::MouseEvent&) override;
     void returnKeyPressed(int row) override;
-    void resized() override { table.setBounds(getLocalBounds()); }
+    void resized() override;
     void lookAndFeelChanged() override;
     void refreshTheme();
     std::function<void(const SampleRecord&)> onSelected;

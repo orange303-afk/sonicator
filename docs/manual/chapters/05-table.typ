@@ -24,6 +24,8 @@
     ("Genre", "Manual or automatic genre. A manual value is preferred; the Analysis panel names the source."),
     ("Format", "Container extension, lower case."),
     ("Length", "Duration measured from the audio."),
+    ("Size", "The file on disk: bytes, then KB or MB with one decimal."),
+    ("Created", "The file's own creation date on disk, in local time. `--` until the catalog has read it."),
     ("Rate", "Sample rate in kHz."),
     ("CH", "Channel count."),
     ("Tags", "Every tag on the file as a coloured dot and name. Alt-click a tag here to remove it from the file."),
@@ -41,7 +43,9 @@ know. The difference matters: an unknown key is honest, a missing key has not be
 
 Clicking a header sorts the whole result, not the current page. Clicking again reverses it. Sorting
 by Type, BPM, Key or Genre runs in SQL over the catalog, with unknown values last in both directions
-and a stable id tie-break, so a page never shows a random subset of equals.
+and a stable id tie-break, so a page never shows a random subset of equals. Size and Created sort the
+same way; rows whose creation date has not been read yet stay together at the end instead of
+pretending to be the oldest files.
 
 The page menu offers 100, 1 000, 10 000 and *All*. With *All*, the table is virtualized: only
 matching ids are prepared, and records are fetched in small blocks around the viewport. That is how a

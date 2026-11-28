@@ -14,7 +14,7 @@
 #include <variant>
 namespace sonicator {
 namespace {
-constexpr auto columns = "id,path,name,hash,format,error,size,modified,analyzed,duration,rate,bits,channels,version,peak,rms,centroid,rolloff,flatness,missing,starred,compatibility,container_path,disc_entry,disc_parent,disc_partner,disc_path,is_link";
+constexpr auto columns = "id,path,name,hash,format,error,size,modified,analyzed,duration,rate,bits,channels,version,peak,rms,centroid,rolloff,flatness,missing,starred,compatibility,container_path,disc_entry,disc_parent,disc_partner,disc_path,is_link,created";
 constexpr int schemaVersion = catalogSchemaVersion;
 // Tag history started at schema 15 and must not follow later database bumps.
 constexpr int tagHistorySchemaVersion = 15;
@@ -33,6 +33,7 @@ SampleRecord read(const detail::Statement& s)
     r.containerPath = s.text(22); r.discEntry = s.text(23); r.discParent = s.text(24);
     r.discPartner = s.text(25); r.discPath = s.text(26);
     r.isLink = s.integer(27) != 0;
+    r.dateCreated = s.integer(28);
     return r;
 }
 struct StandardTag { const char* name; uint32_t colour; };
@@ -252,6 +253,12 @@ juce::String orderBy(LibrarySort sort, bool ascending)
         case LibrarySort::Duration: column = "samples.duration"; break;
         case LibrarySort::Rate:     column = "samples.rate"; break;
         case LibrarySort::Channels: column = "samples.channels"; break;
+        case LibrarySort::Size:     column = "samples.size"; break;
+        // A catalog row written before the column existed has 0; those rows stay together at the
+        // bottom of an ascending sort instead of pretending to be the oldest files on disk.
+        case LibrarySort::Created:
+            return juce::String("(samples.created<=0) ASC, samples.created ")
+                 + (ascending ? "ASC" : "DESC") + ", samples.id ASC";
         case LibrarySort::Status:   column = "samples.error COLLATE NOCASE"; break;
         // Schema 18 keeps the resolved values on the samples row, so the ORDER BY terms below
         // match an index. Ascending sorts are index scans; descending sorts keep the unknown flag
@@ -722,6 +729,68 @@ bool SampleRepository::symlinkFlagsComplete() const
     detail::Statement s(db.handle, "SELECT value FROM smart_meta WHERE key='symlink_flags_v1'");
     return s.step() && s.integer(0) != 0;
 }
+bool SampleRepository::refreshCreatedDates(const std::function<bool()>& cancel)
+{
+    const auto cancelled = [&cancel] { return cancel && cancel(); };
+    if (cancelled()) return false;
+    constexpr int chunk = 2000;
+    int64_t lastId = 0;
+    for (;;)
+    {
+        // Only rows that still need the date: a second run after an indexer pass has nothing to do.
+        std::vector<std::pair<int64_t, juce::String>> batch;
+        {
+            std::lock_guard lock(db.mutex);
+            detail::Statement s(db.handle,
+                "SELECT id,path FROM samples WHERE created=0 AND id>? ORDER BY id LIMIT ?");
+            s.integer(1, lastId); s.integer(2, chunk);
+            while (s.step()) batch.push_back({ s.integer(0), s.text(1) });
+        }
+        if (batch.empty()) break;
+        // The filesystem call happens outside the catalog lock; the update is one short transaction.
+        std::vector<std::pair<int64_t, int64_t>> dates;
+        dates.reserve(batch.size());
+        for (const auto& [id, path] : batch)
+        {
+            if (cancelled()) return false;
+            const juce::File file(path);
+            const auto created = file.existsAsFile() ? file.getCreationTime().toMilliseconds() : 0;
+            if (created > 0) dates.push_back({ id, created });
+        }
+        if (! dates.empty())
+        {
+            std::lock_guard lock(db.mutex);
+            detail::exec(db.handle, "BEGIN IMMEDIATE;");
+            try
+            {
+                detail::Statement update(db.handle,
+                    "UPDATE samples SET created=? WHERE id=? AND created=0");
+                for (const auto& [id, created] : dates)
+                {
+                    update.integer(1, created); update.integer(2, id); update.step(); update.reset();
+                }
+                detail::exec(db.handle, "COMMIT;");
+            }
+            catch (...)
+            {
+                try { detail::exec(db.handle, "ROLLBACK;"); } catch (...) {}
+                throw;
+            }
+        }
+        lastId = batch.back().first;
+    }
+    if (cancelled()) return false;
+    std::lock_guard lock(db.mutex);
+    detail::exec(db.handle,
+        "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('created_dates_v1',1);");
+    return true;
+}
+bool SampleRepository::createdDatesComplete() const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle, "SELECT value FROM smart_meta WHERE key='created_dates_v1'");
+    return s.step() && s.integer(0) != 0;
+}
 void SampleRepository::setSymlinkFlags(const juce::StringArray& paths, const bool link)
 {
     if (paths.isEmpty()) return;
@@ -786,7 +855,8 @@ void SampleRepository::createTables()
             "pair_key TEXT NOT NULL DEFAULT '', pair_side INTEGER NOT NULL DEFAULT 0,"
             "container_path TEXT NOT NULL DEFAULT '', disc_entry TEXT NOT NULL DEFAULT '',"
             "disc_parent TEXT NOT NULL DEFAULT '', disc_partner TEXT NOT NULL DEFAULT '',"
-            "disc_path TEXT NOT NULL DEFAULT '', is_link INTEGER NOT NULL DEFAULT 0);"
+            "disc_path TEXT NOT NULL DEFAULT '', is_link INTEGER NOT NULL DEFAULT 0,"
+            "created INTEGER NOT NULL DEFAULT 0);"
             "CREATE INDEX IF NOT EXISTS samples_hash ON samples(hash);"
             "CREATE INDEX IF NOT EXISTS samples_name_id ON samples(name COLLATE NOCASE, id);"
             "CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);"
@@ -921,6 +991,10 @@ void SampleRepository::createTables()
         // Additive and readable by older builds: a row is a symbolic link. The catalog version is
         // not raised, so a 0.1.x build can still open the same catalog (it ignores the column).
         ensureColumn(db.handle, "samples", "is_link", "INTEGER NOT NULL DEFAULT 0");
+        // Schema 21: the file's own creation time, shown as the CREATED column. The catalog version
+        // moves with the column because the shared SELECT list reads it: a build that predates the
+        // column opens an older catalog through the version check, not through a failed query.
+        ensureColumn(db.handle, "samples", "created", "INTEGER NOT NULL DEFAULT 0");
         // removeByPaths asks for container members by this column; without the index every
         // deleted path scanned the whole samples table on the message thread. Created after the
         // column itself exists, so an old catalog can be upgraded in one open.
@@ -1030,6 +1104,9 @@ void SampleRepository::createTables()
             "CREATE INDEX IF NOT EXISTS samples_duration ON samples(duration, id);"
             "CREATE INDEX IF NOT EXISTS samples_rate ON samples(rate, id);"
             "CREATE INDEX IF NOT EXISTS samples_channels ON samples(channels, id);"
+            "CREATE INDEX IF NOT EXISTS samples_size ON samples(size, id);"
+            // The sort keeps the unread rows together: the index term is the zero flag, then the date.
+            "CREATE INDEX IF NOT EXISTS samples_created ON samples((created<=0), created, id);"
             "CREATE INDEX IF NOT EXISTS samples_status ON samples(error COLLATE NOCASE, id);");
         detail::exec(db.handle, "CREATE INDEX IF NOT EXISTS samples_pair_key ON samples(pair_key) WHERE pair_key != '';");
         detail::exec(db.handle, "CREATE INDEX IF NOT EXISTS samples_ignored ON samples(ignored);");
@@ -1135,8 +1212,8 @@ int64_t SampleRepository::upsertLocked(const SampleRecord& r,
         || (containerPath.isNotEmpty() && isPathIgnored(containerPath, entries));
     const auto [pairKey, pairSide] = makePairKey(r);
     detail::Statement s(db.handle,
-        "INSERT INTO samples(path,name,hash,format,error,size,modified,analyzed,duration,rate,bits,channels,version,peak,rms,centroid,rolloff,flatness,missing,search_key,starred,compatibility,ignored,pair_key,pair_side,container_path,disc_entry,disc_parent,disc_partner,disc_path,is_link)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
+        "INSERT INTO samples(path,name,hash,format,error,size,modified,analyzed,duration,rate,bits,channels,version,peak,rms,centroid,rolloff,flatness,missing,search_key,starred,compatibility,ignored,pair_key,pair_side,container_path,disc_entry,disc_parent,disc_partner,disc_path,is_link,created)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
         "name=excluded.name,hash=excluded.hash,format=excluded.format,error=excluded.error,size=excluded.size,"
         "modified=excluded.modified,analyzed=excluded.analyzed,duration=excluded.duration,rate=excluded.rate,"
         "bits=excluded.bits,channels=excluded.channels,version=excluded.version,peak=excluded.peak,rms=excluded.rms,"
@@ -1144,7 +1221,10 @@ int64_t SampleRepository::upsertLocked(const SampleRecord& r,
         "search_key=excluded.search_key,compatibility=excluded.compatibility,ignored=excluded.ignored,"
         "pair_key=excluded.pair_key,pair_side=excluded.pair_side,container_path=excluded.container_path,"
         "disc_entry=excluded.disc_entry,disc_parent=excluded.disc_parent,"
-        "disc_partner=excluded.disc_partner,disc_path=excluded.disc_path,is_link=excluded.is_link RETURNING id");
+        "disc_partner=excluded.disc_partner,disc_path=excluded.disc_path,is_link=excluded.is_link,"
+        // A row analysed before the column existed keeps a zero here; the backfill pass owns the
+        // value then, so an upsert must not overwrite a date it did not read.
+        "created=CASE WHEN excluded.created>0 THEN excluded.created ELSE samples.created END RETURNING id");
     s.text(1,filePath); s.text(2,r.fileName); s.text(3,r.fileHash); s.text(4,r.format); s.text(5,r.error);
     s.integer(6,r.fileSize); s.integer(7,r.dateModified); s.integer(8,r.dateAnalyzed);
     s.real(9,r.duration); s.real(10,r.sampleRate); s.integer(11,r.bitsPerSample); s.integer(12,r.numChannels);
@@ -1156,6 +1236,7 @@ int64_t SampleRepository::upsertLocked(const SampleRecord& r,
     s.text(26, containerPath); s.text(27, r.discEntry); s.text(28, r.discParent);
     s.text(29, r.discPartner); s.text(30, r.discPath);
     s.integer(31, r.isLink ? 1 : 0);
+    s.integer(32, r.dateCreated);
     if (! s.step()) throw std::runtime_error("Insert did not return a sample ID");
     const auto id = s.integer(0);
     // Reanalysed audio makes the derived smart result stale; candidates, overrides and the last

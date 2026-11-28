@@ -4,6 +4,10 @@
 #include <cmath>
 namespace sonicator {
 namespace {
+constexpr int formHeight = 400;
+constexpr int progressHeight = 44;
+constexpr int resultHeight = 60;
+
 juce::String formatEta(double seconds)
 {
     if (! std::isfinite(seconds) || seconds < 0) return "estimating...";
@@ -16,7 +20,6 @@ SplitDialog::SplitDialog(std::vector<juce::File> inputSources, const AppSettings
                          std::function<bool(SplitOptions)> onAccept)
     : sources(std::move(inputSources)), acceptCallback(std::move(onAccept))
 {
-    setSize(560, 470);
     title.setText("Split " + juce::String((int) sources.size()) + " file(s) by silence",
                   juce::dontSendNotification);
     title.setFont(fonts::font(15.0f, fonts::Weight::bold));
@@ -67,6 +70,7 @@ SplitDialog::SplitDialog(std::vector<juce::File> inputSources, const AppSettings
     progressBar.setVisible(false);
     progressLabel.setVisible(false);
     resultLabel.setVisible(false);
+    setSize(520, formHeight);
     ok.setVisible(false);
     ok.setComponentID("splitOk");
     accept.setComponentID("splitAccept");
@@ -152,6 +156,8 @@ void SplitDialog::resized()
 {
     using dialogs::Surface;
     auto area = Surface::contentArea(getLocalBounds());
+    auto buttons = area.removeFromBottom(studio::iconButtonSize);
+    area.removeFromBottom(studio::spacingWide);
     title.setBounds(area.removeFromTop(24));
     area.removeFromTop(studio::spacingUnit);
     Surface::placeSliderRow(area, thresholdLabel, threshold);
@@ -171,11 +177,15 @@ void SplitDialog::resized()
     area.removeFromTop(studio::spacingTight);
 
     error.setBounds(area.removeFromTop(20));
-    progressBar.setBounds(area.removeFromTop(18));
-    progressLabel.setBounds(area.removeFromTop(20));
+    if (progressBar.isVisible())
+    {
+        area.removeFromTop(studio::spacingUnit);
+        progressBar.setBounds(area.removeFromTop(12));
+        area.removeFromTop(studio::spacingUnit);
+        progressLabel.setBounds(area.removeFromTop(24));
+    }
     resultLabel.setBounds(area);
 
-    auto buttons = Surface::footerArea(getLocalBounds());
     const int buttonWidth = 110;
     if (ok.isVisible())
     {
@@ -222,6 +232,8 @@ void SplitDialog::updateButtons()
     progressBar.setVisible(running || finished);
     progressLabel.setVisible(running || finished);
     resultLabel.setVisible(finished);
+    setSize(getWidth(), formHeight + (running || finished ? progressHeight : 0)
+                                 + (finished ? resultHeight : 0));
     resized();
 }
 void SplitDialog::enterRunningState()

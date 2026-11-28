@@ -896,6 +896,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             case 4: filter.sort = LibrarySort::Rate; break;
             case 5: filter.sort = LibrarySort::Channels; break;
             case 6: filter.sort = LibrarySort::Status; break;
+            case 14: filter.sort = LibrarySort::Size; break;
+            case 15: filter.sort = LibrarySort::Created; break;
             case 10: filter.sort = LibrarySort::Type; break;
             case 11: filter.sort = LibrarySort::Bpm; break;
             case 12: filter.sort = LibrarySort::Key; break;
@@ -1393,6 +1395,8 @@ MainComponent::~MainComponent()
     engine.hover().stop(); // the plug-in's engine outlives this editor: never leave it sounding
     cancelSymlinkFlags = true;
     if (symlinkFlagWork.valid()) symlinkFlagWork.wait();
+    cancelCreatedDates = true;
+    if (createdDateWork.valid()) createdDateWork.wait();
     if (cleanupCatalogWork.valid()) cleanupCatalogWork.wait();
     if (folderGenreWork.valid()) folderGenreWork.wait();
     if (cloudBuilder) cloudBuilder.reset(); // stops and waits for the layout worker
@@ -3938,11 +3942,17 @@ void MainComponent::openBatchProcessing(const batch::SourceSelection& selection)
     };
     batchContent = dialog;
     auto* window = new BatchDialogWindow();
-    window->setContentOwned(dialog, true);
     window->setLookAndFeel(&look);
     window->setUsingNativeTitleBar(false);
     window->setResizable(true, true);
-    window->setSize(dialog->getWidth(), dialog->getHeight());
+    window->setContentOwned(dialog, true);
+    const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds());
+    const auto workArea = display != nullptr ? display->userArea : juce::Rectangle<int>(0, 0, 1280, 800);
+    window->setResizeLimits(juce::jmin(540, workArea.getWidth()),
+                            juce::jmin(360, workArea.getHeight()),
+                            workArea.getWidth(), workArea.getHeight());
+    window->setSize(juce::jmin(window->getWidth(), workArea.getWidth()),
+                    juce::jmin(window->getHeight(), workArea.getHeight()));
     window->centreAroundComponent(this, window->getWidth(), window->getHeight());
     window->onClose = [safe = juce::Component::SafePointer<MainComponent>(this)]
     {
@@ -4220,11 +4230,10 @@ void MainComponent::startSplit(const std::vector<juce::File>& files)
     };
     splitContent = dialog;
     auto* window = new SplitDialogWindow();
-    window->setContentOwned(dialog, true);
     window->setLookAndFeel(&look);
     window->setUsingNativeTitleBar(false);
     window->setResizable(false, false);
-    window->setSize(dialog->getWidth(), dialog->getHeight());
+    window->setContentOwned(dialog, true);
     window->centreAroundComponent(this, window->getWidth(), window->getHeight());
     window->onClose = [safe = juce::Component::SafePointer<MainComponent>(this)]
     {
@@ -4375,11 +4384,10 @@ void MainComponent::startExtract(const std::vector<juce::File>& files,
     };
     extractContent = dialog;
     auto* window = new ExtractDialogWindow();
-    window->setContentOwned(dialog, true);
     window->setLookAndFeel(&look);
     window->setUsingNativeTitleBar(false);
     window->setResizable(false, false);
-    window->setSize(dialog->getWidth(), dialog->getHeight());
+    window->setContentOwned(dialog, true);
     window->centreAroundComponent(this, window->getWidth(), window->getHeight());
     window->onClose = [safe = juce::Component::SafePointer<MainComponent>(this)]
     {
@@ -4971,6 +4979,26 @@ void MainComponent::startSymlinkFlagRefresh()
     {
         return repo->refreshSymlinkFlags([this] { return cancelSymlinkFlags.load(); });
     });
+}
+void MainComponent::startCreatedDateRefresh()
+{
+    if (readRepo == nullptr || createdDateWork.valid()) return;
+    cancelCreatedDates = false;
+    // Silent on purpose: the status line belongs to the job the user started, and this pass can
+    // begin while one is finishing. The activity dot reports it with every other background job.
+    createdDateWork = std::async(std::launch::async, [this, repo = readRepo.get()]
+    {
+        return repo->refreshCreatedDates([this] { return cancelCreatedDates.load(); });
+    });
+}
+void MainComponent::finishCreatedDateRefresh()
+{
+    if (! createdDateWork.valid()
+        || createdDateWork.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    const bool complete = createdDateWork.get();
+    // The dates are already in the catalog; one reload shows them in the CREATED column.
+    if (complete) { pageOffset = 0; reloadLibrary(); }
 }
 void MainComponent::finishSymlinkFlagRefresh()
 {
@@ -6326,7 +6354,8 @@ void MainComponent::timerCallback()
     const bool batchRunning = isBatchRunning();
     const bool previewRunning = batchPreview != nullptr && batchPreview->isRunning();
     const bool busy = genreRunning || p.running || smartRunning || taggingRunning || autoTagRunning
-        || splitRunning || extractRunning || normalizeRunning || batchRunning || previewRunning;
+        || splitRunning || extractRunning || normalizeRunning || batchRunning || previewRunning
+        || createdDateWork.valid();
     activityDot.setActive(busy);
     pause.setEnabled(! splitRunning && (p.running || smartRunning));
     cancel.setEnabled(! batchRunning && busy && ! genreRunning);
@@ -6581,6 +6610,14 @@ void MainComponent::timerCallback()
     finishFolderGenre();
     finishSymlinkFlagRefresh();
     finishCleanupCatalogUpdate();
+    // One pass per catalog reads the filesystem creation time of rows written before the column
+    // existed. It waits for the indexer, which writes its own dates, so the two never stat the
+    // same files at once.
+    if (readRepo != nullptr && ! createdDateWork.valid() && ! readRepo->createdDatesComplete()
+        && (indexer == nullptr || ! indexer->progress().running) && ! folderGenreWork.valid()
+        && ! cleanupCatalogWork.valid())
+        startCreatedDateRefresh();
+    finishCreatedDateRefresh();
 }
 void MainComponent::lookAndFeelChanged()
 {
@@ -7420,7 +7457,11 @@ void MainComponent::resized()
     }
     analysisViewport.setBounds(analysis);
     const int cardWidth = juce::jmax(1, analysis.getWidth() - 14);
-    analysisCard.setBounds(0, 0, cardWidth, analysisCard.preferredHeight(cardWidth));
+    // The card owns the whole column, so the area under its last row is its own surface rather than
+    // a hole the parent has to repaint.
+    analysisCard.setBounds(0, 0, cardWidth,
+                           juce::jmax(analysisViewport.getHeight(),
+                                      analysisCard.preferredHeight(cardWidth)));
     auto list = r.reduced(14,14); auto bar = list.removeFromTop(32);
     listTab.setBounds(bar.removeFromLeft(58).withSizeKeepingCentre(58, studio::chipSmallHeight));
     bar.removeFromLeft(studio::spacingTight);
@@ -7498,6 +7539,19 @@ void MainComponent::resized()
     list.removeFromTop(8); library.setBounds(list);
     if (discBrowser != nullptr) discBrowser->setBounds(library.getBounds());
     if (cloudPanel != nullptr) cloudPanel->setBounds(library.getBounds());
+
+    // A moved panel leaves a strip of its old surface behind. Repainting the window whenever the
+    // split changed draws over it, so a splitter drag or a live window resize cannot leave torn
+    // dark strips at the panel edges, even while a scan keeps the message loop busy.
+    std::vector<juce::Rectangle<int>> panelRects;
+    juce::Component* panels[] { &folders, &favorites, &favoritesSplitter, &library, &preview,
+                                &foldersDivider, &analysisDivider, &previewDivider };
+    for (auto* panel : panels) panelRects.push_back(panel->getBounds());
+    if (panelRects != lastPanelRects)
+    {
+        lastPanelRects = std::move(panelRects);
+        repaint();
+    }
 }
 
 void MainComponent::setPluginMatchContext(std::function<PluginMatchPreferences()> getPreferences,

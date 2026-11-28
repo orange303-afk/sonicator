@@ -5,6 +5,12 @@
 #include <cmath>
 namespace sonicator {
 namespace {
+constexpr int formHeight = 276;
+constexpr int progressHeight = 44;
+constexpr int resultHeight = 60;
+constexpr int detailsHeight = 32;
+constexpr int problemsHeight = 120;
+
 juce::String formatEta(double seconds)
 {
     if (! std::isfinite(seconds) || seconds < 0) return "estimating...";
@@ -17,7 +23,6 @@ ExtractDialog::ExtractDialog(std::vector<juce::File> inputSources, const AppSett
                              std::function<bool(ExtractOptions)> onAccept)
     : sources(std::move(inputSources)), acceptCallback(std::move(onAccept))
 {
-    setSize(560, 500);
     title.setText("Extract samples from " + juce::String((int) sources.size()) + " file(s)",
                   juce::dontSendNotification);
     title.setFont(fonts::font(15.0f, fonts::Weight::bold));
@@ -74,8 +79,7 @@ ExtractDialog::ExtractDialog(std::vector<juce::File> inputSources, const AppSett
     updateFolderState();
     details.onClick = [this]
     {
-        problems.setVisible(details.getToggleState() && finished);
-        resized();
+        updateButtons();
     };
     browse.onClick = [this]
     {
@@ -136,6 +140,7 @@ ExtractDialog::ExtractDialog(std::vector<juce::File> inputSources, const AppSett
     addAndMakeVisible(accept);
     addAndMakeVisible(cancel);
     addAndMakeVisible(ok);
+    setSize(520, formHeight);
     updateButtons();
 }
 void ExtractDialog::paint(juce::Graphics& g)
@@ -146,6 +151,8 @@ void ExtractDialog::resized()
 {
     using dialogs::Surface;
     auto area = Surface::contentArea(getLocalBounds());
+    auto buttons = area.removeFromBottom(studio::iconButtonSize);
+    area.removeFromBottom(studio::spacingWide);
     title.setBounds(area.removeFromTop(24));
     area.removeFromTop(studio::spacingUnit);
     Surface::placeCheck(area, sameFolder);
@@ -160,15 +167,20 @@ void ExtractDialog::resized()
     area.removeFromTop(studio::spacingTight);
 
     error.setBounds(area.removeFromTop(20));
-    progressBar.setBounds(area.removeFromTop(18));
-    progressLabel.setBounds(area.removeFromTop(20));
-    resultLabel.setBounds(area.removeFromTop(54));
-    details.setBounds(area.removeFromTop(24));
+    if (progressBar.isVisible())
+    {
+        area.removeFromTop(studio::spacingUnit);
+        progressBar.setBounds(area.removeFromTop(12));
+        area.removeFromTop(studio::spacingUnit);
+        progressLabel.setBounds(area.removeFromTop(24));
+    }
+    if (resultLabel.isVisible())
+        resultLabel.setBounds(area.removeFromTop(resultHeight));
+    if (details.isVisible())
+        details.setBounds(area.removeFromTop(detailsHeight));
     if (problems.isVisible())
-        problems.setBounds(area.removeFromTop(
-            juce::jmax(0, area.getHeight() - studio::iconButtonSize - studio::spacingTight)));
+        problems.setBounds(area.removeFromTop(problemsHeight));
 
-    auto buttons = Surface::footerArea(getLocalBounds());
     const int buttonWidth = 110;
     if (ok.isVisible())
     {
@@ -211,6 +223,10 @@ void ExtractDialog::updateButtons()
     const bool hasDetails = details.isEnabled();
     details.setVisible(finished && hasDetails);
     problems.setVisible(finished && hasDetails && details.getToggleState());
+    setSize(getWidth(), formHeight + (running || finished ? progressHeight : 0)
+                                 + (finished ? resultHeight : 0)
+                                 + (details.isVisible() ? detailsHeight : 0)
+                                 + (problems.isVisible() ? problemsHeight : 0));
     resized();
 }
 void ExtractDialog::enterRunningState()

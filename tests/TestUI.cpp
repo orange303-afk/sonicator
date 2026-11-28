@@ -222,6 +222,24 @@ TEST_CASE("Length reads as a clock once it passes a minute", "[ui][length]")
     REQUIRE(formatLengthText(0.0) == "--");
     REQUIRE(formatLengthText(-1.0) == "--");
 }
+TEST_CASE("Size and creation date read like the rest of the table", "[ui][length][size][created]")
+{
+    // Bytes stay exact below a kilobyte; above that the unit carries the magnitude.
+    REQUIRE(formatFileSizeText(0) == "0 B");
+    REQUIRE(formatFileSizeText(512) == "512 B");
+    REQUIRE(formatFileSizeText(1024) == "1 KB");
+    REQUIRE(formatFileSizeText(1536) == "1.5 KB");
+    REQUIRE(formatFileSizeText(1024 * 1024) == "1 MB");
+    REQUIRE(formatFileSizeText((int64_t) (12.34 * 1024 * 1024)) == "12.3 MB");
+    REQUIRE(formatFileSizeText(578188) == "565 KB");
+    REQUIRE(formatFileSizeText((int64_t) (2.5 * 1024 * 1024 * 1024)) == "2.5 GB");
+    REQUIRE(formatFileSizeText(-1) == "--");
+
+    // The date is the local calendar day of the file, and an unread row is honest about it.
+    const auto noon = juce::Time(2026, 10, 28, 12, 0, 0).toMilliseconds();
+    REQUIRE(formatDateText(noon) == "2026-11-28");
+    REQUIRE(formatDateText(0) == "--");
+}
 TEST_CASE("Show loops and Show one-shots filter the library from the toolbar", "[ui][filter]")
 {
     TestDirectory t;
@@ -802,6 +820,25 @@ TEST_CASE("Folder tree hides ignored folders unless Show ignored is on", "[ui][f
     REQUIRE_FALSE(tree.selectPath(onlyHidden));
     tree.refresh(repo, { onlyHidden }, true, true);
     REQUIRE(tree.selectPath(onlyHidden));
+}
+
+TEST_CASE("The folder tree paints the empty rows itself", "[ui][folders][polish]")
+{
+    theme::apply(ThemeMode::Dark);
+    TestDirectory t; Database db(t.dir.getChildFile("tree-strip.sqlite"));
+    SampleRepository repo(db); repo.createTables();
+    const auto root = t.dir.getChildFile("lib").getFullPathName();
+    SampleRecord r; r.filePath = root + "/kick.wav"; r.fileName = "kick.wav"; repo.upsert(r);
+    FolderTree tree;
+    tree.setBounds(0, 0, 300, 400);
+    tree.resized();
+    tree.refresh(repo, { root }, true, false);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(60);
+    // The row list is short, so most of the tree is empty. That part must be its own panel surface:
+    // a strip left to the parent's repaint is what showed up as a torn dark band in the sidebar.
+    const auto image = tree.createComponentSnapshot(tree.getLocalBounds(), true, 1.0f);
+    REQUIRE(image.getPixelAt(20, 360) == theme::panel);
+    REQUIRE(image.getPixelAt(150, 260) == theme::panel);
 }
 
 TEST_CASE("Clearing the preview stops playback and hides the waveform", "[ui][preview][batch]")

@@ -177,6 +177,7 @@ TEST_CASE("Sorting uses the effective-value indexes", "[sort][schema][database]"
 
     for (const auto* index : { "samples_eff_type", "samples_eff_bpm", "samples_eff_key",
                                "samples_eff_genre", "samples_format", "samples_duration",
+                               "samples_size", "samples_created",
                                "samples_rate", "samples_channels", "samples_status" })
     {
         INFO(index);
@@ -200,6 +201,8 @@ TEST_CASE("Sorting uses the effective-value indexes", "[sort][schema][database]"
     REQUIRE(planFor(LibrarySort::Duration, true).contains("samples_duration"));
     REQUIRE(planFor(LibrarySort::Rate, true).contains("samples_rate"));
     REQUIRE(planFor(LibrarySort::Channels, true).contains("samples_channels"));
+    REQUIRE(planFor(LibrarySort::Size, true).contains("samples_size"));
+    REQUIRE(planFor(LibrarySort::Created, true).contains("samples_created"));
     REQUIRE(planFor(LibrarySort::Status, true).contains("samples_status"));
     // Descending reverses every index term, so "unknown last" (an ASC flag) keeps the index for
     // the scan but the value terms need a short temporary B-tree. This is the accepted shape:
@@ -218,6 +221,81 @@ TEST_CASE("Sorting uses the effective-value indexes", "[sort][schema][database]"
     REQUIRE(repo.queryIds(byRate) == std::vector<int64_t>{ a, b });
     byRate.sort = LibrarySort::Channels;
     REQUIRE(repo.queryIds(byRate) == std::vector<int64_t>{ a, b });
+}
+
+TEST_CASE("Size sorts by bytes and an unread creation date stays last", "[sort][size][created]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("size-created.sqlite")); SampleRepository repo(db);
+    repo.createTables();
+    auto add = [&repo](const juce::String& name, int64_t size, int64_t created)
+    {
+        SampleRecord r;
+        r.filePath = "/lib/" + name; r.fileName = name; r.fileHash = "h-" + name;
+        r.fileSize = size; r.dateCreated = created;
+        return repo.upsert(r);
+    };
+    const auto small = add("small.wav", 2048, 1700000000000);
+    const auto big = add("big.wav", 9 * 1024 * 1024, 0);          // date not read yet
+    const auto middle = add("middle.wav", 512 * 1024, 1600000000000);
+
+    LibraryFilter filter;
+    filter.sort = LibrarySort::Size; filter.ascending = true;
+    REQUIRE(repo.queryIds(filter) == std::vector<int64_t>{ small, middle, big });
+    filter.ascending = false;
+    REQUIRE(repo.queryIds(filter) == std::vector<int64_t>{ big, middle, small });
+
+    filter.sort = LibrarySort::Created; filter.ascending = true;
+    REQUIRE(repo.queryIds(filter) == std::vector<int64_t>{ middle, small, big });
+    filter.ascending = false;
+    // The unread row keeps its "unknown last" place in both directions.
+    REQUIRE(repo.queryIds(filter) == std::vector<int64_t>{ small, middle, big });
+}
+
+TEST_CASE("The creation date column is additive and filled from the filesystem", "[sort][schema][created]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("created-upgrade.sqlite");
+    const auto audio = t.wave("Library/created.wav");
+    int64_t id = 0;
+    {
+        Database db(file); SampleRepository repo(db); repo.createTables();
+        SampleRecord r;
+        r.filePath = audio.getFullPathName(); r.fileName = audio.getFileName();
+        r.fileHash = "h-created"; r.format = "WAV";
+        id = repo.upsert(r);
+    }
+    // Rewind to a catalog an older build wrote: no column, no index, no completion marker.
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(file.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+        execRaw(raw, "DROP INDEX IF EXISTS samples_created;");
+        execRaw(raw, "ALTER TABLE samples DROP COLUMN created;");
+        sqlite3_close(raw);
+    }
+    REQUIRE_FALSE(hasColumn(file, "samples", "created"));
+
+    Database db(file); SampleRepository repo(db); repo.createTables();
+    REQUIRE(hasColumn(file, "samples", "created"));
+    REQUIRE(rawScalar(file, "PRAGMA user_version") == catalogSchemaVersion);
+    REQUIRE_FALSE(repo.createdDatesComplete());
+    const auto before = repo.recordsByIds({ id });
+    REQUIRE(before.size() == 1);
+    REQUIRE(before.front().dateCreated == 0);
+
+    REQUIRE(repo.refreshCreatedDates());
+    REQUIRE(repo.createdDatesComplete());
+    const auto after = repo.recordsByIds({ id });
+    REQUIRE(after.size() == 1);
+    REQUIRE(after.front().dateCreated == audio.getCreationTime().toMilliseconds());
+    REQUIRE(after.front().dateCreated > 0);
+
+    // An upsert that did not read the date keeps the stored one instead of clearing it.
+    SampleRecord again;
+    again.filePath = audio.getFullPathName(); again.fileName = audio.getFileName();
+    again.fileHash = "h-created"; again.format = "WAV";
+    REQUIRE(repo.upsert(again) == id);
+    REQUIRE(repo.recordsByIds({ id }).front().dateCreated == after.front().dateCreated);
 }
 
 TEST_CASE("Schema 17 upgrades in place and backfills the effective values", "[sort][schema][migration]")

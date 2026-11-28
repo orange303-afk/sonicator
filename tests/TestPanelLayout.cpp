@@ -68,6 +68,7 @@ TEST_CASE("Shrinking the window does not overwrite the preference", "[layout]")
     const auto small = computePanelLayout({ 0, 0, 900, 600 }, preferred);
     REQUIRE(small.compact);
     REQUIRE(small.folders.getWidth() < 400);
+    REQUIRE(small.library.getWidth() == minLibraryWidth);
     REQUIRE(preferred.foldersWidth == 400); // compute takes a const reference
     const auto large = computePanelLayout({ 0, 0, 1800, 900 }, preferred);
     REQUIRE(large.folders.getWidth() == 400);

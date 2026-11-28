@@ -14,6 +14,9 @@ struct SampleRecord
     int64_t id = 0;
     juce::String filePath, fileName, fileHash, format, error;
     int64_t fileSize = 0, dateModified = 0, dateAnalyzed = 0;
+    // The file's own creation time on disk, not the moment Sonicator first saw it. Zero when the
+    // catalog predates the column and no pass has read the file yet.
+    int64_t dateCreated = 0;
     double duration = 0, sampleRate = 0;
     int bitsPerSample = 0, numChannels = 0, version = 0;
     double peakLevel = 0, rmsLevel = 0;
