@@ -32,7 +32,7 @@ What one example contains:
 
 | Sent | Not sent, ever |
 |---|---|
-| 14 acoustic measurements of the sample, rounded to 0.001 | the audio, or any part of it |
+| 14 or 84 acoustic measurements of the sample, rounded to 0.001 | the audio, or any part of it |
 | the type you set, and the tags you assign, and whether each is one of ours or yours | the file path, file name, folder name or pack name |
 | key and tempo, when known | the file hash (it would reveal which files you own) |
 | a random record id, the app version and `mac`/`win` | your name, computer name, e-mail or address |
@@ -44,7 +44,9 @@ and rows written before the origin column existed are `legacy`; both stay on you
 never enter a batch. If you assign a tag without setting the type yourself, the record carries the
 tags only; the app's own type guess is not sent as your confirmation. Tag history starts with this
 version: tag assignments from older builds stay local and are not uploaded retroactively. The
-preview shows exactly what a `user` row produces.
+preview shows exactly what a `user` row produces. A correction reuses the same record id, so the
+newest version wins on the server. Clearing every confirmed label sends one explicit withdrawal
+record and the export stops carrying that row.
 
 Confirmations you make after opting in are included. Rows written by older versions of the app
 have unknown origin and stay on your computer. A custom
@@ -73,16 +75,39 @@ somebody already downloaded cannot be recalled.
 
 ## What a released build contains
 
-The dataset stays in the private bucket. A build ships only `resources/ml/global_prototypes.json`:
-up to eight short vectors of 14 numbers per label (types and tags), plus how many records and
-distinct installs confirmed that label, and the label names themselves (a type or tag string,
-including a custom tag someone typed). The file carries no installation id, record id, path or
-file name, and only labels confirmed by at least three installs and ten records are included, so
-one installation cannot put a label there. A custom type is not shipped this way; custom types are
-promoted only by the manual process in `docs/TAG_PROMOTION.md`. Settings → About shows the date and
-label count of the file in the build. Because the file is rebuilt from the bucket before each
-release, deleting your contribution removes it from the next build; a copy already shipped cannot
-be recalled.
+The dataset stays in the private bucket. A build ships three aggregate files and no example data:
+
+- `resources/ml/global_prototypes.json` — up to eight short vectors of 14 numbers per label
+  (types and tags) for the legacy schema-1 path;
+- `resources/ml/global_model.json` — the schema-2 softmax layer: a weight matrix, a bias vector, a
+  temperature and a precision table, plus its feature scaler. It carries no individual record;
+- `resources/ml/learning_model.json` — a multi-label tag matrix over the approved built-in
+  vocabulary, the isotonic tables that turn a local cosine into a stated precision, the support
+  rules, and the provenance (dataset hash, per-label install and audio-group counts, tier).
+
+The files carry no installation id, record id, path, file name or content hash. A shared label is
+included only when it clears the floors in `docs/USER_DATA_LEARNING.md` (at least three installs and
+ten independent audio groups for a tag; two installs and ten groups for a type). One installation
+cannot put a label there. The internal acceptance build ships a `tier: internal` artifact that
+exercises both learning paths; it is not a release-quality model and the report says so. A custom
+type is not shipped this way; custom types are promoted only by the manual process in
+`docs/TAG_PROMOTION.md`. Settings → About shows the date, the tier and the label count of the files
+in the build. Because they are rebuilt from the bucket before each release, deleting your
+contribution removes it from the next build; a copy already shipped cannot be recalled.
+
+## Learning on your own computer
+
+Local adaptation never uses the network and works while contribution is off. It reads the Type
+you set or corrected and the tags you assigned or explicitly accepted in AutoTag. A scan, an
+import, an unreviewed suggestion or an automatic assignment is not a positive example. Removing a
+tag withdraws its evidence and suppresses it for that sample; clearing the Type withdraws that
+example. The catalog keeps this evidence in `ml_tag_evidence` and `ml_tag_suppressions`; it never
+leaves the machine. A model update or a rescan does not overwrite a manual Type or create a new tag.
+
+A local label may change the shared type only when at least two independent audio groups and three
+examples support it and its calibrated precision clears the rule in `learning_model.json`. A copy of
+the same audio counts once. The app never compares a raw cosine with the model's probability: both
+are mapped to the precision they actually carried. With no history, the shared model answers alone.
 
 ## Residual risk, stated plainly
 

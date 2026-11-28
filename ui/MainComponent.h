@@ -37,6 +37,8 @@
 #include "ui/shell/ThemedDialogs.h"
 #include "ui/settings/SettingsSection.h"
 #include <mutex>
+#include <condition_variable>
+#include <set>
 #include <future>
 namespace sonicator {
 class SplitDialog;
@@ -552,7 +554,16 @@ private:
     void enqueueCatalogSync(const juce::File&, int64_t sampleId, bool isCopy);
     void runCatalogSyncQueue(SampleRepository&, juce::Component::SafePointer<MainComponent>);
     std::unique_ptr<std::thread> typeFeedbackWorker;
-    std::atomic<bool> cancelFeedback{ false };
+    // Edits are queued by sample and drained by one worker. A rapid run of corrections coalesces
+    // per sample but never drops another sample's edit, and the worker reads the latest committed
+    // state when it gets to a row instead of a snapshot taken when the click happened.
+    std::mutex feedbackMutex;
+    std::condition_variable feedbackWake;
+    std::set<int64_t> feedbackPending;
+    bool feedbackWorkerRunning = false, feedbackReloadPending = false, feedbackStop = false;
+    void scheduleLearningReload();
+    void runFeedbackWorker(SampleRepository&, juce::Component::SafePointer<MainComponent>);
+    void processFeedbackSample(SampleRepository&, int64_t);
     std::unique_ptr<std::thread> featureV2Worker;
     std::atomic<bool> cancelFeatureV2{ false };
 };

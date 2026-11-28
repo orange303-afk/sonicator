@@ -3,6 +3,7 @@
 #include "core/dsp/AnalysisAudio.h"
 #include "core/dsp/FeatureExtractorV2.h"
 #include <algorithm>
+#include <map>
 #include <set>
 namespace sonicator {
 namespace {
@@ -22,6 +23,25 @@ AutoTagOptions optionsFromRepository(SampleRepository& repo)
 int64_t fileModified(const juce::File& file)
 {
     return file.getLastModificationTime().toMilliseconds();
+}
+// Mirrors AdaptiveClassifier's plausibility gate: a tag the sound cannot support is not proposed.
+bool plausibleTag(const juce::String& tag, const std::vector<float>& features)
+{
+    if (features.size() < 13) return true;
+    const float normAttack = features[0];
+    const float normDuration = features[12];
+    const auto lower = tag.toLowerCase();
+    if (lower == "pad" || lower == "pads" || lower == "atmos" || lower == "atmosphere"
+        || lower == "drone" || lower == "ambient")
+    {
+        if (normDuration < 0.025f) return false;
+        if (normAttack < 0.05f && normDuration < 0.05f) return false;
+    }
+    if (lower == "loop" || lower == "loops")
+    {
+        if (normDuration < 0.04f) return false;
+    }
+    return true;
 }
 }
 AutoTagService::~AutoTagService()
@@ -236,75 +256,93 @@ void AutoTagService::prepare()
                 if (! skipHasConflict)
                 {
                     auto& adaptive = AcousticClassifierService::getSharedAdaptiveClassifier();
-                    if (adaptive.hasTagPrototypes())
+                    const bool schemaTwo = adaptive.hasSharedTagModel() || adaptive.hasV2TagPrototypes();
+                    if (schemaTwo || adaptive.hasTagPrototypes())
                     {
                         std::vector<float> features;
-                        if (const auto feedback = repo.feedbackFor(id))
-                            features = feedback->features;
-                        if (features.empty())
+                        const auto feedback = repo.feedbackFor(id);
+                        if (schemaTwo)
                         {
-                            const juce::File file(record->filePath);
-                            if (file.existsAsFile())
+                            if (feedback.has_value() && feedback->featureSchema >= 2)
+                                features = feedback->featuresV2;
+                            if (features.empty())
                             {
-                                AnalysisAudioOptions opts;
-                                opts.maxSeconds = 30.0;
-                                const auto audio = readAnalysisAudio(file, opts);
-                                if (audio.buffer.getNumSamples() > 0 && audio.sampleRate > 0.0)
-                                    features = AdaptiveClassifier::extractFeatures(audio.buffer, audio.sampleRate);
+                                const juce::File file(record->filePath);
+                                if (file.existsAsFile())
+                                {
+                                    AnalysisAudioOptions opts;
+                                    opts.maxSeconds = 30.0;
+                                    const auto audio = readAnalysisAudio(file, opts);
+                                    if (audio.buffer.getNumSamples() > 0 && audio.sampleRate > 0.0)
+                                    {
+                                        const auto vector = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
+                                        if (vector.ok()) features = vector.values;
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            if (feedback.has_value()) features = feedback->features;
+                            if (features.empty())
+                            {
+                                const juce::File file(record->filePath);
+                                if (file.existsAsFile())
+                                {
+                                    AnalysisAudioOptions opts;
+                                    opts.maxSeconds = 30.0;
+                                    const auto audio = readAnalysisAudio(file, opts);
+                                    if (audio.buffer.getNumSamples() > 0 && audio.sampleRate > 0.0)
+                                        features = AdaptiveClassifier::extractFeatures(audio.buffer, audio.sampleRate);
+                                }
                             }
                         }
                         if (! features.empty())
                         {
-                            auto tagPreds = adaptive.predictTags(features, 1);
-                            if (! tagPreds.empty() && tagPreds.front().score >= 0.85f)
+                            const auto tagPreds = schemaTwo ? adaptive.predictTagsV2(features, 3)
+                                                            : adaptive.predictTags(features, 3);
+                            const float threshold = schemaTwo ? adaptive.tagAcceptThreshold() : 0.85f;
+                            std::set<int64_t> assigned;
+                            for (const auto& assignedTag : repo.tagsForSample(id))
+                                assigned.insert(assignedTag.id);
+                            const auto suppressed = repo.suppressedTagIds(id);
+                            std::set<int64_t> suppressedSet(suppressed.begin(), suppressed.end());
+                            int added = 0;
+                            for (const auto& pred : tagPreds)
                             {
-                                const auto tagLabel = tagPreds.front().label;
-                                const auto lower = tagLabel.toLowerCase();
-                                bool plausible = true;
-                                if (features.size() >= 13)
-                                {
-                                    const float duration = features[12]; // duration / 30.0
-                                    if ((lower == "pad" || lower == "pads" || lower == "ambient") && duration < 0.025f)
-                                        plausible = false;
-                                    if ((lower == "loop" || lower == "loops") && duration < 0.04f)
-                                        plausible = false;
-                                }
-                                if (plausible)
-                                {
-                                    int64_t targetTagId = 0;
-                                    for (const auto& pair : options.tagIds)
+                                if (added >= 3) break;
+                                if (pred.score < threshold) continue;
+                                const auto tagLabel = pred.label;
+                                if (! plausibleTag(tagLabel, features)) continue;
+                                int64_t targetTagId = 0;
+                                for (const auto& pair : options.tagIds)
+                                    if (pair.first.equalsIgnoreCase(tagLabel))
                                     {
-                                        if (pair.first.equalsIgnoreCase(tagLabel))
-                                        {
-                                            targetTagId = pair.second;
-                                            break;
-                                        }
+                                        targetTagId = pair.second;
+                                        break;
                                     }
-                                    if (targetTagId > 0)
-                                    {
-                                        const juce::File file(record->filePath);
-                                        AutoTagProposal prop;
-                                        prop.sampleId = id;
-                                        prop.filePath = record->filePath;
-                                        prop.fileName = record->fileName;
-                                        prop.canonicalType = tagLabel;
-                                        prop.tagId = targetTagId;
-                                        prop.rule = AutoTagRule::SmartType;
-                                        prop.source = "user_adaptive";
-                                        prop.reason = "learned from acoustically similar prototypes";
-                                        prop.fileSize = file.getSize();
-                                        prop.fileModified = fileModified(file);
-                                        for (const auto& assigned : repo.tagsForSample(id))
-                                        {
-                                            if (assigned.id == targetTagId) { prop.alreadyAssigned = true; break; }
-                                        }
-                                        if (prop.alreadyAssigned) ++result.alreadyAssigned;
-                                        else ++result.newAssignments;
-                                        result.proposals.push_back(std::move(prop));
-                                        adaptiveProposed = true;
-                                    }
-                                }
+                                if (targetTagId <= 0 || assigned.count(targetTagId) != 0
+                                    || suppressedSet.count(targetTagId) != 0)
+                                    continue;
+                                const juce::File file(record->filePath);
+                                AutoTagProposal prop;
+                                prop.sampleId = id;
+                                prop.filePath = record->filePath;
+                                prop.fileName = record->fileName;
+                                prop.canonicalType = tagLabel;
+                                prop.tagId = targetTagId;
+                                prop.rule = AutoTagRule::SmartType;
+                                prop.source = pred.source;
+                                prop.reason = pred.source == "local_tag"
+                                    ? "learned from your own confirmed tags"
+                                    : "learned from acoustically similar contributed tags";
+                                prop.fileSize = file.getSize();
+                                prop.fileModified = fileModified(file);
+                                ++result.newAssignments;
+                                result.proposals.push_back(std::move(prop));
+                                ++added;
                             }
+                            adaptiveProposed = added > 0;
                         }
                     }
                 }
@@ -449,6 +487,18 @@ void AutoTagService::apply()
         try
         {
             outcome = repo.assignTagPairs(pairs, [this] { return cancelled.load(); });
+            if (outcome.added > 0)
+            {
+                // Only the pairs the person ticked in the review become evidence; the row's other
+                // tags keep whatever provenance they already had.
+                std::map<int64_t, std::vector<int64_t>> byTag;
+                for (const auto& pair : pairs) byTag[pair.tagId].push_back(pair.sampleId);
+                for (const auto& [tagId, sampleIds] : byTag)
+                {
+                    try { repo.recordTagEvidence(sampleIds, tagId, true); }
+                    catch (...) {}
+                }
+            }
         }
         catch (const std::exception& batchError)
         {
@@ -533,14 +583,21 @@ void AutoTagService::apply()
             }
 
             const auto sampleTags = repo.tagsForSample(id);
-            juce::StringArray tagNames;
-            for (const auto& t : sampleTags) tagNames.add(t.name);
+            juce::StringArray allTagNames;
+            for (const auto& t : sampleTags) allTagNames.add(t.name);
+            // Only tags with evidence are learned or exported; an inherited catalog tag is not a
+            // confirmation. The checked proposal(s) just became evidence.
+            const auto tagNames = repo.confirmedTagNames(id);
 
             juce::String type;
+            bool typeConfirmed = false;
             const auto currentOverrides = repo.smartOverrides(id);
             const auto it = currentOverrides.find(SmartField::Type);
             if (it != currentOverrides.end() && ! it->second.cleared && ! it->second.notApplicable)
+            {
                 type = it->second.textValue;
+                typeConfirmed = type.isNotEmpty();
+            }
             else if (const auto res = repo.smartResult(id))
                 type = res->type;
 
@@ -559,11 +616,13 @@ void AutoTagService::apply()
                     repo.setFeedbackV2(id, featuresV2);
                 }
             }
+            const auto groupKey = record->fileHash;
             if (userRow)
-                AcousticClassifierService::getSharedAdaptiveClassifier().updatePrototypeTags(id, tagNames);
+                AcousticClassifierService::getSharedAdaptiveClassifier()
+                    .updatePrototypeEvidence(id, tagNames, groupKey);
             else
                 AcousticClassifierService::getSharedAdaptiveClassifier().updatePrototype(
-                    id, type, tagNames, features, featuresV2);
+                    id, type, allTagNames, features, featuresV2, typeConfirmed, tagNames, groupKey);
         }
     }
     result.message = result.cancelled

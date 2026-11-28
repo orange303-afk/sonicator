@@ -164,8 +164,21 @@ labels pulled multi-label clips out of `kick`/`snare`. The mapping stays out; th
 here so it is not repeated. This also means the wave-2 datasets have no source for `riser`,
 `downfilter` or `synth` — those need a labelled source the public datasets do not provide.
 
-### Stage 6: shipping the model
+### Stage 6: user-data learning (local + shared)
 
+`train-learning.mjs` builds `resources/ml/learning_model.json`: a shared multi-label tag model, the
+calibration tables that put a local cosine on the same precision scale as a probability, and the
+support rules. It can also train a type candidate on public + contributed rows, but that candidate
+is written to `out/` and never installed by the command. The floors, grouped calibration and
+leave-one-install-out report are described in `docs/USER_DATA_LEARNING.md`.
+
+```bash
+node train-learning.mjs --in ../../data/contributions/latest/contribute.jsonl \
+    --public out/wave1/features.jsonl --out out/user-learning-internal \
+    --internal --doc ../../docs/USER_DATA_LEARNING_REPORT.md
+```
+
+### Stage 6: shipping the model
 `train.mjs` writes the candidate into `services/training/out/model-v2/` (git-ignored). The app ships
 a copy at `resources/ml/global_model.json`, embedded through `juce_add_binary_data`; after a retrain,
 copy the candidate there in the same commit as the report. `resources/ml/global_prototypes.json`

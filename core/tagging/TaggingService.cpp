@@ -128,7 +128,7 @@ void TaggingService::run()
             {
                 return clearing
                     ? repo.clearTagsBatch(ids, [this] { return cancelled.load(); })
-                    : repo.assignTagBatch(ids, targetTag, [this] { return cancelled.load(); });
+                    : repo.assignTagBatch(ids, targetTag, [this] { return cancelled.load(); }, true);
             };
             try
             {

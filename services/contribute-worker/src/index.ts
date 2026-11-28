@@ -29,6 +29,7 @@ interface BatchRecord {
   featureSchema: number;
   type?: string;
   typeIsCustom?: boolean;
+  withdrawn?: boolean;
   tags: { name: string; custom: boolean }[];
   key?: string;
   bpm?: number;
@@ -89,7 +90,7 @@ function isFiniteNumber(value: unknown, min: number, max: number): value is numb
 function isRecord(value: unknown): value is BatchRecord {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
-  const allowed = new Set(["recordId", "features", "featureSchema", "type", "typeIsCustom", "tags", "key", "bpm"]);
+  const allowed = new Set(["recordId", "features", "featureSchema", "type", "typeIsCustom", "tags", "key", "bpm", "withdrawn"]);
   for (const name of Object.keys(record)) if (!allowed.has(name)) return false;
 
   if (!isUuid(record.recordId)) return false;
@@ -106,7 +107,10 @@ function isRecord(value: unknown): value is BatchRecord {
   }
   else if (record.typeIsCustom !== undefined) return false;
   if (!Array.isArray(record.tags) || record.tags.length > 20) return false;
-  if (!hasType && record.tags.length === 0) return false;
+  const withdrawn = record.withdrawn === true;
+  if (record.withdrawn !== undefined && typeof record.withdrawn !== "boolean") return false;
+  if (!hasType && record.tags.length === 0 && !withdrawn) return false;
+  if (withdrawn && (hasType || record.tags.length > 0)) return false;
   for (const tag of record.tags) {
     if (typeof tag !== "object" || tag === null) return false;
     const entry = tag as { name?: unknown; custom?: unknown };

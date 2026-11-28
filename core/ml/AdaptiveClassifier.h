@@ -1,5 +1,6 @@
 #pragma once
 #include "GlobalLinearModel.h"
+#include "LearningModel.h"
 #include "core/database/SampleRepository.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
@@ -34,11 +35,32 @@ public:
     void updatePrototype(int64_t sampleId, const juce::String& targetType,
                          const juce::StringArray& tags, const std::vector<float>& features,
                          const std::vector<float>& featuresV2);
+    // Field-level evidence. `typeConfirmed` is true only when the person set the Type; `confirmedTags`
+    // are the tags with per-sample evidence. `groupKey` identifies the audio content (the file hash),
+    // so copies cannot count as independent support. The older overloads treat everything as
+    // confirmed for backwards compatibility with callers that already vetted their rows.
+    void updatePrototype(int64_t sampleId, const juce::String& targetType,
+                         const juce::StringArray& tags, const std::vector<float>& features,
+                         const std::vector<float>& featuresV2, bool typeConfirmed,
+                         const juce::StringArray& confirmedTags, const juce::String& groupKey);
     // Refreshes only the tag list of an existing prototype, so an accepted AutoTag tag is learned
     // locally without replacing the type the person set.
     void updatePrototypeTags(int64_t sampleId, const juce::StringArray& tags);
+    void updatePrototypeEvidence(int64_t sampleId, const juce::StringArray& confirmedTags,
+                                 const juce::String& groupKey);
     void removePrototype(int64_t sampleId);
     void clear();
+
+    // Loads the learned tag model, local calibration and support rules. A malformed document is
+    // refused and the previous one stays; prediction falls back to the shipped type model.
+    bool loadLearningModel(const juce::String& json);
+    bool hasLearningModel() const;
+    bool hasSharedTagModel() const;
+    juce::String learningTier() const;
+    juce::String learningGeneratedAt() const;
+    int sharedTagLabelCount() const;
+    // The calibrated precision a tag suggestion needs before AutoTag offers it.
+    float tagAcceptThreshold() const;
 
     // Local prototypes only: AutoTag keeps its current trigger.
     bool hasPrototypes() const;
@@ -49,14 +71,20 @@ public:
     bool hasGlobalPrototypes() const;
     bool hasGlobalModel() const;
     bool hasV2TypePrototypes() const;
+    bool hasV2TagPrototypes() const;
     int globalLabelCount() const;
     juce::String globalGeneratedAt() const;
     size_t prototypeCount() const;
 
     std::vector<Prediction> predictType(const std::vector<float>& features, int topK = 3) const;
-    // Schema-2 query: local prototypes stored with featuresV2 and the global softmax model.
+    // Schema-2 query: local prototypes stored with featuresV2 and the global softmax model. A local
+    // label can change the shared answer only when its calibrated precision clears the support and
+    // confidence rules from the learning model.
     std::vector<Prediction> predictTypeV2(const std::vector<float>& features, int topK = 3) const;
     std::vector<Prediction> predictTags(const std::vector<float>& features, int topK = 5) const;
+    // Schema-2 tag query: the shared tag model and the person's own confirmed tags, both on the
+    // calibrated precision scale. Up to `topK` suggestions.
+    std::vector<Prediction> predictTagsV2(const std::vector<float>& features, int topK = 3) const;
 
     static std::vector<float> extractFeatures(const juce::AudioBuffer<float>& buffer, double sampleRate);
 

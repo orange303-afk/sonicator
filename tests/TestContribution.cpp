@@ -802,3 +802,50 @@ TEST_CASE("Contribution schedule drains a backlog instead of waiting a day", "[c
     CHECK(schedule::delayAfter(finished, true, 0) == schedule::cycleMs);
     CHECK(schedule::drainMs >= 2 * 60 * 1000);   // stays under the intake's 30 requests an hour
 }
+
+TEST_CASE("A cleared record travels once as an explicit withdrawal", "[contribute]")
+{
+    auto records = oneRecord();
+    records[0].type.clear();
+    records[0].tags.clear();
+    records[0].typeConfirmed = false;
+    records[0].withdrawn = true;
+    const auto batch = buildBatch(records, vocabulary(),
+        "3f2a8c1e-7b4d-4a9e-9c2f-1d6b8a0e5f31", "9b1d6c33-2e58-4f07-8a41-0c7d5e9b2a64",
+        "0.4.2", "mac", juce::Time::getCurrentTime());
+    REQUIRE(batch.recordCount == 1);
+    auto parsed = juce::JSON::parse(batch.json);
+    auto* parsedRecords = parsed.getDynamicObject()->getProperty("records").getArray();
+    REQUIRE(parsedRecords != nullptr);
+    auto* record = (*parsedRecords)[0].getDynamicObject();
+    REQUIRE(record != nullptr);
+    CHECK(record->getProperty("withdrawn") == juce::var(true));
+    CHECK_FALSE(record->hasProperty("type"));
+    CHECK(record->getProperty("tags").getArray()->isEmpty());
+}
+
+TEST_CASE("A database row whose confirmed labels were cleared becomes a withdrawal", "[contribute][database]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("withdrawal.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+
+    SampleRecord sample;
+    sample.filePath = "/library/withdraw.wav";
+    sample.fileName = "withdraw.wav";
+    sample.fileHash = "hash-withdraw";
+    const auto id = repo.upsert(sample);
+    const auto tag = repo.createTag("Bass", 0xff00ff00);
+    const std::vector<float> features(14, 0.4f);
+    repo.recordFeedback(id, {}, {}, features, FeedbackOrigin::user);
+    repo.recordTagEvidence(id, tag, true);
+    REQUIRE_FALSE(repo.contributionRecords(0, 10)[0].withdrawn);
+
+    repo.recordTagEvidence(id, tag, false);
+    const auto rows = repo.contributionRecords(0, 10);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].withdrawn);
+    CHECK(rows[0].tags.isEmpty());
+    CHECK_FALSE(rows[0].typeConfirmed);
+}

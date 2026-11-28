@@ -75,8 +75,10 @@ export function assertValid(records) {
     for (const tag of record.tags ?? [])
       if (typeof tag?.name !== "string" || tag.name.trim().length === 0)
         throw new Error(`${where}: empty tag name`);
-    if (record.type === undefined && (record.tags ?? []).length === 0)
+    if (record.type === undefined && (record.tags ?? []).length === 0 && record.withdrawn !== true)
       throw new Error(`${where}: no type and no tags`);
+    if (record.withdrawn === true && (record.type !== undefined || (record.tags ?? []).length > 0))
+      throw new Error(`${where}: a withdrawn record carries labels`);
   }
 }
 
@@ -171,8 +173,10 @@ ${labels(summary.tags, "Tag")}
 
 export async function writeExport(records, out, { minInstalls = DEFAULT_MIN_INSTALLS, generatedAt } = {}) {
   assertValid(records);
-  const summary = summarize(records, minInstalls);
-  const lines = records.map((record) => JSON.stringify(record));
+  const live = records.filter((record) => record.withdrawn !== true);
+  const summary = summarize(live, minInstalls);
+  summary.withdrawn = records.length - live.length;
+  const lines = live.map((record) => JSON.stringify(record));
   await mkdir(dirname(out), { recursive: true });
   await writeFile(out, lines.length > 0 ? `${lines.join("\n")}\n` : "");
   const report = join(dirname(out), "report.md");

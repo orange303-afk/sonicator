@@ -2,7 +2,7 @@
 
 Model: `resources/ml/global_model.json`, generated 2026-11-12T00:00:00.000Z, 28 labels on 70 of 84 features.
 
-Test data: `data/contributions/latest/contribute.jsonl` — 8071 records from 3 install(s), of which 3148 are schema-1 with the old 14 features and cannot be scored by this model.
+Test data: `data/contributions/latest/contribute.jsonl` — 27232 records from 4 install(s), of which 3148 are schema-1 with the old 14 features and cannot be scored by this model.
 
 Nothing here trained, tuned or selected the model. The file is read exactly as the app reads it,
 and the acceptance rule is the app's own: the global score carries the 0.95 penalty, a type is
@@ -27,9 +27,9 @@ below are reproducible only against the same snapshot.
 
 | class | records | meaning |
 |---|---|---|
-| in-vocabulary | 1391 | label is one of the model's 28 |
-| missing | 32 | standard type the model cannot output |
-| custom | 139 | a person's own type name |
+| in-vocabulary | 1899 | label is one of the model's 28 |
+| missing | 512 | standard type the model cannot output |
+| custom | 1550 | a person's own type name |
 | unknown | 0 | a name that is neither standard nor marked custom |
 
 ## Confirmed types
@@ -46,17 +46,17 @@ standard types it cannot name, so there a vocabulary gap is a miss, as it is for
 
 | mode | records | top-1 | top-3 | coverage | precision at acceptance (95% CI) |
 |---|---|---|---|---|---|
-| cold start | 1391 | 75.1% | 85.5% | 29.5% | 92.7% (89.7%–94.8%) |
-| with own confirmations | 1391 | 93.0% | 99.9% | 100.0% | 93.0% (91.5%–94.2%) |
-| own confirmations only | 1391 | 93.0% | 99.9% | 100.0% | 93.0% (91.5%–94.2%) |
+| cold start | 1899 | 72.1% | 86.6% | 26.4% | 92.6% (90.0%–94.6%) |
+| with own confirmations | 1899 | 90.8% | 99.0% | 100.0% | 90.8% (89.4%–92.0%) |
+| own confirmations only | 1899 | 90.8% | 99.0% | 100.0% | 90.8% (89.4%–92.0%) |
 
 **All standard types**
 
 | mode | records | top-1 | top-3 | coverage | precision at acceptance (95% CI) |
 |---|---|---|---|---|---|
-| cold start | 1423 | 73.4% | 83.6% | 29.1% | 91.8% (88.7%–94.1%) |
-| with own confirmations | 1423 | 92.5% | 99.9% | 100.0% | 92.5% (91.0%–93.7%) |
-| own confirmations only | 1423 | 92.5% | 99.9% | 100.0% | 92.5% (91.0%–93.7%) |
+| cold start | 2411 | 56.8% | 68.2% | 21.6% | 89.1% (86.1%–91.5%) |
+| with own confirmations | 2411 | 83.2% | 96.8% | 100.0% | 83.2% (81.6%–84.6%) |
+| own confirmations only | 2411 | 83.2% | 96.8% | 100.0% | 83.2% (81.7%–84.6%) |
 
 ### Per install
 
@@ -67,40 +67,40 @@ block can score. A row with no interval is a row with no answer to score.
 
 | install | versions | export rows | records | in-vocabulary | top-1 (in-vocabulary) | coverage (all standard) | precision (all standard) | local evidence |
 |---|---|---|---|---|---|---|---|---|
+| `4fbda754` | 0.2.0, 0.3.0, 0.4.0 | 22671 | 2575 | 521 | 63.5% | 10.8% | 75.0% (66.2%–82.1%) | 100.0% |
 | `10e44eea` | 0.2.0 | 4526 | 1378 | 1378 | 75.4% | 29.7% | 92.9% (90.0%–95.0%) | 100.0% |
-| `4fbda754` | 0.2.0, 0.3.0 | 3512 | 176 | 13 | 38.5% | 11.1% | 0.0% (0.0%–43.4%) | 100.0% |
 | `3e6e5a11` | 0.2.0 | 33 | 8 | 0 | — | — | — | 100.0% |
 
 **With own confirmations**
 
 | install | versions | export rows | records | in-vocabulary | top-1 (in-vocabulary) | coverage (all standard) | precision (all standard) | local evidence |
 |---|---|---|---|---|---|---|---|---|
+| `4fbda754` | 0.2.0, 0.3.0, 0.4.0 | 22671 | 2575 | 521 | 84.5% | 100.0% | 69.8% (66.9%–72.5%) | 100.0% |
 | `10e44eea` | 0.2.0 | 4526 | 1378 | 1378 | 93.2% | 100.0% | 93.2% (91.7%–94.4%) | 100.0% |
-| `4fbda754` | 0.2.0, 0.3.0 | 3512 | 176 | 13 | 69.2% | 100.0% | 71.1% (56.6%–82.3%) | 100.0% |
 | `3e6e5a11` | 0.2.0 | 33 | 8 | 0 | — | — | — | 100.0% |
 
 **Own confirmations only**
 
 | install | versions | export rows | records | in-vocabulary | top-1 (in-vocabulary) | coverage (all standard) | precision (all standard) | local evidence |
 |---|---|---|---|---|---|---|---|---|
+| `4fbda754` | 0.2.0, 0.3.0, 0.4.0 | 22671 | 2575 | 521 | 84.5% | 100.0% | 69.9% (67.0%–72.6%) | 100.0% |
 | `10e44eea` | 0.2.0 | 4526 | 1378 | 1378 | 93.2% | 100.0% | 93.2% (91.7%–94.4%) | 100.0% |
-| `4fbda754` | 0.2.0, 0.3.0 | 3512 | 176 | 13 | 69.2% | 100.0% | 71.1% (56.6%–82.3%) | 100.0% |
 | `3e6e5a11` | 0.2.0 | 33 | 8 | 0 | — | — | — | 100.0% |
 
 ### The two scales at the acceptance threshold
 
-Rows with a local prototype that is not a copy of the same audio: **1562** of 1562. Copies skipped: **816** prototypes whose vector equals the row's own.
+Rows with a local prototype that is not a copy of the same audio: **3961** of 3961. Copies skipped: **842** prototypes whose vector equals the row's own.
 
-Median best local cosine: **0.986**.
+Median best local cosine: **0.988**.
 
 | evidence | records | top-1 | coverage | precision |
 |---|---|---|---|---|
-| model alone, cold start | 1391 | 75.1% | 29.5% | 92.7% |
-| the two merged, as the app does | 1391 | 93.0% | 100.0% | 93.0% |
-| local cosine alone | 1391 | 93.0% | 100.0% | 93.0% |
+| model alone, cold start | 1899 | 72.1% | 26.4% | 92.6% |
+| the two merged, as the app does | 1899 | 90.8% | 100.0% | 90.8% |
+| local cosine alone | 1899 | 90.8% | 100.0% | 90.8% |
 
-The local label wins **1562** of 1562 rows.
-Of those wins, **1562** were published, and **1449** were right (92.8%).
+The local label wins **3960** of 3961 rows.
+Of those wins, **3960** were published, and **3502** were right (88.4%).
 
 The median best cosine is already above the 0.80 threshold, so the threshold cannot gate a local answer there: it decides nothing. The global score is mapped to the precision it carries, the local cosine is a similarity, so the merge compares a calibrated number with a raw one and the raw one wins almost every time.
 
@@ -108,10 +108,14 @@ The median best cosine is already above the 0.80 threshold, so the threshold can
 
 | type | records | accepted | precision | top-1 | top-3 | mean score | most common accepted mistake |
 |---|---|---|---|---|---|---|---|
-| `kick` | 720 | 347 (48.2%) | 99.1% | 94.4% | 97.9% | 0.750 | snare ×2 |
-| `snare` | 648 | 62 (9.6%) | 58.1% | 54.8% | 73.0% | 0.490 | clap ×22 |
-| `vocal` | 13 | 1 (7.7%) | 0.0% | 38.5% | 46.2% | 0.505 | clap ×1 |
-| `hat` | 10 | — | — | 40.0% | 50.0% | 0.337 | — |
+| `kick` | 737 | 361 (49.0%) | 99.2% | 94.6% | 98.0% | 0.753 | snare ×2 |
+| `snare` | 706 | 74 (10.5%) | 63.5% | 56.1% | 74.1% | 0.496 | clap ×23 |
+| `vocal` | 173 | 43 (24.9%) | 95.3% | 75.7% | 88.4% | 0.619 | clap ×1 |
+| `clap` | 170 | 20 (11.8%) | 85.0% | 67.6% | 95.3% | 0.631 | snare ×3 |
+| `bass` | 91 | 3 (3.3%) | 33.3% | 28.6% | 80.2% | 0.416 | kick ×2 |
+| `hat` | 12 | — | — | 33.3% | 50.0% | 0.360 | — |
+| `rim` | 9 | — | — | 11.1% | 44.4% | 0.453 | — |
+| `guitar` | 1 | — | — | 0.0% | 100.0% | 0.245 | — |
 
 ### What the acceptance threshold decides, cold start
 
@@ -120,12 +124,12 @@ here changes it; the table is what a decision would be made on.
 
 | threshold | coverage, labels the model can name | precision there | coverage, all standard | precision there |
 |---|---|---|---|---|
-| 0.50 | 64.7% | 86.4% | 64.1% | 85.3% |
-| 0.60 | 57.0% | 88.7% | 56.4% | 87.7% |
-| 0.70 | 46.1% | 90.2% | 45.5% | 89.2% |
-| 0.80 | 29.5% | 92.7% | 29.1% | 91.8% |
-| 0.90 | 12.7% | 96.0% | 12.4% | 96.0% |
-| 0.95 | 4.2% | 94.8% | 4.1% | 94.8% |
+| 0.50 | 63.2% | 84.4% | 54.3% | 77.4% |
+| 0.60 | 54.9% | 86.8% | 46.3% | 80.9% |
+| 0.70 | 43.5% | 89.2% | 36.0% | 84.9% |
+| 0.80 | 26.4% | 92.6% | 21.6% | 89.1% |
+| 0.90 | 11.2% | 96.2% | 9.2% | 92.3% |
+| 0.95 | 3.7% | 95.7% | 3.1% | 90.5% |
 
 ### Types the model cannot name
 
@@ -134,7 +138,11 @@ own types. This is the vocabulary gap, not a ranking mistake.
 
 | type | records | installs | accepted | what the model answers (cold start) |
 |---|---|---|---|---|
-| `fx` | 32 | 1 | 4 (12.5%) | percussion ×8, vocal ×6, keys ×4 |
+| `synth` | 156 | 1 | 1 (0.6%) | keys ×25, percussion ×23, clap ×21 |
+| `stab` | 124 | 1 | 7 (5.6%) | piano ×30, keys ×19, guitar ×16 |
+| `fx` | 97 | 1 | 12 (12.4%) | vocal ×28, percussion ×22, clap ×18 |
+| `chord` | 74 | 1 | 0 (0.0%) | guitar ×31, keys ×20, piano ×12 |
+| `pad` | 61 | 1 | 0 (0.0%) | vocal ×20, keys ×16, piano ×13 |
 
 ### Custom types
 
@@ -143,8 +151,8 @@ confirmed rows become prototypes for that name, which is why the local columns c
 
 | type | records | installs | cold start answer | local top-1 | local coverage |
 |---|---|---|---|---|---|
-| `fill` | 100 | 1 | vocal ×39, percussion ×33 | 97.0% | 100.0% |
-| `drum loop` | 31 | 1 | percussion ×25, tamb ×4 | 90.3% | 100.0% |
+| `drum loop` | 1408 | 1 | percussion ×828, clap ×170 | 99.2% | 100.0% |
+| `fill` | 134 | 1 | vocal ×54, percussion ×36 | 68.7% | 100.0% |
 | `top loop` | 8 | 1 | clap ×5, percussion ×2 | 100.0% | 100.0% |
 
 ### Does the global score mean what it says?
@@ -155,20 +163,23 @@ outside the public datasets.
 
 | accepted score | records | mean score | measured precision |
 |---|---|---|---|
-| 0.80–0.85 | 59 | 0.825 | 89.8% |
-| 0.85–0.90 | 174 | 0.878 | 90.2% |
-| 0.90–0.95 | 119 | 0.926 | 96.6% |
-| 0.95–1.00 | 58 | 0.950 | 94.8% |
+| 0.80–0.85 | 79 | 0.823 | 89.9% |
+| 0.85–0.90 | 210 | 0.878 | 90.0% |
+| 0.90–0.95 | 142 | 0.926 | 96.5% |
+| 0.95–1.00 | 70 | 0.950 | 95.7% |
 
 ### The confident mistakes, cold start
 
 | true label | answered as | records |
 |---|---|---|
-| `snare` | `clap` | 22 |
+| `snare` | `clap` | 23 |
 | `snare` | `kick` | 4 |
+| `clap` | `snare` | 3 |
+| `bass` | `kick` | 2 |
 | `kick` | `snare` | 2 |
 | `kick` | `rim` | 1 |
 | `vocal` | `clap` | 1 |
+| `vocal` | `piano` | 1 |
 
 ### The merge policy
 
@@ -178,10 +189,10 @@ same test rows under both rules, so the change is measured rather than described
 
 | rule for a schema-2 query | records | top-1 | coverage | precision at acceptance (95% CI) |
 |---|---|---|---|---|
-| local cosine merged (previous) | 1423 | 92.5% | 100.0% | 92.5% (91.0%–93.7%) |
-| shipped model alone (current) | 1423 | 73.4% | 29.1% | 91.8% (88.7%–94.1%) |
+| local cosine merged (previous) | 2411 | 83.2% | 100.0% | 83.2% (81.6%–84.6%) |
+| shipped model alone (current) | 2411 | 56.8% | 21.6% | 89.1% (86.1%–91.5%) |
 
-The local label won **1562** rows under the previous rule. A local prototype still answers
+The local label won **3960** rows under the previous rule. A local prototype still answers
 when no model is shipped; the schema-1 path is unchanged.
 
 ## Tag-derived labels
@@ -191,8 +202,8 @@ second, weaker test set: the person did name the sound, but not in the Type fiel
 tags hold several type names, or none, stays out. Read this block as evidence about the sound,
 not about what the Type column would say.
 
-Rows taken from tags: **3157**; rows left out for ambiguous or absent type tags:
-**204**.
+Rows taken from tags: **17733**; rows left out for ambiguous or absent type tags:
+**2390**.
 
 ### Summary
 
@@ -203,17 +214,17 @@ standard types it cannot name, so there a vocabulary gap is a miss, as it is for
 
 | mode | records | top-1 | top-3 | coverage | precision at acceptance (95% CI) |
 |---|---|---|---|---|---|
-| cold start | 2738 | 64.2% | 82.0% | 16.1% | 89.3% (86.1%–91.9%) |
-| with own confirmations | 2738 | 7.9% | 18.6% | 96.2% | 7.6% (6.7%–8.7%) |
-| own confirmations only | 2738 | 0.0% | 0.0% | 91.0% | 0.0% (0.0%–0.2%) |
+| cold start | 16194 | 60.3% | 75.5% | 16.5% | 86.6% (85.2%–87.8%) |
+| with own confirmations | 16194 | 34.4% | 64.8% | 100.0% | 34.4% (33.6%–35.1%) |
+| own confirmations only | 16194 | 34.3% | 64.3% | 100.0% | 34.3% (33.6%–35.0%) |
 
 **All standard types**
 
 | mode | records | top-1 | top-3 | coverage | precision at acceptance (95% CI) |
 |---|---|---|---|---|---|
-| cold start | 3157 | 55.7% | 71.1% | 15.0% | 83.3% (79.6%–86.4%) |
-| with own confirmations | 3157 | 10.5% | 23.5% | 96.6% | 10.3% (9.3%–11.4%) |
-| own confirmations only | 3157 | 3.7% | 7.4% | 92.1% | 4.0% (3.3%–4.7%) |
+| cold start | 17733 | 55.1% | 68.9% | 15.5% | 84.2% (82.8%–85.5%) |
+| with own confirmations | 17733 | 32.5% | 62.0% | 100.0% | 32.5% (31.9%–33.2%) |
+| own confirmations only | 17733 | 32.5% | 61.6% | 100.0% | 32.5% (31.8%–33.2%) |
 
 ### Per install
 
@@ -224,37 +235,40 @@ block can score. A row with no interval is a row with no answer to score.
 
 | install | versions | export rows | records | in-vocabulary | top-1 (in-vocabulary) | coverage (all standard) | precision (all standard) | local evidence |
 |---|---|---|---|---|---|---|---|---|
-| `4fbda754` | 0.2.0, 0.3.0 | 3512 | 3155 | 2736 | 64.2% | 15.0% | 83.3% (79.6%–86.4%) | 100.0% |
+| `4fbda754` | 0.2.0, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0 | 22671 | 17730 | 16191 | 60.3% | 15.5% | 84.2% (82.8%–85.5%) | 100.0% |
 | `3e6e5a11` | 0.2.0 | 33 | 2 | 2 | 0.0% | 0.0% | — | 100.0% |
+| `700a50dc` | 0.3.2 | 2 | 1 | 1 | 100.0% | 0.0% | — | 0.0% |
 
 **With own confirmations**
 
 | install | versions | export rows | records | in-vocabulary | top-1 (in-vocabulary) | coverage (all standard) | precision (all standard) | local evidence |
 |---|---|---|---|---|---|---|---|---|
-| `4fbda754` | 0.2.0, 0.3.0 | 3512 | 3155 | 2736 | 7.9% | 96.6% | 10.3% (9.3%–11.4%) | 100.0% |
+| `4fbda754` | 0.2.0, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0 | 22671 | 17730 | 16191 | 34.4% | 100.0% | 32.5% (31.9%–33.2%) | 100.0% |
 | `3e6e5a11` | 0.2.0 | 33 | 2 | 2 | 0.0% | 0.0% | — | 100.0% |
+| `700a50dc` | 0.3.2 | 2 | 1 | 1 | 100.0% | 0.0% | — | 0.0% |
 
 **Own confirmations only**
 
 | install | versions | export rows | records | in-vocabulary | top-1 (in-vocabulary) | coverage (all standard) | precision (all standard) | local evidence |
 |---|---|---|---|---|---|---|---|---|
-| `4fbda754` | 0.2.0, 0.3.0 | 3512 | 3155 | 2736 | 0.0% | 92.2% | 4.0% (3.3%–4.7%) | 100.0% |
+| `4fbda754` | 0.2.0, 0.3.0, 0.3.1, 0.3.2, 0.3.3, 0.4.0 | 22671 | 17730 | 16191 | 34.3% | 100.0% | 32.5% (31.8%–33.2%) | 100.0% |
 | `3e6e5a11` | 0.2.0 | 33 | 2 | 2 | 0.0% | 0.0% | — | 100.0% |
+| `700a50dc` | 0.3.2 | 2 | 1 | 1 | 0.0% | 0.0% | — | 0.0% |
 
 ### The two scales at the acceptance threshold
 
-Rows with a local prototype that is not a copy of the same audio: **3157** of 3157. Copies skipped: **0** prototypes whose vector equals the row's own.
+Rows with a local prototype that is not a copy of the same audio: **17732** of 17733. Copies skipped: **16** prototypes whose vector equals the row's own.
 
-Median best local cosine: **0.875**.
+Median best local cosine: **0.965**.
 
 | evidence | records | top-1 | coverage | precision |
 |---|---|---|---|---|
-| model alone, cold start | 2738 | 64.2% | 16.1% | 89.3% |
-| the two merged, as the app does | 2738 | 7.9% | 96.2% | 7.6% |
-| local cosine alone | 2738 | 0.0% | 91.0% | 0.0% |
+| model alone, cold start | 16194 | 60.3% | 16.5% | 86.6% |
+| the two merged, as the app does | 16194 | 34.4% | 100.0% | 34.4% |
+| local cosine alone | 16194 | 34.3% | 100.0% | 34.3% |
 
-The local label wins **2914** of 3157 rows.
-Of those wins, **2821** were published, and **113** were right (4.0%).
+The local label wins **17700** of 17733 rows.
+Of those wins, **17698** were published, and **5754** were right (32.5%).
 
 The median best cosine is already above the 0.80 threshold, so the threshold cannot gate a local answer there: it decides nothing. The global score is mapped to the precision it carries, the local cosine is a similarity, so the merge compares a calibrated number with a raw one and the raw one wins almost every time.
 
@@ -262,19 +276,25 @@ The median best cosine is already above the 0.80 threshold, so the threshold can
 
 | type | records | accepted | precision | top-1 | top-3 | mean score | most common accepted mistake |
 |---|---|---|---|---|---|---|---|
-| `snare` | 920 | 54 (5.9%) | 92.6% | 55.7% | 77.5% | 0.450 | clap ×3 |
-| `hat` | 692 | 45 (6.5%) | 46.7% | 67.6% | 88.3% | 0.523 | tamb ×20 |
-| `clap` | 453 | 147 (32.5%) | 99.3% | 89.2% | 94.7% | 0.705 | snare ×1 |
-| `kick` | 284 | 168 (59.2%) | 100.0% | 97.2% | 98.9% | 0.789 | — |
-| `crash` | 81 | 2 (2.5%) | 50.0% | 35.8% | 56.8% | 0.453 | hat ×1 |
-| `ride` | 74 | 9 (12.2%) | 0.0% | 14.9% | 44.6% | 0.559 | hat ×5 |
-| `percussion` | 73 | 3 (4.1%) | 0.0% | 16.4% | 43.8% | 0.391 | hat ×1 |
-| `tamb` | 51 | 5 (9.8%) | 100.0% | 31.4% | 49.0% | 0.529 | — |
-| `bass` | 42 | 1 (2.4%) | 100.0% | 38.1% | 97.6% | 0.441 | — |
-| `snap` | 26 | 5 (19.2%) | 20.0% | 30.8% | 65.4% | 0.577 | clap ×4 |
-| `shaker` | 21 | 1 (4.8%) | 0.0% | 9.5% | 33.3% | 0.452 | tamb ×1 |
-| `rim` | 15 | — | — | 0.0% | 20.0% | 0.411 | — |
-| `tom` | 6 | — | — | 50.0% | 100.0% | 0.477 | — |
+| `snare` | 4539 | 332 (7.3%) | 74.1% | 50.1% | 69.8% | 0.467 | clap ×54 |
+| `kick` | 4065 | 1558 (38.3%) | 99.7% | 94.4% | 98.3% | 0.720 | clap ×1 |
+| `hat` | 3232 | 187 (5.8%) | 43.9% | 63.8% | 82.3% | 0.509 | tamb ×88 |
+| `clap` | 1725 | 445 (25.8%) | 90.3% | 69.9% | 79.9% | 0.652 | snare ×42 |
+| `shaker` | 689 | 53 (7.7%) | 0.0% | 8.0% | 30.2% | 0.467 | tamb ×46 |
+| `rim` | 592 | 36 (6.1%) | 30.6% | 8.3% | 26.2% | 0.468 | snare ×20 |
+| `percussion` | 390 | 18 (4.6%) | 0.0% | 12.8% | 34.9% | 0.424 | kick ×4 |
+| `bass` | 286 | 4 (1.4%) | 50.0% | 24.5% | 69.9% | 0.380 | kick ×1 |
+| `tom` | 163 | 2 (1.2%) | 0.0% | 29.4% | 57.1% | 0.367 | conga ×1 |
+| `crash` | 142 | 4 (2.8%) | 75.0% | 36.6% | 57.0% | 0.440 | hat ×1 |
+| `ride` | 78 | 10 (12.8%) | 0.0% | 14.1% | 43.6% | 0.560 | hat ×5 |
+| `conga` | 72 | — | — | 13.9% | 33.3% | 0.338 | — |
+| `tamb` | 60 | 6 (10.0%) | 100.0% | 30.0% | 45.0% | 0.519 | — |
+| `bongo` | 53 | — | — | 0.0% | 11.3% | 0.321 | — |
+| `snap` | 40 | 8 (20.0%) | 25.0% | 27.5% | 65.0% | 0.583 | clap ×6 |
+| `guitar` | 29 | 3 (10.3%) | 0.0% | 31.0% | 58.6% | 0.436 | piano ×2 |
+| `tabla` | 24 | — | — | 4.2% | 25.0% | 0.343 | — |
+| `piano` | 12 | — | — | 50.0% | 50.0% | 0.568 | — |
+| `vocal` | 3 | — | — | 0.0% | 0.0% | 0.293 | — |
 
 ### What the acceptance threshold decides, cold start
 
@@ -283,12 +303,12 @@ here changes it; the table is what a decision would be made on.
 
 | threshold | coverage, labels the model can name | precision there | coverage, all standard | precision there |
 |---|---|---|---|---|
-| 0.50 | 51.8% | 80.5% | 49.0% | 73.8% |
-| 0.60 | 42.8% | 83.6% | 40.1% | 77.5% |
-| 0.70 | 32.2% | 86.7% | 29.9% | 80.9% |
-| 0.80 | 16.1% | 89.3% | 15.0% | 83.3% |
-| 0.90 | 4.6% | 85.0% | 4.4% | 78.3% |
-| 0.95 | 0.9% | 76.9% | 0.9% | 71.4% |
+| 0.50 | 53.2% | 77.1% | 50.8% | 73.7% |
+| 0.60 | 44.6% | 80.0% | 42.4% | 77.0% |
+| 0.70 | 33.5% | 83.2% | 31.6% | 80.6% |
+| 0.80 | 16.5% | 86.6% | 15.5% | 84.2% |
+| 0.90 | 5.3% | 85.2% | 5.0% | 82.8% |
+| 0.95 | 1.4% | 80.0% | 1.4% | 76.7% |
 
 ### Types the model cannot name
 
@@ -297,9 +317,13 @@ own types. This is the vocabulary gap, not a ranking mistake.
 
 | type | records | installs | accepted | what the model answers (cold start) |
 |---|---|---|---|---|
-| `fx` | 319 | 1 | 17 (5.3%) | vocal ×63, clap ×43, brass ×31 |
+| `chord` | 507 | 1 | 13 (2.6%) | guitar ×106, brass ×74, percussion ×51 |
+| `fx` | 363 | 1 | 20 (5.5%) | vocal ×66, clap ×50, percussion ×35 |
+| `glitch` | 286 | 1 | 13 (4.5%) | clap ×65, kick ×48, snare ×25 |
+| `synth` | 153 | 1 | 10 (6.5%) | piano ×35, vocal ×34, bass ×22 |
+| `pad` | 99 | 1 | 10 (10.1%) | piano ×32, vocal ×28, bass ×14 |
 | `downfilter` | 75 | 1 | 9 (12.0%) | crash ×25, clap ×21, brass ×13 |
-| `synth` | 25 | 1 | 6 (24.0%) | vocal ×14, brass ×6, keys ×2 |
+| `stab` | 56 | 1 | 0 (0.0%) | clap ×11, percussion ×10, guitar ×6 |
 
 ### Custom types
 
@@ -313,27 +337,27 @@ outside the public datasets.
 
 | accepted score | records | mean score | measured precision |
 |---|---|---|---|
-| 0.80–0.85 | 105 | 0.818 | 85.7% |
-| 0.85–0.90 | 208 | 0.878 | 93.8% |
-| 0.90–0.95 | 101 | 0.924 | 87.1% |
-| 0.95–1.00 | 26 | 0.950 | 76.9% |
+| 0.80–0.85 | 605 | 0.820 | 86.3% |
+| 0.85–0.90 | 1200 | 0.878 | 87.7% |
+| 0.90–0.95 | 631 | 0.925 | 87.2% |
+| 0.95–1.00 | 230 | 0.950 | 80.0% |
 
 ### The confident mistakes, cold start
 
 | true label | answered as | records |
 |---|---|---|
-| `hat` | `tamb` | 20 |
+| `hat` | `tamb` | 88 |
+| `snare` | `clap` | 54 |
+| `shaker` | `tamb` | 46 |
+| `clap` | `snare` | 42 |
+| `snare` | `kick` | 25 |
+| `rim` | `snare` | 20 |
+| `snap` | `clap` | 6 |
+| `hat` | `snap` | 5 |
 | `ride` | `hat` | 5 |
-| `snap` | `clap` | 4 |
-| `hat` | `ride` | 3 |
-| `ride` | `crash` | 3 |
-| `snare` | `clap` | 3 |
-| `clap` | `snare` | 1 |
-| `crash` | `hat` | 1 |
-| `hat` | `kick` | 1 |
-| `percussion` | `hat` | 1 |
-| `percussion` | `rim` | 1 |
-| `percussion` | `snare` | 1 |
+| `percussion` | `kick` | 4 |
+| `percussion` | `rim` | 4 |
+| `percussion` | `snare` | 4 |
 
 ### The merge policy
 
@@ -343,10 +367,10 @@ same test rows under both rules, so the change is measured rather than described
 
 | rule for a schema-2 query | records | top-1 | coverage | precision at acceptance (95% CI) |
 |---|---|---|---|---|
-| local cosine merged (previous) | 3157 | 10.5% | 96.6% | 10.3% (9.3%–11.4%) |
-| shipped model alone (current) | 3157 | 55.7% | 15.0% | 83.3% (79.6%–86.4%) |
+| local cosine merged (previous) | 17733 | 32.5% | 100.0% | 32.5% (31.9%–33.2%) |
+| shipped model alone (current) | 17733 | 55.1% | 15.5% | 84.2% (82.8%–85.5%) |
 
-The local label won **2914** rows under the previous rule. A local prototype still answers
+The local label won **17700** rows under the previous rule. A local prototype still answers
 when no model is shipped; the schema-1 path is unchanged.
 
 ## Reading the numbers

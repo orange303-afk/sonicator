@@ -70,7 +70,9 @@ Batch buildBatch(const std::vector<Record>& records, const Vocabulary& vocabular
             ++emitted;
         }
         // A tag action confirms tags, not the type the app resolved; that record carries tags only.
-        if (type.isEmpty() && emitted == 0) continue;
+        // A cleared row still travels once: the intake keeps the latest version per recordId, so an
+        // explicit withdrawal is what stops an old label from teaching the shared model forever.
+        if (type.isEmpty() && emitted == 0 && ! record.withdrawn) continue;
 
         auto* entry = new juce::DynamicObject();
         entry->setProperty("recordId", record.recordId.toLowerCase());
@@ -86,6 +88,7 @@ Batch buildBatch(const std::vector<Record>& records, const Vocabulary& vocabular
             entry->setProperty("typeIsCustom", ! vocabulary.types.contains(type, true));
         }
         entry->setProperty("tags", tags);
+        if (record.withdrawn) entry->setProperty("withdrawn", true);
 
         const auto key = cleanLabel(record.key);
         if (key.isNotEmpty()) entry->setProperty("key", key);

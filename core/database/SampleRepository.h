@@ -180,7 +180,8 @@ public:
     // One transaction. Cancellation before the commit rolls the whole batch back, so a cancelled
     // batch leaves no partial links. Ids that are not in the catalog are skipped, never errors.
     TagAssignmentOutcome assignTagBatch(const std::vector<int64_t>& sampleIds, int64_t tagId,
-                                        const std::function<bool()>& isCancelled);
+                                        const std::function<bool()>& isCancelled,
+                                        bool recordEvidence = false);
     struct TagPair { int64_t sampleId = 0, tagId = 0; };
     // AutoTag applies one class per file, so a batch may carry different tag ids. Missing samples
     // or tags are skipped; previous batches stay committed when a later batch fails.
@@ -289,7 +290,17 @@ public:
         int64_t sampleId = 0;
         juce::String fileHash;
         juce::String targetType;
+        // True only when a person set or corrected the Type field. A resolved type copied into the
+        // row by a tag action is carried in targetType for display, but is not evidence.
+        bool typeConfirmed = false;
         juce::StringArray tags;
+        // Tags with explicit per-sample evidence: the person assigned them or ticked the AutoTag
+        // proposal. Inherited catalog tags and unreviewed guesses are not here.
+        juce::StringArray confirmedTags;
+        // A row written by a person or a reviewed proposal before per-tag evidence existed: its tag
+        // list was the evidence. Kept so an upgraded catalog does not lose its tag examples when the
+        // evidence table is first populated.
+        bool tagsConfirmed = false;
         std::vector<float> features;
         // Schema 16: the v2 vector sits next to the v1 one until a background pass fills it.
         int featureSchema = 1;
@@ -314,6 +325,14 @@ public:
     // Marks changed rows so the contribution watermark re-sends their current labels.
     void touchFeedback(const std::vector<int64_t>& sampleIds);
     void removeFeedback(int64_t sampleId);
+    // Per-sample tag provenance. An assignment by a person or a reviewed AutoTag proposal records
+    // evidence for that one tag and clears its suppression; removing it withdraws the evidence and
+    // suppresses the tag so AutoTag does not propose it again. Catalog inheritance and unreviewed
+    // suggestions never call these, so they cannot become training examples.
+    void recordTagEvidence(int64_t sampleId, int64_t tagId, bool confirmed);
+    void recordTagEvidence(const std::vector<int64_t>& sampleIds, int64_t tagId, bool confirmed);
+    juce::StringArray confirmedTagNames(int64_t sampleId) const;
+    std::vector<int64_t> suppressedTagIds(int64_t sampleId) const;
     std::vector<FeedbackRecord> allFeedback() const;
     // One row of the feedback table for a sample. sample_id is the primary key, so this is a point
     // lookup: per-sample loops must use it instead of scanning allFeedback() once per id, which
@@ -327,6 +346,7 @@ public:
         juce::String recordId;       // stable per row; a correction reuses it
         juce::String targetType;
         bool typeConfirmed = false;  // true only when a person set the type
+        bool withdrawn = false;      // latest version cleared every confirmed label
         juce::StringArray tags;
         std::vector<float> features;
         int featureSchema = 1;

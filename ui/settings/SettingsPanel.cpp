@@ -309,11 +309,19 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
         const auto& classifier = AcousticClassifierService::getSharedAdaptiveClassifier();
         const auto generatedAt = classifier.globalGeneratedAt();
         const auto kind = classifier.hasGlobalModel() ? "Global model" : "Global prototypes";
-        prototypesLabel.setText(generatedAt.isNotEmpty()
-                                    ? juce::String(kind) + ": " + generatedAt.substring(0, 10) + ", "
-                                          + juce::String(classifier.globalLabelCount()) + " labels"
-                                    : juce::String(kind) + ": none in this build",
-                                juce::dontSendNotification);
+        auto text = generatedAt.isNotEmpty()
+                        ? juce::String(kind) + ": " + generatedAt.substring(0, 10) + ", "
+                              + juce::String(classifier.globalLabelCount()) + " labels"
+                        : juce::String(kind) + ": none in this build";
+        if (classifier.hasLearningModel())
+            text += "  ·  " + juce::String(classifier.learningTier().isNotEmpty()
+                                              ? classifier.learningTier() : "local learning")
+                  + (classifier.learningGeneratedAt().isNotEmpty()
+                         ? " " + classifier.learningGeneratedAt().substring(0, 10) : juce::String())
+                  + (classifier.hasSharedTagModel()
+                         ? ", " + juce::String(classifier.sharedTagLabelCount()) + " shared tags"
+                         : juce::String());
+        prototypesLabel.setText(text, juce::dontSendNotification);
         prototypesLabel.setFont(fonts::font(12.5f));
         prototypesLabel.setJustificationType(juce::Justification::centredLeft);
         prototypesLabel.setColour(juce::Label::textColourId, theme::muted);

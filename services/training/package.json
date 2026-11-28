@@ -11,6 +11,7 @@
     "candidates": "node candidates.mjs",
     "credits": "node generate-credits.mjs",
     "train": "node train.mjs",
+    "learning": "node train-learning.mjs",
     "heldout": "node evaluate-shipped.mjs"
   }
 }

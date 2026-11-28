@@ -960,6 +960,15 @@ void SampleRepository::createTables()
             "features BLOB NOT NULL, updated_at INTEGER NOT NULL,"
             "contribution_id TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT 'legacy',"
             "tag_history_schema INTEGER NOT NULL DEFAULT 0);"
+            "CREATE TABLE IF NOT EXISTS ml_tag_evidence ("
+            "sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,"
+            "tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
+            "source TEXT NOT NULL DEFAULT 'user', updated_at INTEGER NOT NULL DEFAULT 0,"
+            "PRIMARY KEY(sample_id, tag_id)) WITHOUT ROWID;"
+            "CREATE TABLE IF NOT EXISTS ml_tag_suppressions ("
+            "sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,"
+            "tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
+            "created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sample_id, tag_id)) WITHOUT ROWID;"
             "CREATE TABLE IF NOT EXISTS contribution_state ("
             "key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;");
         // Databases created before schema 3 predate the folded search column.
@@ -1187,6 +1196,18 @@ void SampleRepository::createTables()
                     assign.step();
                 }
             }
+        }
+        // Schema 22: tags become per-sample evidence. Rows that already counted as a person's
+        // confirmation keep exactly the tags the old build learned from; a later removal now
+        // withdraws the evidence instead of silently keeping an old name.
+        if (current < 22)
+        {
+            detail::exec(db.handle,
+                ("INSERT OR IGNORE INTO ml_tag_evidence(sample_id,tag_id,source,updated_at)"
+                 " SELECT f.sample_id, st.tag_id, f.origin, f.updated_at"
+                 " FROM ml_feedback_samples f JOIN sample_tags st ON st.sample_id=f.sample_id"
+                 " WHERE f.origin IN ('user','approved') AND f.tag_history_schema >= "
+                 + juce::String(tagHistorySchemaVersion) + ";").toRawUTF8());
         }
         // A catalog written on another system, or by a build that accepted '/' input, can hold
         // paths whose separator this machine's scopes cannot compare. One idempotent pass makes
@@ -2274,12 +2295,120 @@ void SampleRepository::setSampleTag(const std::vector<int64_t>& sampleIds, int64
         throw;
     }
 }
+namespace
+{
+// Caller holds db.mutex. Keeps the feedback row's tag list in step with the evidence table, so the
+// contribution payload names exactly the tags a person confirmed and a removed tag disappears.
+void refreshFeedbackTagEvidence(sqlite3* handle, int64_t sampleId)
+{
+    juce::StringArray names;
+    {
+        detail::Statement s(handle,
+            "SELECT t.name FROM ml_tag_evidence e JOIN tags t ON t.id=e.tag_id"
+            " WHERE e.sample_id=? ORDER BY t.name");
+        s.integer(1, sampleId);
+        while (s.step()) names.add(s.text(0));
+    }
+    detail::Statement s(handle,
+        "UPDATE ml_feedback_samples SET tags=?, tag_history_schema=?, updated_at=? WHERE sample_id=?");
+    s.text(1, names.joinIntoString(","));
+    s.integer(2, tagHistorySchemaVersion);
+    s.integer(3, juce::Time::currentTimeMillis());
+    s.integer(4, sampleId);
+    s.step();
+}
+}
+
+void SampleRepository::recordTagEvidence(int64_t sampleId, int64_t tagId, bool confirmed)
+{
+    recordTagEvidence(std::vector<int64_t>{ sampleId }, tagId, confirmed);
+}
+
+void SampleRepository::recordTagEvidence(const std::vector<int64_t>& sampleIds, int64_t tagId, bool confirmed)
+{
+    if (sampleIds.empty() || tagId <= 0) return;
+    std::lock_guard lock(db.mutex);
+    detail::exec(db.handle, "BEGIN IMMEDIATE;");
+    try
+    {
+        detail::Statement exists(db.handle, "SELECT 1 FROM tags WHERE id=?");
+        exists.integer(1, tagId);
+        if (! exists.step())
+        {
+            detail::exec(db.handle, "ROLLBACK;");
+            return;
+        }
+        detail::Statement link(db.handle, confirmed
+            ? "INSERT OR IGNORE INTO sample_tags(sample_id,tag_id) VALUES(?,?)"
+            : "DELETE FROM sample_tags WHERE sample_id=? AND tag_id=?");
+        detail::Statement evidence(db.handle, confirmed
+            ? "INSERT INTO ml_tag_evidence(sample_id,tag_id,source,updated_at) VALUES(?,?,?,?)"
+              " ON CONFLICT(sample_id,tag_id) DO UPDATE SET source=excluded.source,"
+              " updated_at=excluded.updated_at"
+            : "DELETE FROM ml_tag_evidence WHERE sample_id=? AND tag_id=?");
+        detail::Statement suppress(db.handle, confirmed
+            ? "DELETE FROM ml_tag_suppressions WHERE sample_id=? AND tag_id=?"
+            : "INSERT INTO ml_tag_suppressions(sample_id,tag_id,created_at) VALUES(?,?,?)"
+              " ON CONFLICT(sample_id,tag_id) DO NOTHING");
+        const auto now = juce::Time::currentTimeMillis();
+        for (const auto id : sampleIds)
+        {
+            if (id <= 0) continue;
+            link.reset(); link.integer(1, id); link.integer(2, tagId); link.step();
+            if (confirmed)
+            {
+                evidence.reset(); evidence.integer(1, id); evidence.integer(2, tagId);
+                evidence.text(3, "user"); evidence.integer(4, now); evidence.step();
+                suppress.reset(); suppress.integer(1, id); suppress.integer(2, tagId); suppress.step();
+            }
+            else
+            {
+                evidence.reset(); evidence.integer(1, id); evidence.integer(2, tagId); evidence.step();
+                suppress.reset(); suppress.integer(1, id); suppress.integer(2, tagId);
+                suppress.integer(3, now); suppress.step();
+            }
+            refreshFeedbackTagEvidence(db.handle, id);
+        }
+        detail::exec(db.handle, "COMMIT;");
+    }
+    catch (...)
+    {
+        try { detail::exec(db.handle, "ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+
+juce::StringArray SampleRepository::confirmedTagNames(int64_t sampleId) const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle,
+        "SELECT t.name FROM ml_tag_evidence e JOIN tags t ON t.id=e.tag_id"
+        " WHERE e.sample_id=? ORDER BY t.name");
+    s.integer(1, sampleId);
+    juce::StringArray out;
+    while (s.step()) out.add(s.text(0));
+    return out;
+}
+
+std::vector<int64_t> SampleRepository::suppressedTagIds(int64_t sampleId) const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle,
+        "SELECT tag_id FROM ml_tag_suppressions WHERE sample_id=? ORDER BY tag_id");
+    s.integer(1, sampleId);
+    std::vector<int64_t> out;
+    while (s.step()) out.push_back(s.integer(0));
+    return out;
+}
+
 int SampleRepository::assignTag(const std::vector<int64_t>& sampleIds, int64_t tagId)
 {
     return assignTagBatch(sampleIds, tagId, {}).added;
 }
+
 SampleRepository::TagAssignmentOutcome SampleRepository::assignTagBatch(
-    const std::vector<int64_t>& sampleIds, int64_t tagId, const std::function<bool()>& isCancelled)
+    const std::vector<int64_t>& sampleIds, int64_t tagId, const std::function<bool()>& isCancelled,
+    bool recordEvidence)
 {
     TagAssignmentOutcome outcome;
     if (sampleIds.empty() || tagId <= 0) return outcome;
@@ -2290,6 +2419,13 @@ SampleRepository::TagAssignmentOutcome SampleRepository::assignTagBatch(
         detail::Statement s(db.handle,
             "INSERT OR IGNORE INTO sample_tags(sample_id,tag_id)"
             " SELECT ?,? WHERE EXISTS(SELECT 1 FROM samples WHERE id=?)");
+        detail::Statement evidence(db.handle,
+            "INSERT INTO ml_tag_evidence(sample_id,tag_id,source,updated_at) VALUES(?,?,?,?)"
+            " ON CONFLICT(sample_id,tag_id) DO UPDATE SET source=excluded.source,"
+            " updated_at=excluded.updated_at");
+        detail::Statement unsuppress(db.handle,
+            "DELETE FROM ml_tag_suppressions WHERE sample_id=? AND tag_id=?");
+        const auto now = juce::Time::currentTimeMillis();
         for (auto id : sampleIds)
         {
             if (isCancelled && isCancelled())
@@ -2303,6 +2439,14 @@ SampleRepository::TagAssignmentOutcome SampleRepository::assignTagBatch(
             s.integer(1, id); s.integer(2, tagId); s.integer(3, id); s.step();
             if (sqlite3_changes(db.handle) > 0) ++outcome.added;
             s.reset();
+            if (recordEvidence)
+            {
+                evidence.reset(); evidence.integer(1, id); evidence.integer(2, tagId);
+                evidence.text(3, "user"); evidence.integer(4, now); evidence.step();
+                unsuppress.reset(); unsuppress.integer(1, id); unsuppress.integer(2, tagId);
+                unsuppress.step();
+                refreshFeedbackTagEvidence(db.handle, id);
+            }
         }
         detail::exec(db.handle, "COMMIT;");
     }
@@ -2360,7 +2504,14 @@ SampleRepository::TagAssignmentOutcome SampleRepository::clearTagsBatch(
     detail::exec(db.handle, "BEGIN IMMEDIATE;");
     try
     {
+        detail::Statement list(db.handle, "SELECT tag_id FROM sample_tags WHERE sample_id=?");
+        detail::Statement withdraw(db.handle,
+            "DELETE FROM ml_tag_evidence WHERE sample_id=? AND tag_id=?");
+        detail::Statement suppress(db.handle,
+            "INSERT INTO ml_tag_suppressions(sample_id,tag_id,created_at) VALUES(?,?,?)"
+            " ON CONFLICT(sample_id,tag_id) DO NOTHING");
         detail::Statement s(db.handle, "DELETE FROM sample_tags WHERE sample_id=?");
+        const auto now = juce::Time::currentTimeMillis();
         for (auto id : sampleIds)
         {
             if (isCancelled && isCancelled())
@@ -2371,10 +2522,20 @@ SampleRepository::TagAssignmentOutcome SampleRepository::clearTagsBatch(
                 return outcome;
             }
             if (id <= 0) continue;
-            s.integer(1, id); s.step();
-            const int removed = sqlite3_changes(db.handle);
+            std::vector<int64_t> tagIds;
+            list.reset(); list.integer(1, id);
+            while (list.step()) tagIds.push_back(list.integer(0));
+            for (const auto tagId : tagIds)
+            {
+                withdraw.reset(); withdraw.integer(1, id); withdraw.integer(2, tagId);
+                withdraw.step();
+                suppress.reset(); suppress.integer(1, id); suppress.integer(2, tagId);
+                suppress.integer(3, now); suppress.step();
+            }
+            s.reset(); s.integer(1, id); s.step();
+            const int removed = (int) tagIds.size();
             if (removed > 0) outcome.added += removed;
-            s.reset();
+            if (removed > 0) refreshFeedbackTagEvidence(db.handle, id);
         }
         detail::exec(db.handle, "COMMIT;");
     }
@@ -3810,7 +3971,12 @@ std::optional<SampleRepository::FeedbackRecord> SampleRepository::feedbackForSam
 {
     std::lock_guard lock(db.mutex);
     detail::Statement s(db.handle,
-        "SELECT sample_id, file_hash, target_type, tags, features, updated_at, feature_schema, features_v2"
+        "SELECT sample_id, file_hash, target_type, tags, features, updated_at, feature_schema, features_v2,"
+        " EXISTS(SELECT 1 FROM smart_overrides o WHERE o.sample_id=ml_feedback_samples.sample_id"
+        " AND o.field='type' AND o.cleared=0 AND o.not_applicable=0 AND o.text_value != ''),"
+        " (SELECT group_concat(t.name, ',') FROM ml_tag_evidence e JOIN tags t ON t.id=e.tag_id"
+        "  WHERE e.sample_id=ml_feedback_samples.sample_id),"
+        " (origin IN ('user','approved') AND tag_history_schema >= 15)"
         " FROM ml_feedback_samples WHERE sample_id=?");
     s.integer(1, sampleId);
     if (! s.step()) return std::nullopt;
@@ -3831,6 +3997,12 @@ std::optional<SampleRepository::FeedbackRecord> SampleRepository::feedbackForSam
     const int v2Bytes = s.bytes(7);
     if (v2Data != nullptr && v2Bytes > 0)
         r.featuresV2.assign(v2Data, v2Data + v2Bytes / (int) sizeof(float));
+    r.typeConfirmed = s.integer(8) != 0;
+    r.confirmedTags.addTokens(s.text(9), ",", "");
+    r.confirmedTags.trim();
+    r.confirmedTags.removeEmptyStrings();
+    r.confirmedTags.sort(true);
+    r.tagsConfirmed = s.integer(10) != 0;
     return r;
 }
 
@@ -3922,6 +4094,12 @@ SampleRepository::FeedbackRecord readFeedbackRow(const detail::Statement& s)
         const size_t numFloats = v2Bytes / sizeof(float);
         r.featuresV2.assign(v2Data, v2Data + numFloats);
     }
+    r.typeConfirmed = s.integer(8) != 0;
+    r.confirmedTags.addTokens(s.text(9), ",", "");
+    r.confirmedTags.trim();
+    r.confirmedTags.removeEmptyStrings();
+    r.confirmedTags.sort(true);
+    r.tagsConfirmed = s.integer(10) != 0;
     return r;
 }
 } // namespace
@@ -3930,7 +4108,12 @@ std::vector<SampleRepository::FeedbackRecord> SampleRepository::allFeedback() co
 {
     std::lock_guard lock(db.mutex);
     detail::Statement s(db.handle,
-        "SELECT sample_id, file_hash, target_type, tags, features, updated_at, feature_schema, features_v2"
+        "SELECT sample_id, file_hash, target_type, tags, features, updated_at, feature_schema, features_v2,"
+        " EXISTS(SELECT 1 FROM smart_overrides o WHERE o.sample_id=ml_feedback_samples.sample_id"
+        " AND o.field='type' AND o.cleared=0 AND o.not_applicable=0 AND o.text_value != ''),"
+        " (SELECT group_concat(t.name, ',') FROM ml_tag_evidence e JOIN tags t ON t.id=e.tag_id"
+        "  WHERE e.sample_id=ml_feedback_samples.sample_id),"
+        " (origin IN ('user','approved') AND tag_history_schema >= 15)"
         " FROM ml_feedback_samples ORDER BY sample_id");
     std::vector<FeedbackRecord> out;
     while (s.step()) out.push_back(readFeedbackRow(s));
@@ -3941,7 +4124,12 @@ std::optional<SampleRepository::FeedbackRecord> SampleRepository::feedbackFor(in
 {
     std::lock_guard lock(db.mutex);
     detail::Statement s(db.handle,
-        "SELECT sample_id, file_hash, target_type, tags, features, updated_at, feature_schema, features_v2"
+        "SELECT sample_id, file_hash, target_type, tags, features, updated_at, feature_schema, features_v2,"
+        " EXISTS(SELECT 1 FROM smart_overrides o WHERE o.sample_id=ml_feedback_samples.sample_id"
+        " AND o.field='type' AND o.cleared=0 AND o.not_applicable=0 AND o.text_value != ''),"
+        " (SELECT group_concat(t.name, ',') FROM ml_tag_evidence e JOIN tags t ON t.id=e.tag_id"
+        "  WHERE e.sample_id=ml_feedback_samples.sample_id),"
+        " (origin IN ('user','approved') AND tag_history_schema >= 15)"
         " FROM ml_feedback_samples WHERE sample_id=?");
     s.integer(1, sampleId);
     if (! s.step()) return std::nullopt;
@@ -3994,6 +4182,7 @@ std::vector<SampleRepository::ContributionRecord> SampleRepository::contribution
         r.tags.trim();
         r.tags.removeEmptyStrings();
         r.tags.sort(true);
+        r.withdrawn = ! r.typeConfirmed && r.tags.isEmpty();
         r.featureSchema = (int) s.integer(10);
         const auto* v2Data = reinterpret_cast<const float*>(s.blob(11));
         const int v2Bytes = s.bytes(11);

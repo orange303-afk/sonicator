@@ -79,6 +79,10 @@ void loadShippedGlobalPrototypes()
                                               BinaryData::global_model_jsonSize);
     if (! classifier.loadGlobalModel(model))
         juce::Logger::writeToLog("Global model was not loaded; schema-2 queries use local prototypes only");
+    const auto learning = juce::String::fromUTF8(BinaryData::learning_model_json,
+                                                  BinaryData::learning_model_jsonSize);
+    if (! classifier.loadLearningModel(learning))
+        juce::Logger::writeToLog("Learning model was not loaded; local overrides and shared tags stay off");
 }
 bool isDiscImageFormat(const juce::String& format)
 {
@@ -1443,7 +1447,11 @@ MainComponent::~MainComponent()
         contributionScheduler.reset();
     }
     contributionUploader.reset();
-    cancelFeedback = true;
+    {
+        std::lock_guard lock(feedbackMutex);
+        feedbackStop = true;
+        feedbackWake.notify_all();
+    }
     {
         std::lock_guard lock(catalogSyncMutex);
         catalogSyncStop = true;
@@ -2387,7 +2395,7 @@ void MainComponent::removeTagFromSamples(const std::vector<int64_t>& sampleIds, 
     if (writeRepo == nullptr || sampleIds.empty() || tagId <= 0) return;
     const auto visible = writeRepo->visibleIds(sampleIds);
     if (visible.empty()) return;
-    writeRepo->setSampleTag(visible, tagId, false);
+    writeRepo->recordTagEvidence(visible, tagId, false);
     triggerAdaptiveLearning(visible);
     status.setText("Tag removed from " + juce::String(visible.size()) + " sample(s)",
                    juce::dontSendNotification);
@@ -2936,7 +2944,7 @@ void MainComponent::showTagFilterMenu()
                         [safe, id = tag.id](int choice)
                         {
                             if (safe == nullptr || choice != 1) return;
-                            try { safe->writeRepo->deleteTag(id); safe->reloadLibrary(); }
+                            try { safe->writeRepo->deleteTag(id); safe->scheduleLearningReload(); safe->reloadLibrary(); }
                             catch (const std::exception& e) { safe->status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification); }
                         }, juce::MessageBoxIconType::WarningIcon);
                     return;
@@ -2948,6 +2956,8 @@ void MainComponent::showTagFilterMenu()
                         if (safe == nullptr || name.trim().isEmpty() || safe->writeRepo == nullptr) return;
                         if (! safe->writeRepo->renameTag(id, name))
                             safe->status.setText("That tag name is already in use.",juce::dontSendNotification);
+                        else
+                            safe->scheduleLearningReload();
                         safe->reloadLibrary();
                     });
                     return;
@@ -2975,7 +2985,7 @@ int MainComponent::assignTagAndRemember(const std::vector<int64_t>& sampleIds, i
     if (writeRepo == nullptr || sampleIds.empty() || tagId <= 0) return 0;
     const auto visible = writeRepo->visibleIds(sampleIds);
     if (visible.empty()) return 0;
-    const int added = writeRepo->assignTag(visible, tagId);
+    const int added = writeRepo->assignTagBatch(visible, tagId, {}, true).added;
     if (added > 0)
     {
         writeRepo->recordRecentTag(tagId);
@@ -3089,7 +3099,7 @@ void MainComponent::showRoundTagMenuForIds(const std::vector<int64_t>& ids, juce
         const auto name = nameIt != names->end() ? nameIt->second : juce::String("tag");
         if (allHave->count(tagId) > 0)
         {
-            safe->writeRepo->setSampleTag(ids, tagId, false);
+            safe->writeRepo->recordTagEvidence(ids, tagId, false);
             safe->triggerAdaptiveLearning(ids);
             safe->status.setText("Removed " + name + " from " + juce::String((int) ids.size())
                                      + " file(s)", juce::dontSendNotification);
@@ -3237,7 +3247,7 @@ void MainComponent::showAllTagsMenu(const std::vector<int64_t>& ids, juce::Point
             if (assign) safe->assignTagAndRemember(ids, tag.id);
             else
             {
-                safe->writeRepo->setSampleTag(ids, tag.id, false);
+                safe->writeRepo->recordTagEvidence(ids, tag.id, false);
                 safe->triggerAdaptiveLearning(ids);
             }
             safe->reloadLibrary();
@@ -3374,7 +3384,7 @@ void MainComponent::showEditTagsMenu()
             bool isAssigned = false;
             for (const auto& current : safe->readRepo->tagsForSample(sampleId))
                 if (current.id == tag.id) isAssigned = true;
-            if (isAssigned) { safe->writeRepo->setSampleTag(sampleId, tag.id, false); safe->triggerAdaptiveLearning({ sampleId }); }
+            if (isAssigned) { safe->writeRepo->recordTagEvidence(sampleId, tag.id, false); safe->triggerAdaptiveLearning({ sampleId }); }
             else safe->assignTagAndRemember({ sampleId }, tag.id);
             safe->reloadLibrary();
         });
@@ -5969,16 +5979,31 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                 }
                 if (result == 9020)
                 {
-                    safe->cancelFeedback = true;
-                    if (safe->typeFeedbackWorker && safe->typeFeedbackWorker->joinable())
-                        safe->typeFeedbackWorker->join();
-                    safe->cancelFeedback = false;
                     for (auto id : ids)
                     {
                         safe->writeRepo->clearSmartOverride(id, SmartField::Type);
-                        safe->writeRepo->removeFeedback(id);
-                        AcousticClassifierService::getSharedAdaptiveClassifier().removePrototype(id);
+                        // Clear the Type example, keep confirmed tags and their row.
+                        const auto feedback = safe->writeRepo->feedbackFor(id);
+                        if (feedback)
+                        {
+                            const auto tags = safe->writeRepo->confirmedTagNames(id);
+                            if (tags.isEmpty())
+                            {
+                                safe->writeRepo->removeFeedback(id);
+                                AcousticClassifierService::getSharedAdaptiveClassifier().removePrototype(id);
+                            }
+                            else
+                            {
+                                safe->writeRepo->recordFeedback(id, {}, tags, feedback->features,
+                                                                SampleRepository::FeedbackOrigin::user);
+                                AcousticClassifierService::getSharedAdaptiveClassifier()
+                                    .updatePrototypeEvidence(id, tags, feedback->fileHash);
+                            }
+                        }
+                        else
+                            AcousticClassifierService::getSharedAdaptiveClassifier().removePrototype(id);
                     }
+                    safe->triggerAdaptiveLearning(ids);
                     safe->reloadLibrary();
                     safe->status.setText("Reset type override for " + juce::String(ids.size()) + " sample(s)", juce::dontSendNotification);
                 }
@@ -6168,7 +6193,7 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                     if (assign) safe->assignTagAndRemember(ids, tag.id);
                     else
                     {
-                        safe->writeRepo->setSampleTag(ids, tag.id, false);
+                        safe->writeRepo->recordTagEvidence(ids, tag.id, false);
                         safe->triggerAdaptiveLearning(ids);
                     }
                     safe->reloadLibrary();
@@ -6206,92 +6231,158 @@ void MainComponent::applyTypeOverride(const std::vector<int64_t>& ids,
 void MainComponent::triggerAdaptiveLearning(const std::vector<int64_t>& ids)
 {
     if (ids.empty() || writeRepo == nullptr) return;
-
-    cancelFeedback = true;
-    if (typeFeedbackWorker && typeFeedbackWorker->joinable())
-        typeFeedbackWorker->join();
-    cancelFeedback = false;
-
-    // The contribution thread reads the same repository under its own lock, so a confirmation must
-    // not stop it: it sends the rows this worker writes as soon as they are visible.
-    juce::Component::SafePointer<MainComponent> safeContribution(this);
-    typeFeedbackWorker = std::make_unique<std::thread>([this, sampleIds = ids, repo = writeRepo.get(), safeContribution]()
     {
-        if (repo == nullptr) return;
-        for (auto id : sampleIds)
+        std::lock_guard lock(feedbackMutex);
+        if (feedbackStop) return;
+        for (const auto id : ids)
+            if (id > 0) feedbackPending.insert(id);
+        if (feedbackWorkerRunning) return;
+        feedbackWorkerRunning = true;
+    }
+    if (typeFeedbackWorker && typeFeedbackWorker->joinable()) typeFeedbackWorker->join();
+    juce::Component::SafePointer<MainComponent> safeContribution(this);
+    auto* repo = writeRepo.get();
+    typeFeedbackWorker = std::make_unique<std::thread>([this, repo, safeContribution]()
+    {
+        if (repo != nullptr) runFeedbackWorker(*repo, safeContribution);
+    });
+}
+
+void MainComponent::scheduleLearningReload()
+{
+    if (writeRepo == nullptr) return;
+    {
+        std::lock_guard lock(feedbackMutex);
+        if (feedbackStop) return;
+        feedbackReloadPending = true;
+        if (feedbackWorkerRunning) { feedbackWake.notify_all(); return; }
+        feedbackWorkerRunning = true;
+    }
+    if (typeFeedbackWorker && typeFeedbackWorker->joinable()) typeFeedbackWorker->join();
+    auto* repo = writeRepo.get();
+    typeFeedbackWorker = std::make_unique<std::thread>([this, repo]()
+    {
+        if (repo != nullptr) runFeedbackWorker(*repo, {});
+    });
+}
+
+void MainComponent::runFeedbackWorker(SampleRepository& repo,
+                                      juce::Component::SafePointer<MainComponent> safeContribution)
+{
+    for (;;)
+    {
+        bool reload = false;
+        std::set<int64_t> pending;
         {
-            if (cancelFeedback.load()) break;
-            const auto record = repo->findById(id);
-            if (! record) continue;
-            const juce::File f(record->filePath);
-            if (! f.existsAsFile()) continue;
-
-            std::vector<float> features;
-            int featureSchema = 0;
-            if (const auto feedback = repo->feedbackFor(id))
+            std::unique_lock lock(feedbackMutex);
+            feedbackWake.wait(lock, [this]
             {
-                features = feedback->features;
-                featureSchema = feedback->featureSchema;
-            }
-            const bool needV1 = features.empty();
-            const bool needV2 = featureSchema < 2;
-            AnalysisAudio audio;
-            if (needV1 || needV2)
-            {
-                AnalysisAudioOptions opts;
-                opts.maxSeconds = 30.0;
-                audio = readAnalysisAudio(f, opts);
-                if (needV1 && ! audio.ok()) continue;
-            }
-            if (needV1)
-            {
-                features = AdaptiveClassifier::extractFeatures(audio.buffer, audio.sampleRate);
-                if (features.empty()) continue;
-            }
-            if (cancelFeedback.load()) break;
-
-            const auto sampleTags = repo->tagsForSample(id);
-            juce::StringArray tagNames;
-            for (const auto& t : sampleTags) tagNames.add(t.name);
-
-            juce::String type;
-            const auto currentOverrides = repo->smartOverrides(id);
-            const auto it = currentOverrides.find(SmartField::Type);
-            if (it != currentOverrides.end() && ! it->second.cleared && ! it->second.notApplicable)
-                type = it->second.textValue;
-            else if (const auto res = repo->smartResult(id))
-                type = res->type;
-
-            if (tagNames.isEmpty() && type.isEmpty())
-            {
-                repo->removeFeedback(id);
-                AcousticClassifierService::getSharedAdaptiveClassifier().removePrototype(id);
-            }
-            else
-            {
-                repo->recordFeedback(id, type, tagNames, features,
-                                     SampleRepository::FeedbackOrigin::user);
-                std::vector<float> featuresV2;
-                if (needV2 && audio.ok())
-                {
-                    const auto vector = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
-                    if (vector.ok())
-                    {
-                        featuresV2 = vector.values;
-                        repo->setFeedbackV2(id, featuresV2);
-                    }
-                }
-                AcousticClassifierService::getSharedAdaptiveClassifier().updatePrototype(
-                    id, type, tagNames, features, featuresV2);
-            }
+                return feedbackStop || feedbackReloadPending || ! feedbackPending.empty();
+            });
+            if (feedbackStop) break;
+            reload = feedbackReloadPending;
+            feedbackReloadPending = false;
+            pending.swap(feedbackPending);
         }
-        // The rows are written; send them now rather than at tomorrow's cycle.
-        if (! cancelFeedback.load())
+        if (reload)
+            AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(repo);
+        for (const auto id : pending)
+        {
+            {
+                std::lock_guard lock(feedbackMutex);
+                if (feedbackStop) break;
+            }
+            // One unreadable or vanished sample must not stop the edits behind it.
+            try { processFeedbackSample(repo, id); }
+            catch (const std::exception& e)
+            {
+                juce::Logger::writeToLog("feedback row " + juce::String(id) + ": " + e.what());
+            }
+            catch (...) {}
+        }
+        if (! pending.empty() && safeContribution != nullptr)
             juce::MessageManager::callAsync([safeContribution]() mutable
             {
                 if (safeContribution != nullptr) safeContribution->requestContributionUpload(false);
             });
-    });
+    }
+    {
+        std::lock_guard lock(feedbackMutex);
+        feedbackWorkerRunning = false;
+    }
+}
+
+void MainComponent::processFeedbackSample(SampleRepository& repo, int64_t id)
+{
+    const auto record = repo.findById(id);
+    if (! record) return;
+    const juce::File f(record->filePath);
+    if (! f.existsAsFile()) return;
+    // A replaced file must not be learned with the old row's labels: compare the fingerprint around
+    // extraction and drop the edit if the audio changed while it ran.
+    const auto sizeBefore = f.getSize();
+    const auto modifiedBefore = f.getLastModificationTime().toMilliseconds();
+
+    std::vector<float> features, featuresV2;
+    int featureSchema = 0;
+    if (const auto feedback = repo.feedbackFor(id))
+    {
+        features = feedback->features;
+        featuresV2 = feedback->featuresV2;
+        featureSchema = feedback->featureSchema;
+    }
+    const bool needV1 = features.empty();
+    const bool needV2 = featureSchema < 2 || featuresV2.empty();
+    AnalysisAudio audio;
+    if (needV1 || needV2)
+    {
+        AnalysisAudioOptions opts;
+        opts.maxSeconds = 30.0;
+        audio = readAnalysisAudio(f, opts);
+        if (needV1 && ! audio.ok()) return;
+    }
+    if (needV1)
+    {
+        features = AdaptiveClassifier::extractFeatures(audio.buffer, audio.sampleRate);
+        if (features.empty()) return;
+    }
+    if (needV2 && audio.ok())
+    {
+        const auto vector = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
+        if (vector.ok()) featuresV2 = vector.values;
+    }
+    if (f.getSize() != sizeBefore
+        || f.getLastModificationTime().toMilliseconds() != modifiedBefore)
+        return;
+
+    const auto sampleTags = repo.tagsForSample(id);
+    juce::StringArray allTags;
+    for (const auto& t : sampleTags) allTags.add(t.name);
+    const auto confirmedTags = repo.confirmedTagNames(id);
+
+    juce::String type;
+    bool typeConfirmed = false;
+    const auto currentOverrides = repo.smartOverrides(id);
+    const auto it = currentOverrides.find(SmartField::Type);
+    if (it != currentOverrides.end() && ! it->second.cleared && ! it->second.notApplicable)
+    {
+        type = it->second.textValue;
+        typeConfirmed = type.isNotEmpty();
+    }
+    else if (const auto res = repo.smartResult(id))
+        type = res->type;
+
+    if (allTags.isEmpty() && type.isEmpty() && confirmedTags.isEmpty())
+    {
+        repo.removeFeedback(id);
+        AcousticClassifierService::getSharedAdaptiveClassifier().removePrototype(id);
+        return;
+    }
+
+    repo.recordFeedback(id, type, allTags, features, SampleRepository::FeedbackOrigin::user);
+    if (! featuresV2.empty()) repo.setFeedbackV2(id, featuresV2);
+    AcousticClassifierService::getSharedAdaptiveClassifier().updatePrototype(
+        id, type, allTags, features, featuresV2, typeConfirmed, confirmedTags, record->fileHash);
 }
 void MainComponent::timerCallback()
 {
@@ -6730,6 +6821,7 @@ void MainComponent::startContribution()
                 record.recordId = row.recordId;
                 record.type = row.targetType;
                 record.typeConfirmed = row.typeConfirmed;
+                record.withdrawn = row.withdrawn;
                 record.tags = row.tags;
                 record.featureSchema = row.featureSchema >= 2 && row.featuresV2.size() == 84 ? 2 : 1;
                 record.features = record.featureSchema == 2 ? row.featuresV2 : row.features;
@@ -7262,7 +7354,11 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         contributionScheduler.reset();
     }
     contributionUploader.reset();
-    cancelFeedback = true;
+    {
+        std::lock_guard lock(feedbackMutex);
+        feedbackStop = true;
+        feedbackWake.notify_all();
+    }
     {
         std::lock_guard lock(catalogSyncMutex);
         catalogSyncStop = true;
@@ -7270,7 +7366,12 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     if (catalogSyncWorker && catalogSyncWorker->joinable()) catalogSyncWorker->join();
     catalogSyncRequests.clear();
     if (typeFeedbackWorker && typeFeedbackWorker->joinable()) typeFeedbackWorker->join();
-    cancelFeedback = false;
+    typeFeedbackWorker.reset();
+    {
+        std::lock_guard lock(feedbackMutex);
+        feedbackStop = false;
+        feedbackReloadPending = true;
+    }
     folderIndexRunner.reset();
     writeRepo.reset(); writeDb.reset(); readRepo.reset(); readDb.reset();
     writeDb = std::move(newWriteDb); writeRepo = std::move(newWriteRepo);

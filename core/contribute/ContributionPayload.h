@@ -21,6 +21,7 @@ struct Record
     juce::String recordId;     // stable id of the row in ml_feedback_samples
     juce::String type;         // empty when the person never confirmed a type
     bool typeConfirmed = true; // false when `type` is just what the app resolved
+    bool withdrawn = false;    // the latest version cleared every label; the intake drops the row
     juce::StringArray tags;
     std::vector<float> features;
     int featureSchema = 1;     // 1: 14 values, 2: 84 values
