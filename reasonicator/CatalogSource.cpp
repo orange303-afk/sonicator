@@ -28,7 +28,9 @@ void CatalogSource::open()
 {
     close();
     compatibility = {};
-    catalogFile = {};
+    // juce::File assigns from a File or from a String, so an empty brace list is ambiguous under
+    // GCC and Clang; name the temporary instead.
+    catalogFile = juce::File();
 
     // The application may have moved its catalog; the same lookup the plug-in uses keeps both
     // windows on one library.

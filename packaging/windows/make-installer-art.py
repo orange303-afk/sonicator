@@ -14,7 +14,10 @@ Usage:
 import argparse
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw
+except ImportError:
+    raise SystemExit("Installer art needs Pillow: python -m pip install Pillow") from None
 
 DIALOG_SIZE = (493, 312)
 BANNER_SIZE = (493, 58)

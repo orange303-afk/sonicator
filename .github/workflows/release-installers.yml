@@ -190,6 +190,11 @@ jobs:
           if (!(Test-Path build/reasonicator/Release/reaper_reasonicator.dll -PathType Leaf)) {
             throw 'The release build did not produce build/reasonicator/Release/reaper_reasonicator.dll'
           }
+      - name: Installer art dependency
+        # make-installer-art.py builds the WiX dialog and banner bitmaps from the branding PNGs and
+        # needs Pillow, which the runner's Python does not carry. Without it the MSI step fails on an
+        # import, which reads like a broken installer.
+        run: python -m pip install --disable-pip-version-check --quiet Pillow
       - name: Package and collect matching sources
         run: |
           ./packaging/windows/build-msi.ps1 -BuildDir build -OutputDir dist

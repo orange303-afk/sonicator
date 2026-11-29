@@ -246,9 +246,10 @@ void WaveformDisplay::setPeaks(const std::vector<float>& samples, int sampleRate
     zoomSampleRate = sampleRate;
     customLength = sampleRate > 0 ? (double) samples.size() / sampleRate : 0;
     // The thumbnail path cannot read these containers; PreviewPanel hands the decoded snapshot
-    // to setSpectrogramAudio right after this call.
-    sourceFile = {};
-    spectroFile = {};
+    // to setSpectrogramAudio right after this call. juce::File assigns from a File or a String, so
+    // an empty brace list is ambiguous for GCC and Clang; name the temporary instead.
+    sourceFile = juce::File();
+    spectroFile = juce::File();
     spectroAudio.reset();
     spectroSource.clear();
     ++spectroRevision;
@@ -1058,7 +1059,7 @@ void WaveformDisplay::setSpectrogramAudio(SampleAudioPtr audio, juce::uint64 rev
 {
     spectroAudio = std::move(audio);
     spectroRevision = revision;
-    spectroFile = {};
+    spectroFile = juce::File();
     if (spectroAudio != nullptr)
         spectroSource = "snapshot:" + juce::String((juce::int64) revision) + ":"
             + juce::String((juce::int64) spectroAudio->frames) + ":"

@@ -101,7 +101,9 @@ reproducible on Apple Silicon and stays a manual check by the owner or the repor
 
 ## Windows
 
-From Developer PowerShell with Visual Studio 2022 C++ x64 tools, CMake, Python and .NET 8:
+From Developer PowerShell with Visual Studio 2022 C++ x64 tools, CMake, Python and .NET 8
+(Python also needs Pillow: `python -m pip install Pillow`; `build-msi.ps1` converts the branding
+PNGs into the WiX dialog and banner bitmaps):
 
 ```powershell
 cmake --preset release-windows-installer
