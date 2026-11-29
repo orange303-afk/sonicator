@@ -164,11 +164,7 @@ jobs:
             --source "$PAYLOAD/reaper_reasonicator.dylib"
           test "$(grep -c -e 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua")" -eq 1
           # dlopen outside the build tree, from the installed copy: what a clean Mac would do.
-          ( cd "$RUNNER_TEMP" && python3 -c "
-import ctypes, sys
-ctypes.CDLL(sys.argv[1], mode=ctypes.RTLD_LOCAL)
-print('dlopen ok')
-" "$PAYLOAD/reaper_reasonicator.dylib" ) | tee "validation/reasonicator-dlopen.txt"
+          ( cd "$RUNNER_TEMP" && python3 -c "import ctypes,sys; ctypes.CDLL(sys.argv[1]); print('dlopen ok')" "$PAYLOAD/reaper_reasonicator.dylib" ) | tee "validation/reasonicator-dlopen.txt"
           sh "$PAYLOAD/reaper-integration.sh" --uninstall --reaper-root "$FAKE" \
             | tee "validation/reasonicator-uninstall.txt"
           test ! -f "$FAKE/UserPlugins/reaper_reasonicator.dylib"
