@@ -190,6 +190,12 @@ void showBrowser()
     window->setVisible(true);
     if (DockWindowActivate != nullptr) DockWindowActivate(hwnd);
     else window->toFront(true);
+    // A docked window is not a window REAPER gives the keyboard to: its own view keeps first
+    // responder. Ask our peer for focus explicitly, which is what makes typing in the search field
+    // possible on macOS; on Windows the host already did it and this changes nothing.
+    peer->grabFocus();
+    window->grabKeyboardFocus();
+    debugLog("focus requested after docking");
 }
 
 void hideBrowser()
