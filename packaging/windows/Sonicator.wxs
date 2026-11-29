@@ -60,24 +60,29 @@
          SYSTEM's profile is not the user's REAPER. The payload's script owns the file layout and the
          __startup.lua block, keeps a backup, and does nothing when REAPER is not installed. Return is
          "ignore" on purpose: a REAPER folder we cannot reach must leave a working installation and a
-         readable README, not a failed one. -->
+         readable README, not a failed one.
+
+         Two things here are deliberate. Feature states are not in the conditions: a repair reports
+         the feature action as "Reinstall", which silently skipped the connection in the release run.
+         "NOT REMOVE" covers install, repair, upgrade and modify, and REMOVE="ALL" is the full
+         uninstall. And the guard is cmd's "if exist", not PowerShell's "if (...) { }": Windows
+         Installer formatted strings consume braces, so the block arrived as "if (...) & '...'".
+         A package installed without this feature has no script on disk and does nothing. -->
     <SetProperty Id="InstallReaperIntegration"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Install -Source &quot;[INSTALLFOLDER]REAPER\reaper_reasonicator.dll&quot;"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c if exist &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; &quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Install -Source &quot;[INSTALLFOLDER]REAPER\reaper_reasonicator.dll&quot;"
                  Before="InstallReaperIntegration" Sequence="execute"/>
     <CustomAction Id="InstallReaperIntegration" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="yes" Return="ignore"/>
     <SetProperty Id="RemoveReaperIntegration"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Uninstall"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c if exist &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; &quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Uninstall"
                  Before="RemoveReaperIntegration" Sequence="execute"/>
     <CustomAction Id="RemoveReaperIntegration" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="yes" Return="ignore"/>
     <InstallExecuteSequence>
-      <Custom Action="InstallReaperIntegration" After="InstallFiles"
-              Condition="&amp;ReaperFeature = 3"/>
-      <!-- Only a full uninstall disowns the user's copy: a deselected feature on a fresh install must
-           not delete a file the user put there by hand. -->
-      <Custom Action="RemoveReaperIntegration" Before="RemoveFiles"
-              Condition="REMOVE=&quot;ALL&quot; AND ?ReaperFeature = 2"/>
+      <Custom Action="InstallReaperIntegration" After="InstallFiles" Condition="NOT REMOVE"/>
+      <!-- Only a full uninstall disowns the user's copy: a deselected feature must not delete a file
+           the user put there by hand. -->
+      <Custom Action="RemoveReaperIntegration" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot;"/>
     </InstallExecuteSequence>
 <?endif ?>
     <ui:WixUI Id="WixUI_FeatureTree"/>

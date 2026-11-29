@@ -299,10 +299,23 @@ class WindowsReaperFeatureTests(unittest.TestCase):
     def test_uninstall_disowns_the_copy_only_on_a_full_uninstall(self):
         sequence = {c.attrib["Action"]: c.attrib["Condition"]
                     for c in self.tree.findall(".//w:InstallExecuteSequence/w:Custom", self.ns)}
-        self.assertIn("&ReaperFeature = 3", sequence["InstallReaperIntegration"])
-        removal = sequence["RemoveReaperIntegration"]
-        self.assertIn('REMOVE="ALL"', removal)
-        self.assertIn("?ReaperFeature = 2", removal)
+        # Feature states are deliberately not in these conditions: a repair reports the feature's
+        # action as "Reinstall", which silently skipped the connection in the release run, and the
+        # removal looked for an after-state that the uninstall never set. "NOT REMOVE" covers
+        # install, repair, upgrade and modify; REMOVE="ALL" is the full uninstall.
+        self.assertEqual(sequence["InstallReaperIntegration"], "NOT REMOVE")
+        self.assertEqual(sequence["RemoveReaperIntegration"], 'REMOVE="ALL"')
+
+    def test_connection_does_nothing_when_the_feature_was_not_installed(self):
+        # A package installed without the extension feature has no script on disk, and the command
+        # must not fail the installer or write anything: both actions guard on the script's existence.
+        # cmd's "if exist" is the guard, not PowerShell's if-block: Windows Installer formatted
+        # strings eat braces, and the block reached PowerShell as "if (...) & '...'" in a release run.
+        for action_id in ("InstallReaperIntegration", "RemoveReaperIntegration"):
+            command = self.tree.find(f".//w:SetProperty[@Id='{action_id}']", self.ns)
+            self.assertIn('cmd.exe" /c if exist "[INSTALLFOLDER]REAPER\\reaper-integration.ps1',
+                          command.attrib["Value"])
+            self.assertNotIn("{", command.attrib["Value"])
 
     def test_builder_ships_the_script_and_the_readme(self):
         script = (ROOT / "packaging/windows/build-msi.ps1").read_text(encoding="utf-8")

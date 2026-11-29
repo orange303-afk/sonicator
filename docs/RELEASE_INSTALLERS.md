@@ -150,8 +150,16 @@ exactly the block, and only on a full uninstall (`REMOVE="ALL"`) so a deselected
 deletes a file the user placed there by hand.
 
 `Return="ignore"` is deliberate: an unreachable REAPER folder must leave a working installation and
-a README that explains the manual copy, not a failed install. A silent install from another account
-and a portable REAPER both take that path, and the exit dialog names `REAPER\README.txt`.
+a README that explains the manual copy, not a failed installation. A silent install from another
+account and a portable REAPER both take that path, and the exit dialog names `REAPER\README.txt`.
+
+Two traps are recorded here because both cost a release run. Feature states are not used as
+conditions: a repair reports the feature action as *Reinstall*, so `&ReaperFeature = 3` silently
+skipped the connection, and the removal's after-state never matched. The actions run on
+`NOT REMOVE` and `REMOVE="ALL"`, and they guard on the script's existence instead — a package
+installed without the feature has no script on disk and does nothing. The guard is cmd's
+`if exist`, not PowerShell's `if (...) { }`: Windows Installer formatted strings consume braces, so
+the block reached PowerShell as `if (...) & '...'` and the action failed with `0x80070001`.
 
 `packaging/tests/test-reaper-integration.ps1` runs the script against throw-away REAPER trees
 (marker idempotency, backup, LF/CRLF, a half-written block, a missing folder) and is a CI step.

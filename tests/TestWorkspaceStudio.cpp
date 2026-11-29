@@ -392,9 +392,11 @@ TEST_CASE("Analysis notes are drawn in the muted colour", "[ui][studio]")
             if (fromPanel > strongest) { strongest = fromPanel; ink = pixel; }
         }
     REQUIRE(strongest > 40);
-    // The note's ink must be the muted token, not the default black of an unset colour.
-    REQUIRE(distance(ink, theme::muted) < distance(ink, juce::Colours::black));
-    REQUIRE(distance(ink, theme::muted) < 40);
+    // The note's ink must be the muted token, not the default black of an unset colour. The strongest
+    // pixel is still partly blended on Linux, where the stems are a single pixel wide and the font
+    // leaves no fully covered pixel (49 from theme::muted there, 0-12 on macOS and Windows), so the
+    // check compares the two distances instead of pinning one: an unset colour would sit at black.
+    REQUIRE(distance(ink, theme::muted) * 3 < distance(ink, juce::Colours::black));
 }
 
 TEST_CASE("The analysis meta line wraps in a narrow panel", "[ui][studio]")
