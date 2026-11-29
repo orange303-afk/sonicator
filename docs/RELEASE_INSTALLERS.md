@@ -72,6 +72,21 @@ the plugin deliberately never migrates it. Restart/rescan hosts after installati
 copies of the plugin are not deleted; if a host sees duplicate versions, the owner must choose
 which old installation to remove.
 
+### ReaSonicator in the PKG
+
+The universal package carries a fourth selectable component, **ReaSonicator for REAPER**. Its payload
+is not a bundle: `reaper_reasonicator.dylib` and `packaging/macos/reaper-integration.sh` land under
+`/Library/Application Support/SONICATOR/REAPER/`, ad-hoc signed like the rest of the unsigned release.
+A system package may not write into a user's home, so the component's `postinstall` runs that script
+for the console user: the dylib is copied into `~/Library/Application Support/REAPER/UserPlugins`, one
+marked block is appended to `Scripts/__startup.lua`, and both are handed back to that user with one
+`.bak` beside the file they changed. `--uninstall` removes the copy and exactly the block.
+
+`build-pkg.sh` fails when the dylib is missing or lacks a required slice, so a package never ships
+without the component. The macOS CI job builds the `Reasonicator` target, installs the package, and
+runs install, a second idempotent install and uninstall against a throwaway REAPER root, because the
+runner has no REAPER of its own.
+
 ### Old Intel Macs (macOS 10.15)
 
 `SONICATOR-<version>-macOS-x86_64-10.15.pkg` is an additional package for the same version. It

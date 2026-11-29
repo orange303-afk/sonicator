@@ -133,6 +133,10 @@ result list keeps at least 96 px, because finding a sample is the reason the doc
 | play in the arrangement | ends the preview: the project has the room |
 | Up/Down, PageUp/PageDown | move the cursor, Shift extends the selection |
 
+While the dock has the keyboard focus it owns every key: the accelerator hook hands the window all
+key-down messages, so letters reach the search field instead of firing the Action List command they
+are bound to. Clicking back into the arrangement returns REAPER's own shortcuts at once.
+
 The **Volume** slider under the orange waveform adjusts preview only. Double-click the slider to
 reset it to 0 dB. Its level is saved separately from the standalone browser.
 
