@@ -27,6 +27,13 @@ struct LibraryFilter
     bool showLoops = true, showOneShots = true;
     // Effective Type values (a manual override wins over the analyzer). Empty means every type.
     std::vector<juce::String> types;
+    // Effective BPM range; zero means "no bound". An exact tempo is bpmMin == bpmMax. Like the
+    // type filter, this narrows the whole catalog before pagination, never one page at a time.
+    double bpmMin = 0.0, bpmMax = 0.0;
+    // Effective key: a pitch class 0-11 (0 = C) and an optional "major"/"minor" mode. -1 and an
+    // empty mode mean "every key".
+    int keyTonic = -1;
+    juce::String keyMode;
     bool showIgnored = false; // reveal rows hidden by ignored_paths; a view toggle, not a filter
     juce::String duplicateHash; // show every member of this byte-identical group
     LibrarySort sort = LibrarySort::Name;
@@ -36,6 +43,7 @@ struct LibraryFilter
         return text.isNotEmpty() || ! includeTags.empty() || ! excludeTags.empty()
             || starredOnly || hideDuplicates || hideEmpty || ignoreSymlinks
             || ! showLoops || ! showOneShots || ! types.empty()
+            || bpmMin > 0.0 || bpmMax > 0.0 || keyTonic >= 0 || keyMode.isNotEmpty()
             || duplicateHash.isNotEmpty();
     }
 };

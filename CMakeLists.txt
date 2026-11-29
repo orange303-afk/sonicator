@@ -323,7 +323,7 @@ juce_add_binary_data(SonicatorAssets SOURCES
     resources/ml/global_prototypes.json
     resources/ml/global_model.json
     resources/ml/learning_model.json)
-add_library(SonicatorUI STATIC ui/MainComponent.cpp ui/shell/AppFonts.cpp ui/shell/AppIcon.cpp ui/shell/WrappedText.cpp ui/analysis/AnalysisCard.cpp ui/analysis/KeyBpmBlock.cpp ui/library/FileListPanel.cpp ui/library/FolderTree.cpp ui/library/TagStrip.cpp ui/library/RoundTagMenu.cpp ui/library/TagsMenuPill.cpp ui/library/TapTempoDialog.cpp ui/waveform/WaveformView.cpp ui/waveform/WaveformDisplay.cpp ui/waveform/SpectrogramRenderer.cpp ui/preview/PreviewPanel.cpp ui/preview/EditCommands.cpp ui/preview/PluginMatchControls.cpp ui/preview/SongProgress.cpp ui/shell/ActionIcons.cpp ui/shell/StudioControls.cpp ui/shell/PanelLayout.cpp ui/shell/PanelSplitter.cpp ui/commands/CommandRegistry.cpp ui/commands/ShortcutBindings.cpp ui/commands/CommandRouter.cpp ui/tagging/AutoTagDialog.cpp ui/split/SplitDialog.cpp ui/extract/ExtractDialog.cpp ui/shell/ThemedDialogs.cpp ui/shell/DialogSurface.cpp ui/updates/UpdateDialog.cpp ui/settings/SettingsPanel.cpp ui/settings/HotkeysPanel.cpp ui/settings/RelocateFoldersPanel.cpp ui/shell/WindowBounds.cpp ui/disc/DiscBrowserPanel.cpp ui/batch/BatchProcessingDialog.cpp ui/cloud/CloudIndex.cpp ui/cloud/CloudView.cpp ui/library/DuplicateCleanupDialog.cpp)
+add_library(SonicatorUI STATIC ui/MainComponent.cpp ui/shell/AppFonts.cpp ui/shell/AppIcon.cpp ui/shell/WrappedText.cpp ui/settings/AboutText.cpp ui/analysis/AnalysisCard.cpp ui/analysis/KeyBpmBlock.cpp ui/library/FileListPanel.cpp ui/library/FolderTree.cpp ui/library/TagStrip.cpp ui/library/RoundTagMenu.cpp ui/library/TagsMenuPill.cpp ui/library/TapTempoDialog.cpp ui/waveform/WaveformView.cpp ui/waveform/WaveformDisplay.cpp ui/waveform/SpectrogramRenderer.cpp ui/preview/PreviewPanel.cpp ui/preview/EditCommands.cpp ui/preview/PluginMatchControls.cpp ui/preview/SongProgress.cpp ui/shell/ActionIcons.cpp ui/shell/StudioControls.cpp ui/shell/PanelLayout.cpp ui/shell/PanelSplitter.cpp ui/commands/CommandRegistry.cpp ui/commands/ShortcutBindings.cpp ui/commands/CommandRouter.cpp ui/tagging/AutoTagDialog.cpp ui/split/SplitDialog.cpp ui/extract/ExtractDialog.cpp ui/shell/ThemedDialogs.cpp ui/shell/DialogSurface.cpp ui/updates/UpdateDialog.cpp ui/settings/SettingsPanel.cpp ui/settings/HotkeysPanel.cpp ui/settings/RelocateFoldersPanel.cpp ui/shell/WindowBounds.cpp ui/disc/DiscBrowserPanel.cpp ui/batch/BatchProcessingDialog.cpp ui/cloud/CloudIndex.cpp ui/cloud/CloudView.cpp ui/library/DuplicateCleanupDialog.cpp)
 if(APPLE)
     target_sources(SonicatorUI PRIVATE ui/platform/FileClipboard.mm)
 else()
@@ -337,6 +337,12 @@ if(SONICATOR_BUILD_TRAINING_TOOLS)
 endif()
 if(SONICATOR_BUILD_PLUGIN)
     add_subdirectory(plugin)
+endif()
+# ReaSonicator is a native REAPER extension: a browser docked inside REAPER that reads the
+# application's catalog. It is not a plugin on a track, so it is a separate target.
+option(SONICATOR_BUILD_REASONICATOR "Build the ReaSonicator REAPER extension" OFF)
+if(SONICATOR_BUILD_REASONICATOR)
+    add_subdirectory(reasonicator)
 endif()
 # A Windows shell icon sits at 16-48 px beside icons that fill their box, so its artwork is trimmed
 # to a small margin (resources/branding/make-icon.py); Apple's grid expects the inset canvas, so

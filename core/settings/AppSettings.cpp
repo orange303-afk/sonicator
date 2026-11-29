@@ -59,6 +59,59 @@ juce::var layoutPreferencesToVar(const PanelLayoutPreferences& layout)
     object->setProperty("favoritesHeight", layout.favoritesHeight);
     return juce::var(object);
 }
+// The dock's own proportions and search history. Values outside a sane range fall back to the
+// defaults rather than collapsing a block to nothing on the next launch.
+void applyReasonicatorLayout(ReasonicatorLayout& layout, const juce::var& value)
+{
+    const auto* object = value.getDynamicObject();
+    if (object == nullptr) return;
+    auto readInt = [object](const char* name, int fallback, int minimum, int maximum)
+    {
+        const auto property = object->getProperty(name);
+        if (! property.isInt() && ! property.isInt64() && ! property.isDouble()) return fallback;
+        const auto number = (int) property;
+        return number >= minimum && number <= maximum ? number : fallback;
+    };
+    layout.treeHeight = readInt("treeHeight", layout.treeHeight, 60, 4000);
+    layout.previewHeight = readInt("previewHeight", layout.previewHeight, 90, 4000);
+    layout.dockLeft = (bool) object->getProperty("dockLeft");
+    layout.autoPlay = (bool) object->getProperty("autoPlay");
+    layout.hideEmpty = (bool) object->getProperty("hideEmpty");
+    const auto showMetadata = object->getProperty("showMetadata");
+    if (showMetadata.isBool()) layout.showMetadata = (bool) showMetadata;
+    const auto volume = object->getProperty("previewVolumeDb");
+    if (volume.isDouble() || volume.isInt() || volume.isInt64())
+    {
+        const auto db = (double) volume;
+        if (db >= -60.0 && db <= 0.0) layout.previewVolumeDb = db;
+    }
+    if (const auto* history = object->getProperty("searchHistory").getArray())
+    {
+        layout.searchHistory.clearQuick();
+        for (const auto& entry : *history)
+            if (layout.searchHistory.size() < 20)
+            {
+                const auto text = entry.toString();
+                if (text.isNotEmpty()) layout.searchHistory.add(text);
+            }
+    }
+}
+juce::var reasonicatorLayoutToVar(const ReasonicatorLayout& layout)
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("treeHeight", layout.treeHeight);
+    object->setProperty("previewHeight", layout.previewHeight);
+    object->setProperty("dockLeft", layout.dockLeft);
+    object->setProperty("autoPlay", layout.autoPlay);
+    object->setProperty("hideEmpty", layout.hideEmpty);
+    object->setProperty("showMetadata", layout.showMetadata);
+    object->setProperty("previewVolumeDb", layout.previewVolumeDb);
+    juce::Array<juce::var> history;
+    for (int i = 0; i < juce::jmin(20, layout.searchHistory.size()); ++i)
+        history.add(layout.searchHistory[i]);
+    object->setProperty("searchHistory", history);
+    return juce::var(object);
+}
 }
 juce::String AppSettings::defaultContributionEndpoint()
 {
@@ -187,6 +240,7 @@ AppSettings SettingsStore::load() const
         settings.favoritesPanelHeight = favoritesHeight;
     applyLayoutPreferences(settings.standaloneLayout, object->getProperty("layoutStandalone"));
     applyLayoutPreferences(settings.pluginLayout, object->getProperty("layoutPlugin"));
+    applyReasonicatorLayout(settings.reasonicatorLayout, object->getProperty("reasonicator"));
     settings.pluginWindowWidth = juce::jmax(0, (int) object->getProperty("pluginWindowWidth"));
     settings.pluginWindowHeight = juce::jmax(0, (int) object->getProperty("pluginWindowHeight"));
     settings.shortcuts = shortcutPreferencesFromVar(object->getProperty("shortcuts"));
@@ -269,6 +323,7 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("favoritesPanelHeight", settings.favoritesPanelHeight);
     object->setProperty("layoutStandalone", layoutPreferencesToVar(settings.standaloneLayout));
     object->setProperty("layoutPlugin", layoutPreferencesToVar(settings.pluginLayout));
+    object->setProperty("reasonicator", reasonicatorLayoutToVar(settings.reasonicatorLayout));
     object->setProperty("pluginWindowWidth", settings.pluginWindowWidth);
     object->setProperty("pluginWindowHeight", settings.pluginWindowHeight);
     object->setProperty("shortcuts", shortcutPreferencesToVar(settings.shortcuts));

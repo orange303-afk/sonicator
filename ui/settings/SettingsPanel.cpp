@@ -1,4 +1,5 @@
 #include "SettingsPanel.h"
+#include "AboutText.h"
 #include "core/spectral/SpectrogramCache.h"
 #include "HotkeysPanel.h"
 #include "ui/commands/CommandRegistry.h"
@@ -283,9 +284,9 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     resetLayout.onClick = [this] { if (onResetLayout) onResetLayout(); };
 
     aboutHeading.setText("ABOUT", juce::dontSendNotification); aboutHeading.setFont(sectionFont());
-    productLabel.setText("Sonicator", juce::dontSendNotification);
+    productLabel.setText(about::productName(), juce::dontSendNotification);
     productLabel.setFont(fonts::font(24.0f, fonts::Weight::semiBold));
-    authorLabel.setText("by Ilya Orange", juce::dontSendNotification);
+    authorLabel.setText("by " + about::authorName(), juce::dontSendNotification);
     authorLabel.setFont(fonts::font(14.0f));
     authorLabel.setColour(juce::Label::textColourId, theme::muted);
     versionLabel.setText("Version " + juce::String(version()), juce::dontSendNotification);
@@ -304,23 +305,10 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     supportHeading.setText("SUPPORT", juce::dontSendNotification);
     supportHeading.setFont(sectionFont());
     supportHeading.setColour(juce::Label::textColourId, theme::muted);
-    supportNote.setText("Sonicator is free. You can help support further development.",
-                        fonts::font(13.0f), theme::muted, 3);
+    supportNote.setText(about::supportText(), fonts::font(13.0f), theme::muted, 3);
     creditsHeading.setText("TECHNOLOGY & CREDITS", juce::dontSendNotification);
     creditsHeading.setFont(sectionFont());
-    creditsText.setText(juce::String::fromUTF8(
-        "JUCE 9.0.5  ·  SQLite 3.47.2  ·  libxmp 4.6.2  ·  libsamplerate 0.2.2  ·  LAME 3.100  ·  ONNX Runtime 1.20.1  ·  Catch2 (tests)\n"
-        "\n"
-        "Analysis: own DSP - YIN pitch, chroma key, spectral-flux rhythm, adaptive prototypes. "
-        "REX2 decoder based on VelociLoops (Unlicense).\n"
-        "\n"
-        "No telemetry. Training data leaves only with your consent. No pretrained weights.\n"
-        "\n"
-        "Model trained on NSynth, Freesound One-Shot Percussive Sounds, FSD50K, ESC-50 and UrbanSound8K; "
-        "see docs/DATA_CREDITS.md.\n"
-        "\n"
-        "Licensed under AGPL-3.0-or-later."),
-        fonts::font(12.5f), theme::muted, 5);
+    creditsText.setText(about::creditsText(), fonts::font(12.5f), theme::muted, 5);
     {
         const auto& classifier = AcousticClassifierService::getSharedAdaptiveClassifier();
         const auto generatedAt = classifier.globalGeneratedAt();

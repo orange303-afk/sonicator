@@ -1,0 +1,151 @@
+# ReaSonicator — the SONICATOR library inside REAPER
+
+ReaSonicator is a native REAPER extension: the SONICATOR catalog as a browser window docked into
+REAPER, for finding a sample and dragging it into the arrangement. It is not a plug-in on a track,
+so it needs no FX slot and no free track, and it works while SONICATOR itself is closed.
+
+What it does:
+
+- search the whole library, or one folder and its subfolders;
+- filter by program type, tag, tempo range, key, favorites;
+- draw the waveform from the audio file and play it through REAPER's preview engine;
+- drag one sample, a group of samples, or a highlighted waveform range into the arrangement.
+
+What stays in the application: scanning, tagging, AutoTag, the batch converter, the editor,
+Split by silence, Normalize, Extract, catalog switching and migration. The dock reads the library;
+it does not manage it.
+
+## Requirements
+
+- REAPER 7 on Windows x64 (REAPER 6 is not tested).
+- A SONICATOR library created by the application on the same machine. The extension opens the same
+  path the application and the VST3 use: `AppSettings::defaultSettingsFile()`'s `databasePath`, or
+  `MainComponent::defaultDatabaseFile()`.
+
+macOS is not built yet: REAPER's SDK includes `<WDL/swell/swell.h>` on non-Windows, so a macOS build
+needs the WDL headers beside the SDK. The Windows code paths are written without Win32 beyond the
+`HWND` conversion of a JUCE peer, so the port is a build-system task, not a rewrite.
+
+## Build
+
+The target is off by default and does not affect the application, VST3 or AU builds:
+
+```bash
+cmake -S . -B build -DSONICATOR_BUILD_REASONICATOR=ON
+cmake --build build --config Release --target Reasonicator
+```
+
+The result is `build/reasonicator/Release/reaper_reasonicator.dll`. The REAPER SDK is fetched by
+`reasonicator/CMakeLists.txt` at configure time (`justinfrankel/reaper-sdk`, pinned commit) and only
+its headers are used: the API is resolved at load time by `REAPERAPI_LoadAPI`.
+
+## Install
+
+Copy `reaper_reasonicator.dll` into REAPER's `UserPlugins` folder:
+
+- Windows: `%APPDATA%\REAPER\UserPlugins`
+- macOS (when built): `~/Library/Application Support/REAPER/UserPlugins`
+
+Restart REAPER. The extension appears twice:
+
+- Action List → `ReaSonicator: Show/Hide browser`;
+- **Extensions → ReaSonicator**.
+
+The first open asks REAPER for the left docker. If the user has no docker on the left, REAPER puts
+the tab into the docker it is already using: REAPER creates dockers when a window is dragged into an
+edge, and there is no API to create one. Drag the tab left once; REAPER remembers the placement, and
+the extension never moves it again.
+
+## The panel
+
+Top to bottom, as in the design:
+
+1. search field, **Filters**, **History** and the **?** button that opens About;
+2. the folder tree (roots and subfolders of the catalog);
+3. the compact result list: name, type, tempo, key, favorite star;
+4. the transport and the waveform of the selected sample.
+
+**Auto Play** auditions a sample as soon as it is selected. **Hide empty and unsupported** uses
+the catalog's existing silent-file and compatibility filter. Both checkboxes remember their state
+independently of the standalone browser.
+
+**Filters → Show metadata** toggles the second line of each result (type, BPM, key, and format
+fallback). Turning it off makes rows more compact and leaves the active filters in place.
+
+Drag across the waveform to select a range, then grab the highlighted area and drop it into the
+arrangement. ReaSonicator prepares a WAV of the range in the `Sonicator/exports/drag/reasonicator`
+media folder as soon as the selection is made. REAPER can reference that file from a saved project.
+The waveform itself does not depend on a pre-existing REAPER peak cache.
+
+Scroll over the waveform to zoom around the pointer. Shift-drag the highlighted area to move the
+range. With Auto Play enabled, selecting or moving a range seeks the preview to its start while
+you drag. The playhead shows the current preview position whenever it is inside the visible range.
+
+Two splitters resize the tree and the preview block. Double-clicking the tree splitter folds the
+tree away and brings it back. Proportions are stored in `AppSettings::reasonicatorLayout`, separately
+from the standalone window and the plug-in editor, and restored against the current docker height
+rather than as absolute pixels.
+
+When the docker is short, blocks give way in this order: the tree first, then the waveform. The
+result list keeps at least 96 px, because finding a sample is the reason the dock exists.
+
+### Keys and gestures
+
+| Gesture | Result |
+|---|---|
+| Shift+click, Cmd/Ctrl+click | range and additive selection |
+| drag from a row | OS file drag; REAPER imports at the drop position |
+| double-click a sample | insert on the selected REAPER track at the playhead, or the edit cursor when stopped |
+| click the star | toggle favorite (written to the catalog) |
+| Return, Space | play / stop the preview |
+| play in the arrangement | ends the preview: the project has the room |
+| Up/Down, PageUp/PageDown | move the cursor, Shift extends the selection |
+
+The **Volume** slider under the orange waveform adjusts preview only. Double-click the slider to
+reset it to 0 dB. Its level is saved separately from the standalone browser.
+
+Group drag sends the files in the order they appear in the list. If REAPER refuses the OS drag, the
+extension falls back to REAPER's own import command, one file at a time, in the same order.
+
+## The catalog is the application's
+
+The rules are the same as the VST3 plug-in's, because both are second windows on one file:
+
+- the schema version is checked through a read-only connection (`core/database/CatalogCompatibility`);
+- the catalog is opened with `SQLITE_OPEN_READWRITE` **without** `CREATE`: a window that finds
+  nothing never leaves a file behind. If the file itself is read-only, the panel still browses and
+  the star says so;
+- no `CREATE`, `ALTER`, `PRAGMA user_version` or backup file is ever run by the extension;
+- the one write is the favorite star (`SampleRepository::setStarred`), the same statement the
+  application runs. Tags, type, tempo and key remain read-only in the dock.
+
+Queries run on one worker thread and are delivered to the message thread; a newer request replaces a
+pending one. `PRAGMA data_version` is read on that worker, never on REAPER's message thread: a page
+query holds the connection lock, and waiting for it inside the host's message loop is what makes
+REAPER stop responding. When the version changes (the application committed), the visible page and
+the folder tree refresh without a restart.
+
+## Diagnostics
+
+Two environment variables help when something behaves differently in the host:
+
+- `REASONICATOR_LOG=1` writes `%TEMP%\reasonicator.log`: the API load result, the Action List command
+  id, the docker state after docking, and the duration of every page query.
+- `REASONICATOR_AUTOSHOW=1` opens the browser 1.5 s after REAPER starts, so a scripted launch can
+  check the docker without clicking.
+
+Both are development aids. Neither changes behaviour when unset.
+
+If REAPER itself hangs at startup, the log is the first check: a line with `load:` and `action id=`
+means the extension loaded and handed control back, and the block is elsewhere in the host.
+
+## Known limits
+
+- Only source files REAPER can import are draggable. Container formats that need preparing
+  (EMU `.ebl` is turned into a WAV through `ExternalFileDrag`, REX2 and sampler banks are refused
+  with a reason) stay out of the first version.
+- Tempo is filtered by ranges, not typed values; the key filter offers the twelve pitch classes and
+  an optional mode.
+- The list pages in blocks of 400 and asks for the next block when it reaches the end.
+- No spectrogram, no Match BPM / Match Scale, no tag editing: those belong to the application and
+  the plug-in.

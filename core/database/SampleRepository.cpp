@@ -285,7 +285,7 @@ juce::String orderBy(LibrarySort sort, bool ascending)
 struct FilterSql
 {
     juce::String where = " WHERE 1";
-    std::vector<std::variant<juce::String, int64_t>> params;
+    std::vector<std::variant<juce::String, int64_t, double>> params;
 };
 // Visibility is cached in samples.ignored (refreshed by ignorePath/unignorePath), so the query
 // stays parameter-free and independent of how many paths are ignored.
@@ -522,6 +522,22 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
         }
         sql.where += " AND samples.eff_type COLLATE NOCASE IN (" + placeholders + ")";
     }
+    // Tempo and key read the schema-18 effective columns, which already apply a manual override
+    // over the analyzer's answer, so the filter and the visible cell always agree.
+    if (filter.bpmMin > 0.0)
+    {
+        sql.where += " AND samples.eff_bpm >= ?";
+        sql.params.emplace_back(filter.bpmMin);
+    }
+    if (filter.bpmMax > 0.0)
+    {
+        sql.where += " AND samples.eff_bpm <= ?";
+        sql.params.emplace_back(filter.bpmMax);
+    }
+    if (filter.keyTonic >= 0)
+        addInt(" AND samples.eff_key_tonic = ?", (int64_t) filter.keyTonic);
+    if (filter.keyMode.isNotEmpty())
+        addText(" AND samples.eff_key_mode = ? COLLATE NOCASE", filter.keyMode);
     if (filter.showLoops != filter.showOneShots)
     {
         // One category asked for: only rows the analyzer confirmed as that one, so an unanswered
@@ -551,7 +567,8 @@ int bindFilter(detail::Statement& statement, const FilterSql& sql)
     for (const auto& param : sql.params)
     {
         if (const auto* text = std::get_if<juce::String>(&param)) statement.text(index, *text);
-        else statement.integer(index, std::get<int64_t>(param));
+        else if (const auto* number = std::get_if<int64_t>(&param)) statement.integer(index, *number);
+        else statement.real(index, std::get<double>(param));
         ++index;
     }
     return index;
@@ -816,6 +833,12 @@ int SampleRepository::schemaVersionOnDisk()
     std::lock_guard lock(db.mutex);
     detail::Statement version(db.handle, "PRAGMA user_version");
     return version.step() ? (int) version.integer(0) : 0;
+}
+int64_t SampleRepository::dataVersion() const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement version(db.handle, "PRAGMA data_version");
+    return version.step() ? version.integer(0) : 0;
 }
 void SampleRepository::requireCompatibleSchema()
 {

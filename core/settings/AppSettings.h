@@ -20,6 +20,27 @@ struct PanelLayoutPreferences
     }
     bool operator!=(const PanelLayoutPreferences& other) const { return ! (*this == other); }
 };
+// ReaSonicator keeps its own panel sizes and search history: the dock inside REAPER is neither the
+// standalone window nor the plug-in editor, so neither of their layout preferences may clobber it.
+struct ReasonicatorLayout
+{
+    int treeHeight = 180;    // folder tree block, in logical pixels
+    int previewHeight = 180; // waveform and transport block
+    juce::StringArray searchHistory; // most recent first, at most 20 entries
+    bool dockLeft = false;           // the window has already been placed in the left docker once
+    bool autoPlay = false;
+    bool hideEmpty = false;
+    bool showMetadata = true;
+    double previewVolumeDb = 0.0;
+    bool operator==(const ReasonicatorLayout& other) const
+    {
+        return treeHeight == other.treeHeight && previewHeight == other.previewHeight
+            && searchHistory == other.searchHistory && dockLeft == other.dockLeft
+            && autoPlay == other.autoPlay && hideEmpty == other.hideEmpty
+            && previewVolumeDb == other.previewVolumeDb && showMetadata == other.showMetadata;
+    }
+    bool operator!=(const ReasonicatorLayout& other) const { return ! (*this == other); }
+};
 struct AppSettings
 {
     ThemeMode theme = ThemeMode::System;
@@ -37,6 +58,7 @@ struct AppSettings
     int favoritesPanelHeight = 200;    // user-dragged divider position
     PanelLayoutPreferences standaloneLayout;
     PanelLayoutPreferences pluginLayout;
+    ReasonicatorLayout reasonicatorLayout;
     // Last user-sized plugin editor, in logical pixels; independent of standalone bounds.
     // Zero means no remembered size yet. Project state takes precedence for restored instances.
     int pluginWindowWidth = 0, pluginWindowHeight = 0;

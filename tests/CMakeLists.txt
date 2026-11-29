@@ -107,6 +107,7 @@ target_sources(SonicatorTests PRIVATE TestPlugin.cpp
     ${CMAKE_SOURCE_DIR}/plugin/PluginState.cpp
     ${CMAKE_SOURCE_DIR}/plugin/PluginProcessor.cpp
     ${CMAKE_SOURCE_DIR}/plugin/PluginEditor.cpp)
+target_sources(SonicatorTests PRIVATE TestReaSonicator.cpp)
 target_sources(SonicatorTests PRIVATE TestPluginMatchState.cpp)
 target_sources(SonicatorTests PRIVATE TestMatchPolicy.cpp)
 target_sources(SonicatorTests PRIVATE TestOfflineMatch.cpp)

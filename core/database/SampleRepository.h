@@ -76,6 +76,9 @@ public:
     void requireCompatibleSchema();
     // The schema version stored in the open catalog (0 for an empty or unknown file).
     int schemaVersionOnDisk();
+    // Bumped by SQLite whenever another connection commits. Polling it is how a second window
+    // notices the application's edits without re-reading the catalog.
+    int64_t dataVersion() const;
     int64_t upsert(const SampleRecord&);
     std::optional<SampleRecord> findByPath(const juce::String&) const;
     std::vector<SampleRecord> page(int limit = 10000, int offset = 0) const;
