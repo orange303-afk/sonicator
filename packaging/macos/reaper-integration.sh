@@ -75,7 +75,7 @@ install_extension() {
     /bin/cp -f "$source_dylib" "$userplugins/reaper_reasonicator.dylib" || fail 'Cannot copy the extension'
     hand_back "$userplugins" "$userplugins/reaper_reasonicator.dylib"
     script="$root/Scripts/__startup.lua"
-    if test -f "$script" && /usr/bin/grep -qF "$begin_marker" "$script"; then
+    if test -f "$script" && /usr/bin/grep -qF -e "$begin_marker" "$script"; then
         echo "state=installed block=present root=$root"
         return 0
     fi
@@ -99,8 +99,8 @@ uninstall_extension() {
         /bin/rm -f "$root/UserPlugins/reaper_reasonicator.dylib" && removed='dll'
     fi
     script="$root/Scripts/__startup.lua"
-    if test -f "$script" && /usr/bin/grep -qF "$begin_marker" "$script"; then
-        if ! /usr/bin/grep -qF "$end_marker" "$script"; then
+    if test -f "$script" && /usr/bin/grep -qF -e "$begin_marker" "$script"; then
+        if ! /usr/bin/grep -qF -e "$end_marker" "$script"; then
             # A half-written block is left alone rather than guessed at.
             echo 'warning=startup-block-end-missing'
         else
@@ -123,7 +123,7 @@ show_status() {
     reaper=0; dll=0; block=0
     test -d "$root" && reaper=1
     test -f "$root/UserPlugins/reaper_reasonicator.dylib" && dll=1
-    if test -f "$root/Scripts/__startup.lua" && /usr/bin/grep -qF "$begin_marker" "$root/Scripts/__startup.lua"; then block=1; fi
+    if test -f "$root/Scripts/__startup.lua" && /usr/bin/grep -qF -e "$begin_marker" "$root/Scripts/__startup.lua"; then block=1; fi
     echo "state=$reaper$dll$block reaper=$reaper dll=$dll block=$block root=$root"
 }
 
