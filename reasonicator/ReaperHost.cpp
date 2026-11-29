@@ -38,7 +38,13 @@ int browserAccelerator(MSG* message, accelerator_register_t*)
     // Alt combinations stay with the system, and a click back in the arrangement returns REAPER's
     // own shortcuts at once.
     if (browserHandle == nullptr || message->message != WM_KEYDOWN) return 0;
+#ifdef _WIN32
     return (message->hwnd == browserHandle || IsChild(browserHandle, message->hwnd)) ? -1 : 0;
+#else
+    // SWELL's IsChild would have to be linked into the extension; on macOS one window means one
+    // handle, so the equality check is the whole parent-child question here.
+    return message->hwnd == browserHandle ? -1 : 0;
+#endif
 }
 
 accelerator_register_t keyboard { browserAccelerator, true, nullptr };
@@ -98,7 +104,11 @@ int menuHook(HMENU hMenu, int flag)
 #ifdef _WIN32
     AppendMenuA(hMenu, MF_STRING, (UINT_PTR) actionCommand, "ReaSonicator");
 #else
-    AddMenuItem(hMenu, actionCommand, "ReaSonicator", 0);
+    // Adding an item to SWELL's menu needs the SWELL library linked into the extension. Until that
+    // is proven inside REAPER, macOS reaches the browser through the Action List and the startup
+    // block the installer writes.
+    juce::ignoreUnused(hMenu);
+    return 0;
 #endif
     return 1;
 }
