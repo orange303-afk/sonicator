@@ -254,7 +254,13 @@ user-only token at `%USERPROFILE%\.config\sonicator\github-token`; `git-askpass.
 ```powershell
 $env:GIT_ASKPASS = "$env:USERPROFILE\.config\sonicator\git-askpass.cmd"
 git push https://x-access-token@github.com/orange303-afk/sonicator.git main
+git fetch https://x-access-token@github.com/orange303-afk/sonicator.git main:refs/remotes/origin/main
 ```
+
+The URL goes in the command line positionally: the Windows checkout's `origin` is the SSH
+remote, and `git -c remote.origin.url=... fetch origin` still resolves the SSH URL and fails
+with `Permission denied (publickey)`. The second line above is how a push made this way updates
+`origin/main`, so the next `git status` does not report the branch as ahead.
 
 Dispatch `.github/workflows/release-installers.yml` and `.github/workflows/release-catalina.yml` on
 the release commit (`workflow_dispatch`), wait for green, download the four workflow artifacts
