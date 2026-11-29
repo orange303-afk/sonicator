@@ -10,7 +10,7 @@ remaining limits are in [RELEASE_INSTALLERS_ACCEPTANCE.md](RELEASE_INSTALLERS_AC
   ReaSonicator for REAPER; arm64 + x86_64, macOS 11 or newer. The ReaSonicator component copies the
   extension into the logged-in user's `~/Library/Application Support/REAPER/UserPlugins` and adds one
   marked block to their `Scripts/__startup.lua`.
-- `SONICATOR-0.2.0-macOS-x86_64-10.15.pkg`: the same three components for the Intel Macs that
+- `SONICATOR-0.2.0-macOS-x86_64-10.15.pkg`: the same components for the Intel Macs that
   cannot install the universal package; x86_64 only, macOS 10.15 or newer, no ONNX Runtime.
 - `SONICATOR-0.2.0-Windows-x64.msi`: independently selectable application, VST3 and — when the
   build carried the extension — ReaSonicator for REAPER; 64-bit Windows 10 or newer. AU is
@@ -94,13 +94,18 @@ does not replace or rebuild the universal one.
 
 ```bash
 cmake -S . -B build-legacy -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBUILD_TESTING=OFF \
-  -DSONICATOR_ENABLE_ONNX=OFF -DSONICATOR_BUILD_PLUGIN=ON
-cmake --build build-legacy --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU
+  -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 -DBUILD_TESTING=OFF \
+  -DSONICATOR_ENABLE_ONNX=OFF -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_REASONICATOR=ON
+cmake --build build-legacy --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU Reasonicator
 sh packaging/macos/build-pkg.sh build-legacy dist legacy-x86_64
 sh packaging/tests/test-macos-pkg.sh "dist/SONICATOR-<version>-macOS-x86_64-10.15.pkg" legacy-x86_64
 python3 packaging/make-source-bundle.py build-legacy dist -x86_64-10.15
 ```
+
+`build-pkg.sh` requires the extension for this variant too, so the legacy package also carries
+ReaSonicator — as an x86_64 `.dylib` built against 10.15. The deployment target has to be passed
+explicitly here: `CMakeLists.txt` promotes the cache value to 11.0 on Apple, and only a value given
+on the command line keeps the Intel floor that the package is gated on.
 
 `CMAKE_OSX_DEPLOYMENT_TARGET` is set before `project()` for every build: after it CMake ignores
 the value and the binaries inherit the SDK's own minimum (15.0 on a current runner). The x86_64

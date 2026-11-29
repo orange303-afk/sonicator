@@ -169,6 +169,53 @@ jobs:
           path: validation/
           if-no-files-found: ignore
 
+  macos_legacy:
+    name: macOS 10.15 PKG (x86_64)
+    # The Intel package for Macs that cannot install the universal one. It is a separate build, not a
+    # sliced-down copy: one architecture, a 10.15 deployment target and no ONNX runtime, whose dylib
+    # needs 13.3. ReaSonicator is built here too, so the package carries the same four components.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve version
+        run: |
+          version="$(sed -n 's/^project(Sonicator VERSION \([0-9][0-9.]*\) .*/\1/p' CMakeLists.txt)"
+          test -n "$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Cache fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: build-legacy/_deps
+          key: macos-legacy-deps-v1-${{ hashFiles('CMakeLists.txt', 'cmake/RubberBand.cmake', 'CMakePresets.json') }}
+          restore-keys: |
+            macos-legacy-deps-v1-
+      - name: Packaging behavior tests
+        run: python3 -m unittest discover -s packaging/tests -v
+      - name: Build legacy payloads
+        run: |
+          cmake -S . -B build-legacy -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 -DBUILD_TESTING=OFF \
+            -DSONICATOR_ENABLE_ONNX=OFF -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_REASONICATOR=ON
+          cmake --build build-legacy --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU Reasonicator -j 4
+      - name: Package and collect matching sources
+        run: |
+          sh packaging/macos/build-pkg.sh build-legacy dist legacy-x86_64
+          sh packaging/tests/test-macos-pkg.sh "dist/SONICATOR-$VERSION-macOS-x86_64-10.15.pkg" legacy-x86_64
+          python3 packaging/make-source-bundle.py build-legacy dist -x86_64-10.15
+          git rev-parse HEAD > dist/source-commit-legacy.txt
+          cd dist
+          shasum -a 256 -c "SONICATOR-$VERSION-macOS-x86_64-10.15.pkg.sha256"
+          cd ..
+      - name: Installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SONICATOR-macOS-x86_64-10.15
+          path: dist/
+
   windows:
     name: Windows x64 MSI
     runs-on: windows-2022
@@ -279,10 +326,14 @@ jobs:
           & build/tests/Release/SonicatorTests.exe --reporter compact *> validation/full-suite.log
           if ($LASTEXITCODE -ne 0) { Get-Content validation/full-suite.log -Tail 60; exit $LASTEXITCODE }
       - name: Installer artifacts
+        if: always()
+        # The installer is produced before the suites run, and a flaky test must not hide a built
+        # package. A failed build leaves dist/ empty, so this uploads nothing in that case.
         uses: actions/upload-artifact@v4
         with:
           name: SONICATOR-Windows-x64
           path: dist/
+          if-no-files-found: warn
       - name: Validation logs
         if: always()
         continue-on-error: true
