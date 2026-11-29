@@ -19,6 +19,9 @@ public:
     static void destroy();
 
     void closeButtonPressed() override;
+    // Diagnostics: does the docked window become active, and is it really on screen?
+    void activeWindowStatusChanged() override;
+    void visibilityChanged() override;
     BrowserPanel* browserPanel() const { return panel; }
 
 private:

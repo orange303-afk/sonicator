@@ -1,4 +1,5 @@
 #include "BrowserWindow.h"
+#include "ReaperHost.h"
 #include "core/settings/AppSettings.h"
 
 namespace sonicator::rea
@@ -43,6 +44,18 @@ void BrowserWindow::destroy()
     auto* window = current;
     current = nullptr;
     delete window;
+}
+
+void BrowserWindow::activeWindowStatusChanged()
+{
+    rea::log(juce::String("window active=") + (isActiveWindow() ? "yes" : "no")
+             + " visible=" + (isVisible() ? "yes" : "no")
+             + " onDesktop=" + (isOnDesktop() ? "yes" : "no"));
+}
+
+void BrowserWindow::visibilityChanged()
+{
+    rea::log(juce::String("window visibility=") + (isVisible() ? "shown" : "hidden"));
 }
 
 void BrowserWindow::closeButtonPressed()

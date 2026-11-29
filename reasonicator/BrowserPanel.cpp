@@ -174,6 +174,10 @@ BrowserPanel::BrowserPanel()
     addAndMakeVisible(nowPlaying);
 
     addAndMakeVisible(wave);
+
+    // A recursive listener: the panel itself never receives a click that lands on a child, and the
+    // question "does anything reach JUCE inside the docker" is answered by seeing the child too.
+    addMouseListener(this, true);
     previewVolumeLabel.setFont(fonts::font(11.0f));
     previewVolumeLabel.setColour(juce::Label::textColourId, theme::muted);
     addAndMakeVisible(previewVolumeLabel);
@@ -237,7 +241,28 @@ BrowserPanel::BrowserPanel()
     startTimer(catalogTimer, 1000);
 }
 
-BrowserPanel::~BrowserPanel() { rea::previewStop(); }
+BrowserPanel::~BrowserPanel()
+{
+    removeMouseListener(this);
+    rea::previewStop();
+}
+
+void BrowserPanel::mouseDown(const juce::MouseEvent& event)
+{
+    const auto* target = event.eventComponent;
+    rea::log("click x=" + juce::String(juce::roundToInt(event.position.x))
+             + " y=" + juce::String(juce::roundToInt(event.position.y))
+             + " on=" + (target != nullptr ? target->getName() : juce::String("<none>"))
+             + " type=" + (target != nullptr ? target->getComponentID() : juce::String("<none>"))
+             + " modal=" + (juce::Component::getCurrentlyModalComponent() != nullptr ? "yes" : "no")
+             + " active=" + (isShowing() ? "shown" : "hidden"));
+}
+
+bool BrowserPanel::keyPressed(const juce::KeyPress& key)
+{
+    rea::log("key " + key.getTextDescription());
+    return false;
+}
 
 void BrowserPanel::paint(juce::Graphics& g)
 {

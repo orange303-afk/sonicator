@@ -8,7 +8,32 @@
 
 #include "reaper_plugin.h"
 
+// The API table is version-dependent: REAPER 7.84 on macOS has no take-marker functions, and asking
+// the loader for every name in the SDK header made a missing, unused function refuse the whole
+// extension with `missing=2`. Only the calls this file makes are requested, and the required set is
+// then checked by name so a log names what is actually absent.
 #define REAPERAPI_IMPLEMENT
+#define REAPERAPI_MINIMAL
+#define REAPERAPI_WANT_AddExtensionsMainMenu
+#define REAPERAPI_WANT_DockGetPosition
+#define REAPERAPI_WANT_DockIsChildOfDock
+#define REAPERAPI_WANT_DockWindowActivate
+#define REAPERAPI_WANT_DockWindowAddEx
+#define REAPERAPI_WANT_DockWindowRemove
+#define REAPERAPI_WANT_Dock_UpdateDockID
+#define REAPERAPI_WANT_EnumProjects
+#define REAPERAPI_WANT_GetCursorPositionEx
+#define REAPERAPI_WANT_GetMediaTrackInfo_Value
+#define REAPERAPI_WANT_GetPlayPositionEx
+#define REAPERAPI_WANT_GetPlayStateEx
+#define REAPERAPI_WANT_GetSelectedTrack
+#define REAPERAPI_WANT_InsertMedia
+#define REAPERAPI_WANT_PCM_Source_CreateFromFile
+#define REAPERAPI_WANT_PCM_Source_Destroy
+#define REAPERAPI_WANT_PlayPreview
+#define REAPERAPI_WANT_SetEditCurPos2
+#define REAPERAPI_WANT_StopPreview
+#define REAPERAPI_WANT_plugin_register
 #include "reaper_plugin_functions.h"
 
 namespace sonicator::rea
@@ -68,16 +93,23 @@ void releasePreviewLock()
 
 juce::File settingsFile() { return AppSettings::defaultSettingsFile(); }
 
+} // namespace
+
 // A load-and-dock problem inside the host is invisible from outside it: REAPER shows no window of
-// its own for an extension that failed. With REASONICATOR_LOG set, the entry point, the action id
-// and the docker state land in one small file so a report can name what happened.
-void debugLog(const juce::String& line)
+// its own for an extension that failed. With REASONICATOR_LOG set, the entry point, the action id,
+// the docker state and every click that reaches the panel land in one small file, so a report can
+// name what happened instead of describing a screenshot.
+void log(const juce::String& line)
 {
     if (juce::SystemStats::getEnvironmentVariable("REASONICATOR_LOG", {}).isEmpty()) return;
     const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
                           .getChildFile("reasonicator.log");
     file.appendText(juce::Time::getCurrentTime().toString(true, true, true, true) + "  " + line + "\n");
 }
+
+namespace
+{
+void debugLog(const juce::String& line) { log(line); }
 
 void rememberDockPreference()
 {
@@ -184,16 +216,27 @@ bool initialise(void* info, ToggleHandler onToggle)
     pluginInfo = static_cast<reaper_plugin_info_t*>(info);
     toggleHandler = std::move(onToggle);
 
-    const int missing = REAPERAPI_LoadAPI(pluginInfo->GetFunc);
+    const int missingCount = REAPERAPI_LoadAPI(pluginInfo->GetFunc);
     debugLog("load: caller_version=" + juce::String(pluginInfo->caller_version)
-             + " missing=" + juce::String(missing));
-    if (missing != 0)
+             + " missing=" + juce::String(missingCount));
+
+    // Name what is absent instead of only counting it. A host that lacks a function this window does
+    // not call must not look like a broken install, and one it does call must say which.
+    juce::StringArray absent;
+    for (const auto* name : { "plugin_register", "AddExtensionsMainMenu", "DockWindowAddEx",
+                              "DockWindowActivate", "DockWindowRemove", "Dock_UpdateDockID",
+                              "DockGetPosition", "DockIsChildOfDock", "PCM_Source_CreateFromFile",
+                              "PCM_Source_Destroy", "PlayPreview", "StopPreview", "EnumProjects",
+                              "GetSelectedTrack", "GetMediaTrackInfo_Value", "GetCursorPositionEx",
+                              "SetEditCurPos2", "GetPlayStateEx", "GetPlayPositionEx",
+                              "InsertMedia" })
+        if (pluginInfo->GetFunc(name) == nullptr) absent.add(name);
+    if (! absent.isEmpty())
     {
-        juce::Logger::writeToLog("ReaSonicator: " + juce::String(missing) + " REAPER API functions are missing");
+        debugLog("missing required: " + absent.joinIntoString(", "));
+        juce::Logger::writeToLog("ReaSonicator: missing REAPER API " + absent.joinIntoString(", "));
         return false;
     }
-    if (PCM_Source_CreateFromFile == nullptr || PlayPreview == nullptr || plugin_register == nullptr)
-        return false;
 
     // JUCE needs its own message pump installed; REAPER's message loop drives it, which is how
     // extensions with JUCE windows work inside the host.

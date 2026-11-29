@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "core/database/CatalogPaths.h"
 #include "ui/shell/Motion.h"
 #include "core/audio/SonicatorFormats.h"
 #include "core/match/SourceMetadata.h"
@@ -296,8 +297,7 @@ void FavoritesSplitter::mouseEnter(const juce::MouseEvent&) { repaint(); }
 void FavoritesSplitter::mouseExit(const juce::MouseEvent&) { repaint(); }
 juce::File MainComponent::defaultDatabaseFile()
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("Sonicator/sonicator.sqlite");
+    return defaultCatalogFile();
 }
 juce::File MainComponent::settingsFile() const
 {

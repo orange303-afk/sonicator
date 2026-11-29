@@ -17,14 +17,18 @@ it does not manage it.
 
 ## Requirements
 
-- REAPER 7 on Windows x64 (REAPER 6 is not tested).
+- REAPER 7 (7.84 or newer) on Windows x64 or macOS. Windows 32-bit and REAPER 6 are not supported.
 - A SONICATOR library created by the application on the same machine. The extension opens the same
   path the application and the VST3 use: `AppSettings::defaultSettingsFile()`'s `databasePath`, or
-  `MainComponent::defaultDatabaseFile()`.
+  `defaultCatalogFile()` (`core/database/CatalogPaths.h`).
 
-macOS is not built yet: REAPER's SDK includes `<WDL/swell/swell.h>` on non-Windows, so a macOS build
-needs the WDL headers beside the SDK. The Windows code paths are written without Win32 beyond the
-`HWND` conversion of a JUCE peer, so the port is a build-system task, not a rewrite.
+macOS builds the extension from the same REAPER SDK; `reasonicator/CMakeLists.txt` fetches WDL next
+to it, because the SDK's `swell.h` include is relative to its own headers.
+
+The extension asks REAPER only for the functions it calls (`REAPERAPI_MINIMAL` plus
+`REAPERAPI_WANT_*`) and then checks that set by name. A host that lacks an unused function — REAPER
+7.84 on macOS has no take-marker calls — no longer refuses the whole extension; a missing function it
+does call is named in the log and does refuse it.
 
 ## Build
 
@@ -78,10 +82,16 @@ does and what stays
 a manual check. A portable REAPER keeps its own folder: copy the DLL into that installation's
 `UserPlugins` by hand. The extension is x64, like the application, so REAPER must be 64-bit.
 
-Restart REAPER. The extension appears twice:
+Restart REAPER. The extension is reached:
 
-- Action List → `ReaSonicator: Show/Hide browser`;
-- **Extensions → ReaSonicator**.
+- from the **Action List** → `ReaSonicator: Show/Hide browser` on both platforms;
+- from **Extensions → ReaSonicator** on Windows;
+- automatically at start-up, through the marked block the installer writes into
+  `Scripts/__startup.lua`, on both platforms.
+
+macOS has no Extensions entry: adding a menu item needs SWELL's `AddMenuItem`, and the extension does
+not link SWELL (it uses only REAPER's own API table). The two routes above are the supported ones
+there.
 
 The first open asks REAPER for the left docker. If the user has no docker on the left, REAPER puts
 the tab into the docker it is already using: REAPER creates dockers when a window is dragged into an

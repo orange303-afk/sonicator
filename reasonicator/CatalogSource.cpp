@@ -1,5 +1,6 @@
 #include "CatalogSource.h"
-#include "ui/MainComponent.h"
+#include "core/database/CatalogPaths.h"
+#include "core/settings/AppSettings.h"
 
 namespace sonicator::rea
 {
@@ -36,7 +37,7 @@ void CatalogSource::open()
     // windows on one library.
     const auto settings = SettingsStore(AppSettings::defaultSettingsFile()).load();
     catalogFile = settings.databasePath.isNotEmpty() ? juce::File(settings.databasePath)
-                                                    : MainComponent::defaultDatabaseFile();
+                                                    : defaultCatalogFile();
     compatibility = inspectCatalog(catalogFile);
     if (compatibility.state != CatalogCompatibility::State::ready) return;
 

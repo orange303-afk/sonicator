@@ -133,12 +133,27 @@ jobs:
           PAYLOAD="/Library/Application Support/SONICATOR/REAPER"
           test -f "$PAYLOAD/reaper_reasonicator.dylib"
           lipo -archs "$PAYLOAD/reaper_reasonicator.dylib" | grep -q arm64
+          # The extension must load on a Mac that never built SONICATOR: no runtime it did not ship,
+          # and no rpath pointing back at this machine's build tree.
+          otool -L "$PAYLOAD/reaper_reasonicator.dylib" > "validation/reasonicator-libs.txt"
+          if grep -qi onnxruntime "validation/reasonicator-libs.txt"; then
+            otool -L "$PAYLOAD/reaper_reasonicator.dylib"
+            echo 'ReaSonicator links ONNX Runtime it does not ship'
+            exit 1
+          fi
+          otool -l "$PAYLOAD/reaper_reasonicator.dylib" > "validation/reasonicator-loadcmds.txt"
+          if grep -q -e '/Users/runner' "validation/reasonicator-loadcmds.txt"; then
+            echo 'ReaSonicator carries a build-tree rpath'
+            exit 1
+          fi
           sh "$PAYLOAD/reaper-integration.sh" --status > "validation/reasonicator-status.txt"
           # This runner has no REAPER: the installer could not connect anything, so the script is
           # exercised against a throwaway root, the same way the Windows tests do it.
           FAKE="$RUNNER_TEMP/fake-reaper"
-          mkdir -p "$FAKE/Scripts"
+          mkdir -p "$FAKE/UserPlugins" "$FAKE/Scripts"
           printf -- '-- the user own line\n' > "$FAKE/Scripts/__startup.lua"
+          # Another extension's file: an uninstall must never touch it.
+          printf 'not ours\n' > "$FAKE/UserPlugins/reaper_sws-x64.dylib"
           sh "$PAYLOAD/reaper-integration.sh" --install --reaper-root "$FAKE" \
             --source "$PAYLOAD/reaper_reasonicator.dylib" | tee "validation/reasonicator-install.txt"
           test -f "$FAKE/UserPlugins/reaper_reasonicator.dylib"
@@ -148,9 +163,16 @@ jobs:
           sh "$PAYLOAD/reaper-integration.sh" --install --reaper-root "$FAKE" \
             --source "$PAYLOAD/reaper_reasonicator.dylib"
           test "$(grep -c -e 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua")" -eq 1
+          # dlopen outside the build tree, from the installed copy: what a clean Mac would do.
+          ( cd "$RUNNER_TEMP" && python3 -c "
+import ctypes, sys
+ctypes.CDLL(sys.argv[1], mode=ctypes.RTLD_LOCAL)
+print('dlopen ok')
+" "$PAYLOAD/reaper_reasonicator.dylib" ) | tee "validation/reasonicator-dlopen.txt"
           sh "$PAYLOAD/reaper-integration.sh" --uninstall --reaper-root "$FAKE" \
             | tee "validation/reasonicator-uninstall.txt"
           test ! -f "$FAKE/UserPlugins/reaper_reasonicator.dylib"
+          test -f "$FAKE/UserPlugins/reaper_sws-x64.dylib"
           ! grep -q -e 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua"
           grep -q 'the user own line' "$FAKE/Scripts/__startup.lua"
       - name: Installer artifacts

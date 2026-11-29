@@ -22,6 +22,10 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+    // Diagnostics for a dock that swallows input: with REASONICATOR_LOG set, every click and key that
+    // reaches JUCE is recorded with the component and position it landed on.
+    void mouseDown(const juce::MouseEvent&) override;
+    bool keyPressed(const juce::KeyPress&) override;
     void focusSearch();
     // Called when the window is hidden: preview audio must not outlive the visible panel.
     void windowHidden();

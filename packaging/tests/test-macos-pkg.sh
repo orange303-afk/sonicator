@@ -82,5 +82,14 @@ for wanted in $(echo "$expected_archs" | /usr/bin/tr ',' ' '); do
     /usr/bin/lipo -archs "$reaper_root/reaper_reasonicator.dylib" | /usr/bin/grep -qw "$wanted"
 done
 /usr/bin/codesign --verify --strict "$reaper_root/reaper_reasonicator.dylib"
+# What ships must load where it is installed: nothing it did not carry and no build-tree rpath.
+if /usr/bin/otool -L "$reaper_root/reaper_reasonicator.dylib" | /usr/bin/grep -qi onnxruntime; then
+    echo 'ReaSonicator payload links ONNX Runtime it does not ship' >&2
+    exit 1
+fi
+if /usr/bin/otool -l "$reaper_root/reaper_reasonicator.dylib" | /usr/bin/grep -q -e '/Users/'; then
+    echo 'ReaSonicator payload carries a build-tree rpath' >&2
+    exit 1
+fi
 /bin/sh "$temporary/expanded/reaper.pkg/Scripts/postinstall" "$package" / "$reaper_payload"
 echo 'PASS: product choices, fixed payload locations, architecture and signature checks, licences and packaged postinstall scripts'

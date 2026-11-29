@@ -8,6 +8,10 @@
 
 namespace sonicator::rea
 {
+// One line in %TEMP%\reasonicator.log, only when REASONICATOR_LOG is set. Every diagnostic below
+// goes through here, so a report can name what the host did without a debugger.
+void log(const juce::String& line);
+
 // Called from REAPER's message thread once the action is invoked with the panel hidden.
 using ToggleHandler = std::function<void()>;
 
