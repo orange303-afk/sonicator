@@ -74,6 +74,27 @@ install_extension() {
     /bin/mkdir -p "$userplugins" || fail "Cannot create $userplugins"
     /bin/cp -f "$source_dylib" "$userplugins/reaper_reasonicator.dylib" || fail 'Cannot copy the extension'
     hand_back "$userplugins" "$userplugins/reaper_reasonicator.dylib"
+    # The runtime the module resolves through @loader_path travels with it, because a Mac that never
+    # built SONICATOR has no other copy. A runtime that already lives in UserPlugins belongs to
+    # another extension: it is kept aside and restored on removal.
+    installed='reaper_reasonicator.dylib'
+    source_onnx="$(/usr/bin/dirname "$source_dylib")/libonnxruntime.dylib"
+    if test -f "$source_onnx"; then
+        onnx_dest="$userplugins/libonnxruntime.dylib"
+        if test -f "$onnx_dest" && ! /usr/bin/cmp -s "$onnx_dest" "$source_onnx"; then
+            if ! test -f "$onnx_dest.reasonicator-backup"; then
+                /bin/mv "$onnx_dest" "$onnx_dest.reasonicator-backup" || fail 'Cannot keep the existing libonnxruntime.dylib'
+                echo 'note=kept existing libonnxruntime.dylib as .reasonicator-backup'
+            fi
+        fi
+        /bin/cp -f "$source_onnx" "$onnx_dest" || fail 'Cannot copy libonnxruntime.dylib'
+        hand_back "$userplugins" "$onnx_dest"
+        installed="$installed
+libonnxruntime.dylib"
+    fi
+    # Exactly what this install put there, so removal never guesses.
+    printf '%s\n' "$installed" > "$userplugins/.reasonicator-files"
+    hand_back "$userplugins/.reasonicator-files"
     script="$root/Scripts/__startup.lua"
     if test -f "$script" && /usr/bin/grep -qF -e "$begin_marker" "$script"; then
         echo "state=installed block=present root=$root"
@@ -95,8 +116,23 @@ install_extension() {
 uninstall_extension() {
     root="$(reaper_root)" || { echo 'state=reaper-not-found user=none'; return 0; }
     removed=''
-    if test -f "$root/UserPlugins/reaper_reasonicator.dylib"; then
-        /bin/rm -f "$root/UserPlugins/reaper_reasonicator.dylib" && removed='dll'
+    userplugins="$root/UserPlugins"
+    manifest="$userplugins/.reasonicator-files"
+    if test -f "$manifest"; then
+        while IFS= read -r name; do
+            case "$name" in ''|*/*|.*) continue ;; esac
+            if test -f "$userplugins/$name"; then
+                /bin/rm -f "$userplugins/$name" && removed="${removed:+$removed,}$name"
+            fi
+        done < "$manifest"
+        /bin/rm -f "$manifest"
+    elif test -f "$userplugins/reaper_reasonicator.dylib"; then
+        # An install made by an older package has no manifest but is still ours.
+        /bin/rm -f "$userplugins/reaper_reasonicator.dylib" && removed='reaper_reasonicator.dylib'
+    fi
+    if test -f "$userplugins/libonnxruntime.dylib.reasonicator-backup"; then
+        /bin/mv -f "$userplugins/libonnxruntime.dylib.reasonicator-backup" \
+            "$userplugins/libonnxruntime.dylib" && removed="${removed:+$removed,}restored-libonnxruntime"
     fi
     script="$root/Scripts/__startup.lua"
     if test -f "$script" && /usr/bin/grep -qF -e "$begin_marker" "$script"; then
@@ -120,11 +156,12 @@ uninstall_extension() {
 
 show_status() {
     root="$(reaper_root)" || { echo 'state=not-found reaper=false dll=false block=false root=none'; return 0; }
-    reaper=0; dll=0; block=0
+    reaper=0; dll=0; block=0; onnx=0
     test -d "$root" && reaper=1
     test -f "$root/UserPlugins/reaper_reasonicator.dylib" && dll=1
+    test -f "$root/UserPlugins/libonnxruntime.dylib" && onnx=1
     if test -f "$root/Scripts/__startup.lua" && /usr/bin/grep -qF -e "$begin_marker" "$root/Scripts/__startup.lua"; then block=1; fi
-    echo "state=$reaper$dll$block reaper=$reaper dll=$dll block=$block root=$root"
+    echo "state=$reaper$dll$block reaper=$reaper dll=$dll onnx=$onnx block=$block root=$root"
 }
 
 case "$action" in

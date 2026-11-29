@@ -55,6 +55,23 @@ for wanted in $(echo "$expected_archs" | /usr/bin/tr ',' ' '); do
 done
 available="$(df -Pk "$build" | awk 'NR==2 {print $4}')"
 test "$available" -ge 8388608 || { echo 'Less than 8 GiB free; refusing to stage payloads' >&2; exit 1; }
+# The module may resolve the ONNX runtime through the shared core. If it does, the runtime travels
+# with it into UserPlugins: a Mac that never built SONICATOR has no other copy. If it does not, the
+# package must not carry one.
+reaper_onnx=''
+if /usr/bin/otool -L "$reaper_dylib" | /usr/bin/grep -qi onnxruntime; then
+    reaper_onnx="$(ls -d "$build"/onnxruntime-*-src/lib/libonnxruntime.dylib 2>/dev/null | /usr/bin/head -1)"
+    test -n "$reaper_onnx" || { echo "ReaSonicator links ONNX Runtime but the build tree has no libonnxruntime.dylib" >&2; exit 1; }
+    /usr/bin/lipo -archs "$reaper_onnx" | /usr/bin/grep -q x86_64 || { echo "libonnxruntime.dylib is not universal" >&2; exit 1; }
+fi
+if ! /usr/bin/otool -l "$reaper_dylib" | /usr/bin/grep -q -e '@loader_path'; then
+    echo "ReaSonicator does not carry an @loader_path rpath; it cannot find a library beside itself" >&2
+    exit 1
+fi
+if /usr/bin/otool -l "$reaper_dylib" | /usr/bin/grep -q -e '/Users/'; then
+    echo "ReaSonicator carries a build-tree rpath" >&2
+    exit 1
+fi
 stage="$(mktemp -d "${TMPDIR:-/tmp}/sonicator-pkg.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 mkdir -p "$stage/packages" "$stage/resources"
@@ -102,6 +119,12 @@ mkdir -p "$reaper_root" "$stage/reaper/scripts"
 /bin/cp "$here/reaper-README.txt" "$reaper_root/README.txt"
 chmod 755 "$reaper_root/reaper-integration.sh"
 /usr/bin/codesign --force --sign - "$reaper_root/reaper_reasonicator.dylib"
+# A nested library is signed before the module that loads it, exactly like the app bundles.
+if test -n "$reaper_onnx"; then
+    /usr/bin/ditto --norsrc --noextattr "$reaper_onnx" "$reaper_root/libonnxruntime.dylib"
+    /usr/bin/codesign --force --sign - "$reaper_root/libonnxruntime.dylib"
+    /usr/bin/codesign --force --sign - "$reaper_root/reaper_reasonicator.dylib"
+fi
 /bin/sh "$here/reaper-integration.sh" --status --reaper-root /nonexistent > /dev/null
 /bin/cp "$here/postinstall" "$stage/reaper/scripts/postinstall"
 printf '%s\n' 'reaper' > "$stage/reaper/scripts/component"

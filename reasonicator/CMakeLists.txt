@@ -53,6 +53,16 @@ target_compile_definitions(Reasonicator PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0
     JUCE_STANDALONE_APPLICATION=0)
+if(APPLE)
+    # The module may pull the ONNX runtime through the shared core. It must resolve against its own
+    # folder, never against the machine that built it: REAPER loads the file from UserPlugins, where
+    # the runtime is installed beside it. BUILD_WITH_INSTALL_RPATH stops CMake writing the build-tree
+    # rpath that once shipped as /Users/runner/work/...
+    set_target_properties(Reasonicator PROPERTIES
+        INSTALL_RPATH "@loader_path"
+        BUILD_WITH_INSTALL_RPATH TRUE)
+    target_link_options(Reasonicator PRIVATE "-Wl,-rpath,@loader_path")
+endif()
 if(MSVC)
     # REAPER resolves the entry point by its C name, so it must survive any symbol folding.
     target_link_options(Reasonicator PRIVATE /EXPORT:ReaperPluginEntry)
