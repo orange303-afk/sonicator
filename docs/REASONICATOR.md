@@ -54,8 +54,11 @@ user who ran the installer:
   `%APPDATA%\REAPER\Scripts\__startup.lua` that opens the browser when REAPER starts. The first
   change leaves `__startup.lua.bak`; existing lines are never rewritten. Uninstalling removes the
   DLL and exactly that block.
-- macOS: not shipped in the package yet; the extension is not built for macOS (see Requirements).
-  When it is, the folder is `~/Library/Application Support/REAPER/UserPlugins`.
+- macOS: the **ReaSonicator for REAPER** component ships the dylib and the same integration script at
+  `/Library/Application Support/SONICATOR/REAPER/`; its postinstall copies the dylib into the
+  logged-in user's `~/Library/Application Support/REAPER/UserPlugins` and appends the marked block to
+  that user's `Scripts/__startup.lua`, handing the files back to them. No user logged in, or REAPER
+  installed later, leaves the payload in place and the script to run by hand.
 
 When the automatic step did not happen — a silent install from another account, a REAPER installed
 later, a portable REAPER — the same step is one command from the installed folder:
@@ -64,9 +67,14 @@ later, a portable REAPER — the same step is one command from the installed fol
 powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\SONICATOR\REAPER\reaper-integration.ps1" -Action Install
 ```
 
-`-Action Uninstall` undoes exactly what it did; `-Action Status` reports what is there without
-changing anything. `REAPER\README.txt` carries the same instructions, and
-`docs/RELEASE_INSTALLERS.md#reasonicator-in-the-msi` records what the installer does and what stays
+```sh
+/bin/sh "/Library/Application Support/SONICATOR/REAPER/reaper-integration.sh" --install
+```
+
+`-Action Uninstall` / `--uninstall` undoes exactly what it did; `-Action Status` / `--status`
+reports what is there without changing anything. Each `REAPER\README.txt` carries the same
+instructions, and `docs/RELEASE_INSTALLERS.md#reasonicator-in-the-msi` records what the installer
+does and what stays
 a manual check. A portable REAPER keeps its own folder: copy the DLL into that installation's
 `UserPlugins` by hand. The extension is x64, like the application, so REAPER must be 64-bit.
 

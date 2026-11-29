@@ -6,8 +6,10 @@ remaining limits are in [RELEASE_INSTALLERS_ACCEPTANCE.md](RELEASE_INSTALLERS_AC
 
 ## Deliverables
 
-- `SONICATOR-0.2.0-macOS-universal.pkg`: independently selectable application, VST3 and AU;
-  arm64 + x86_64, macOS 11 or newer.
+- `SONICATOR-0.2.0-macOS-universal.pkg`: independently selectable application, VST3, AU and
+  ReaSonicator for REAPER; arm64 + x86_64, macOS 11 or newer. The ReaSonicator component copies the
+  extension into the logged-in user's `~/Library/Application Support/REAPER/UserPlugins` and adds one
+  marked block to their `Scripts/__startup.lua`.
 - `SONICATOR-0.2.0-macOS-x86_64-10.15.pkg`: the same three components for the Intel Macs that
   cannot install the universal package; x86_64 only, macOS 10.15 or newer, no ONNX Runtime.
 - `SONICATOR-0.2.0-Windows-x64.msi`: independently selectable application, VST3 and — when the

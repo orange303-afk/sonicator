@@ -1,7 +1,19 @@
-SONICATOR — application, VST3 and Audio Unit
+SONICATOR — application, VST3, Audio Unit and the REAPER browser
 
 On macOS 10.15 (Catalina) use the x86_64-10.15 package: it carries the same
 application and plugins for Intel Macs that cannot run newer systems.
+
+ReaSonicator for REAPER is the browser docked inside REAPER. The installer
+copies it into the logged-in user's
+~/Library/Application Support/REAPER/UserPlugins and adds one marked block to
+Scripts/__startup.lua that opens it when REAPER starts. If REAPER is not found
+(no user logged in, or REAPER installed later), run this after installing
+REAPER:
+
+  /bin/sh "/Library/Application Support/SONICATOR/REAPER/reaper-integration.sh" --install
+
+The same script takes --status to report what is there and --uninstall to
+remove the copy and exactly that block; the rest of your startup script stays.
 
 This installer is unsigned and is not notarized by Apple. Its application and
 plugins carry ad-hoc signatures, not a Developer ID signature.

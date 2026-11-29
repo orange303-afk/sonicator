@@ -5,6 +5,16 @@ fail() { echo "SONICATOR postinstall: $*" >&2; exit 1; }
 test "$#" -ge 3 || fail 'Missing installer target volume'
 component="$(cat "$(dirname "$0")/component")"
 case "$component" in
+    reaper)
+        # ReaSonicator: the payload is a plain dylib for REAPER's per-user folder, not a bundle on
+        # the target volume. The integration script owns the copy, the startup block and the
+        # hand-over to the logged-in user, and reports "not found" rather than failing the install.
+        payload="${3%/}/Library/Application Support/SONICATOR/REAPER"
+        test -d "$payload" || fail "ReaSonicator payload is missing: $payload"
+        /bin/sh "$payload/reaper-integration.sh" --install --source "$payload/reaper_reasonicator.dylib"
+        exit 0 ;;
+esac
+case "$component" in
     app) relative='Applications/SONICATOR.app'; identity='com.sonicator.browser' ;;
     vst3) relative='Library/Audio/Plug-Ins/VST3/SONICATOR.vst3'; identity='com.sonicator.plugin' ;;
     au) relative='Library/Audio/Plug-Ins/Components/SONICATOR.component'; identity='com.sonicator.plugin' ;;

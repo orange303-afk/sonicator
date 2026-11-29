@@ -44,8 +44,8 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DBUILD_TESTING=OFF \
-            -DSONICATOR_BUILD_PLUGIN=ON
-          cmake --build build --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU -j 4
+            -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_REASONICATOR=ON
+          cmake --build build --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU Reasonicator -j 4
       - name: Package and collect matching sources
         run: |
           sh packaging/macos/build-pkg.sh build dist
@@ -127,6 +127,32 @@ jobs:
           fi
           sudo installer -pkg "$PKG" -target / -dumplog
           shasum -a 256 -c validation/user-data.sha256
+      - name: ReaSonicator payload and integration script
+        run: |
+          set -e
+          PAYLOAD="/Library/Application Support/SONICATOR/REAPER"
+          test -f "$PAYLOAD/reaper_reasonicator.dylib"
+          lipo -archs "$PAYLOAD/reaper_reasonicator.dylib" | grep -q arm64
+          sh "$PAYLOAD/reaper-integration.sh" --status > "validation/reasonicator-status.txt"
+          # This runner has no REAPER: the installer could not connect anything, so the script is
+          # exercised against a throwaway root, the same way the Windows tests do it.
+          FAKE="$RUNNER_TEMP/fake-reaper"
+          mkdir -p "$FAKE/Scripts"
+          printf -- '-- the user own line\n' > "$FAKE/Scripts/__startup.lua"
+          sh "$PAYLOAD/reaper-integration.sh" --install --reaper-root "$FAKE" \
+            --source "$PAYLOAD/reaper_reasonicator.dylib" | tee "validation/reasonicator-install.txt"
+          test -f "$FAKE/UserPlugins/reaper_reasonicator.dylib"
+          grep -q 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua"
+          grep -q 'the user own line' "$FAKE/Scripts/__startup.lua"
+          test -f "$FAKE/Scripts/__startup.lua.bak"
+          sh "$PAYLOAD/reaper-integration.sh" --install --reaper-root "$FAKE" \
+            --source "$PAYLOAD/reaper_reasonicator.dylib"
+          test "$(grep -c 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua")" -eq 1
+          sh "$PAYLOAD/reaper-integration.sh" --uninstall --reaper-root "$FAKE" \
+            | tee "validation/reasonicator-uninstall.txt"
+          test ! -f "$FAKE/UserPlugins/reaper_reasonicator.dylib"
+          ! grep -q 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua"
+          grep -q 'the user own line' "$FAKE/Scripts/__startup.lua"
       - name: Installer artifacts
         uses: actions/upload-artifact@v4
         with:

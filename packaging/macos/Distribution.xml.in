@@ -9,6 +9,7 @@
     <line choice="app"/>
     <line choice="vst3"/>
     <line choice="au"/>
+    <line choice="reaper"/>
   </choices-outline>
   <choice id="app" title="SONICATOR application" start_selected="true" description="Standalone library browser in Applications.">
     <pkg-ref id="com.sonicator.installer.app"/>
@@ -19,7 +20,11 @@
   <choice id="au" title="Audio Unit plugin" start_selected="true" description="SONICATOR for Logic and other Audio Unit hosts.">
     <pkg-ref id="com.sonicator.installer.au"/>
   </choice>
+  <choice id="reaper" title="ReaSonicator for REAPER" start_selected="true" description="The SONICATOR browser docked into REAPER. Connects to the REAPER of the logged-in user.">
+    <pkg-ref id="com.sonicator.installer.reaper"/>
+  </choice>
   <pkg-ref id="com.sonicator.installer.app" version="@VERSION@" onConclusion="none">app.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.vst3" version="@VERSION@" onConclusion="none">vst3.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.au" version="@VERSION@" onConclusion="none">au.pkg</pkg-ref>
+  <pkg-ref id="com.sonicator.installer.reaper" version="@VERSION@" onConclusion="none">reaper.pkg</pkg-ref>
 </installer-gui-script>

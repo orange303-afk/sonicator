@@ -41,6 +41,18 @@ for bundle in "$app" "$vst3" "$au"; do
     test "$actual" = "$version" || { echo "Version mismatch: $bundle ($actual != $version)" >&2; exit 1; }
 done
 test -f "$vst3/Contents/Resources/moduleinfo.json"
+# ReaSonicator: the release always carries it, and the packaging run says so plainly when the build
+# did not produce it, instead of shipping a package with a missing component.
+reaper_dylib="$build/reasonicator/Release/reaper_reasonicator.dylib"
+test -f "$reaper_dylib" || reaper_dylib="$build/reasonicator/reaper_reasonicator.dylib"
+test -f "$reaper_dylib" || { echo "Missing build artifact: reaper_reasonicator.dylib (configure with -DSONICATOR_BUILD_REASONICATOR=ON and build the Reasonicator target)" >&2; exit 1; }
+dylib_archs="$(/usr/bin/lipo -archs "$reaper_dylib" 2>/dev/null || echo '')"
+for wanted in $(echo "$expected_archs" | /usr/bin/tr ',' ' '); do
+    case " $dylib_archs " in
+        *" $wanted "*) : ;;
+        *) echo "ReaSonicator lacks the $wanted slice ($dylib_archs)" >&2; exit 1 ;;
+    esac
+done
 available="$(df -Pk "$build" | awk 'NR==2 {print $4}')"
 test "$available" -ge 8388608 || { echo 'Less than 8 GiB free; refusing to stage payloads' >&2; exit 1; }
 stage="$(mktemp -d "${TMPDIR:-/tmp}/sonicator-pkg.XXXXXX")"
@@ -80,6 +92,23 @@ for component in app vst3 au; do
         --scripts "$scripts" --identifier "com.sonicator.installer.$component" \
         --version "$version" --install-location / --ownership recommended "$stage/packages/$component.pkg"
 done
+# ReaSonicator: a plain dylib cannot be built as a bundle component, and it belongs in REAPER's
+# per-user folder, which a system installer may not write itself. The payload stays in a system
+# folder and the component's postinstall hands it to the console user.
+reaper_root="$stage/reaper/root/Library/Application Support/SONICATOR/REAPER"
+mkdir -p "$reaper_root" "$stage/reaper/scripts"
+/usr/bin/ditto --norsrc --noextattr "$reaper_dylib" "$reaper_root/reaper_reasonicator.dylib"
+/bin/cp "$here/reaper-integration.sh" "$reaper_root/reaper-integration.sh"
+/bin/cp "$here/reaper-README.txt" "$reaper_root/README.txt"
+chmod 755 "$reaper_root/reaper-integration.sh"
+/usr/bin/codesign --force --sign - "$reaper_root/reaper_reasonicator.dylib"
+/bin/sh "$here/reaper-integration.sh" --status --reaper-root /nonexistent > /dev/null
+/bin/cp "$here/postinstall" "$stage/reaper/scripts/postinstall"
+printf '%s\n' 'reaper' > "$stage/reaper/scripts/component"
+chmod 755 "$stage/reaper/scripts/postinstall"
+/usr/bin/pkgbuild --root "$stage/reaper/root" --scripts "$stage/reaper/scripts" \
+    --identifier "com.sonicator.installer.reaper" --version "$version" \
+    --install-location / --ownership recommended "$stage/packages/reaper.pkg"
 sed -e "s/@VERSION@/$version/g" -e "s/@MIN_OS@/$min_os/g" -e "s/@HOST_ARCHS@/$host_archs/g" \
     "$here/Distribution.xml.in" > "$stage/Distribution.xml"
 mkdir -p "$output"

@@ -13,6 +13,21 @@ FetchContent_Declare(reaper_sdk
     SOURCE_SUBDIR cmake-none)
 FetchContent_MakeAvailable(reaper_sdk)
 
+# REAPER's SDK includes <WDL/swell/swell.h> on anything but Windows, resolved relative to its own
+# headers. WDL is fetched and linked there so `sdk/../WDL/swell/swell.h` is a real file.
+if(APPLE)
+    FetchContent_Declare(wdl
+        GIT_REPOSITORY https://github.com/justinfrankel/WDL.git
+        GIT_TAG 7e9c721bfc2a0bd0a439f9dac60bdd2c66612b41
+        GIT_SHALLOW TRUE
+        SOURCE_SUBDIR cmake-none)
+    FetchContent_MakeAvailable(wdl)
+    set(wdl_link "${reaper_sdk_SOURCE_DIR}/WDL")
+    if(NOT EXISTS "${wdl_link}")
+        file(CREATE_LINK "${wdl_SOURCE_DIR}/WDL" "${wdl_link}" SYMBOLIC)
+    endif()
+endif()
+
 add_library(Reasonicator SHARED
     ReaperHost.cpp
     DragOut.cpp
