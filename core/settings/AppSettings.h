@@ -24,6 +24,8 @@ struct AppSettings
 {
     ThemeMode theme = ThemeMode::System;
     int scalePercent = 100;
+    // Appearance changes happen in place: no transitions, no hover growth and no backdrop blur.
+    bool reduceMotion = false;
     juce::String language = "English";
     int pageSize = 10000; // 0 means every match on one virtual page
     juce::String databasePath; // empty means the default catalog location

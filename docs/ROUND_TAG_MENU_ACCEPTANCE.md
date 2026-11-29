@@ -27,6 +27,9 @@ tick each one with its result.
 
 - [ ] The inner orbit holds the eight highest-ranked tags; the outer holds the next seven and
       `All tags…`; both are evenly spaced.
+- [ ] Moving the pointer outward reveals the third orbit (eight less used tags) as it approaches
+      the outer one, and the fourth further out; the shading and blur grow with each, and the
+      plate fades before the window edge.
 - [ ] A tag every selected file already has shows `✓`; picking it removes the tag and the status
       line names the removal.
 - [ ] Picking an unassigned tag adds it to the whole selection and the status line reports the
@@ -34,6 +37,12 @@ tick each one with its result.
 - [ ] `All tags…` opens the full list with ticks and `New tag...`; assigning from it works.
 - [ ] Appearance takes about 260 ms; pills grow as the cursor approaches, neighbours grow less, and
       nothing jumps.
+- [ ] The ring sits on a frosted plate: the interface under it is blurred and shaded out past the
+      longest outer tag, then fades away before the window edge, so no pill lands on bare
+      interface. On a window too small for the fade the plate is simply clipped.
+- [ ] With Settings → General → Reduce motion on, the ring appears and disappears at once, the
+      pills do not grow as the pointer approaches, and the plate is a flat glass shade with no
+      blur; the tag map stops swaying.
 - [ ] Esc, a click outside the pills, a right click and a window resize dismiss the ring.
 - [ ] With no tags at all, the ring still offers `All tags…` (which shows `No tags yet` and
       `New tag...`).

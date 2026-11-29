@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "ui/library/RoundTagMenu.h"
+#include "ui/shell/Motion.h"
 
 using namespace sonicator;
 using Catch::Approx;
@@ -123,4 +124,149 @@ TEST_CASE("Round tag menu dismisses on a right click instead of picking", "[tags
                               juce::ModifierKeys::rightButtonModifier));
     REQUIRE(picks == 0);
     REQUIRE(dismissals == 1);
+}
+
+TEST_CASE("Round tag menu paints its frosted plate over a parent", "[tags][round]")
+{
+    // A fine pattern behind the ring stands in for table rows: a blurred plate must flatten it,
+    // while the outer pills stay on a shaded surface instead of the bare interface.
+    class Struck final : public juce::Component
+    {
+    public:
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(juce::Colours::black);
+            g.setColour(juce::Colours::white);
+            for (int y = 0; y < getHeight(); y += 4) g.fillRect(0, y, getWidth(), 1);
+        }
+    };
+    Struck host;
+    host.setSize(900, 900);
+    RoundTagMenu menu;
+    host.addAndMakeVisible(menu);
+    menu.setBounds(host.getLocalBounds());
+    menu.setAnimationDuration(0);
+    const auto geometry = layoutRoundTagMenu({ 450, 450 }, { 0, 0, 900, 900 },
+                                             makeItems(8, "In"), makeItems(7, "Out"), testFont());
+    menu.open(geometry, "3 files", "TAGS");
+    const auto image = host.createComponentSnapshot(host.getLocalBounds());
+    REQUIRE(image.isValid());
+
+    auto contrast = [&image](int x, int y)
+    {
+        int low = 255, high = 0;
+        for (int i = 0; i < 20; ++i)
+        {
+            const auto value = (int) image.getPixelAt(x, y + i).getRed();
+            low = juce::jmin(low, value);
+            high = juce::jmax(high, value);
+        }
+        return high - low;
+    };
+    // Beside the hub, between the orbits: the plate has averaged the pattern away.
+    REQUIRE(contrast(450, 530) < 40);
+    // A corner well outside the plate keeps the pattern, only dimmed by the veil.
+    REQUIRE(contrast(40, 840) > 150);
+}
+
+namespace
+{
+// Keeps the process-wide motion preference as the test found it.
+struct MotionGuard
+{
+    MotionGuard() : previous(motion::reduced) { motion::apply(true); }
+    ~MotionGuard() { motion::apply(previous); }
+    bool previous;
+};
+}
+
+TEST_CASE("Reduced motion opens in place without the blurred plate", "[tags][round]")
+{
+    class Struck final : public juce::Component
+    {
+    public:
+        void paint(juce::Graphics& g) override
+        {
+            g.fillAll(juce::Colours::black);
+            g.setColour(juce::Colours::white);
+            for (int y = 0; y < getHeight(); y += 4) g.fillRect(0, y, getWidth(), 1);
+        }
+    };
+    MotionGuard guard;
+    Struck host;
+    host.setSize(900, 900);
+    RoundTagMenu menu;
+    host.addAndMakeVisible(menu);
+    menu.setBounds(host.getLocalBounds());
+    // A duration is set on purpose: reduced motion must ignore it.
+    menu.setAnimationDuration(400);
+    const auto geometry = layoutRoundTagMenu({ 450, 450 }, { 0, 0, 900, 900 },
+                                             makeItems(8, "In"), makeItems(7, "Out"), testFont());
+    menu.open(geometry, "3 files", "TAGS");
+    REQUIRE(menu.isOpen());
+    const auto image = host.createComponentSnapshot(host.getLocalBounds());
+    REQUIRE(image.isValid());
+    auto contrast = [&image](int x, int y)
+    {
+        int low = 255, high = 0;
+        for (int i = 0; i < 20; ++i)
+        {
+            const auto value = (int) image.getPixelAt(x, y + i).getRed();
+            low = juce::jmin(low, value);
+            high = juce::jmax(high, value);
+        }
+        return high - low;
+    };
+    // The pattern behind the ring is intact: there is no blur to average it away, only the
+    // flat glass rings and the veil over it.
+    REQUIRE(contrast(450, 530) > 120);
+    // Picking still works, and closing does not wait for a transition.
+    menu.mouseDown(mouseClick(menu, geometry.pills[1].centre));
+    REQUIRE_FALSE(menu.isOpen());
+}
+
+TEST_CASE("Orbits step outward by the ring gap", "[tags][round]")
+{
+    std::vector<std::vector<RoundTagItem>> rings { makeItems(8, "In"), makeItems(7, "Mid"),
+                                                   makeItems(8, "Far") };
+    const auto geometry = layoutRoundTagMenu({ 450, 450 }, { 0, 0, 900, 900 }, rings, testFont());
+    REQUIRE(geometry.rings == 3);
+    for (const auto& pill : geometry.pills)
+        REQUIRE(geometry.centre.getDistanceFrom(pill.centre)
+                == Approx(geometry.radiusOf(pill.ring)).margin(0.5f));
+    REQUIRE(geometry.radiusOf(0) == Approx(122.0f));
+    REQUIRE(geometry.radiusOf(1) == Approx(200.0f));
+    REQUIRE(geometry.radiusOf(2) == Approx(278.0f));
+}
+
+TEST_CASE("A further orbit appears only as the pointer travels outward", "[tags][round]")
+{
+    juce::Component host;
+    host.setSize(900, 900);
+    RoundTagMenu menu;
+    host.addAndMakeVisible(menu);
+    menu.setBounds(host.getLocalBounds());
+    menu.setAnimationDuration(0);
+    std::vector<std::vector<RoundTagItem>> rings { makeItems(8, "In"), makeItems(7, "Mid"),
+                                                   makeItems(8, "Far") };
+    const auto geometry = layoutRoundTagMenu({ 450, 450 }, { 0, 0, 900, 900 }, rings, testFont());
+    int picks = 0;
+    menu.onTagPicked = [&picks](int64_t) { ++picks; };
+    // The farthest pill is on the third orbit, which is not on screen at rest.
+    int farIndex = 0;
+    for (size_t i = 0; i < geometry.pills.size(); ++i)
+        if (geometry.pills[i].ring == 2) { farIndex = (int) i; break; }
+    const auto far = geometry.pills[(size_t) farIndex].centre;
+
+    menu.open(geometry, "3 files", "TAGS");
+    REQUIRE(menu.ringOpacity(2) == Approx(0.0f));
+    menu.mouseDown(mouseClick(menu, far));
+    REQUIRE(picks == 0);   // an invisible orbit dismisses instead of picking
+
+    menu.open(geometry, "3 files", "TAGS");
+    menu.mouseMove(mouseClick(menu, { 450.0f, 450.0f + 205.0f }));
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(400);
+    REQUIRE(menu.ringOpacity(2) > 0.8f);
+    menu.mouseDown(mouseClick(menu, far));
+    REQUIRE(picks == 1);
 }

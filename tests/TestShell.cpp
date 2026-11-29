@@ -416,7 +416,7 @@ TEST_CASE("Light and dark themes apply without invalid rendering", "[ui][theme]"
 {
     TestDirectory t;
     {
-        MainComponent light(t.dir.getChildFile("light.sqlite"),false,AppSettings{ThemeMode::Light,100,"English"});
+        MainComponent light(t.dir.getChildFile("light.sqlite"),false,AppSettings{ThemeMode::Light,100,false,"English"});
         REQUIRE_FALSE(theme::isDark);
         light.setBounds(0,0,1200,800);
         juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
@@ -430,7 +430,7 @@ TEST_CASE("Light and dark themes apply without invalid rendering", "[ui][theme]"
         }
     }
     {
-        MainComponent dark(t.dir.getChildFile("dark.sqlite"),false,AppSettings{ThemeMode::Dark,100,"English"});
+        MainComponent dark(t.dir.getChildFile("dark.sqlite"),false,AppSettings{ThemeMode::Dark,100,false,"English"});
         REQUIRE(theme::isDark);
         dark.setBounds(0,0,1200,800);
         juce::MessageManager::getInstance()->runDispatchLoopUntil(100);

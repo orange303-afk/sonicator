@@ -408,24 +408,32 @@ void AutoTagDialog::openTagMenuForRow(int row, juce::Point<int> anchor)
     if (row < 0 || row >= (int) rows.size() || roundMenu == nullptr) return;
     const auto sampleId = rows[(size_t) row].sampleId;
     const auto fileName = rows[(size_t) row].fileName;
-    std::vector<RoundTagItem> inner, outer;
-    for (size_t i = 0; i < rankedTags.size(); ++i)
+    // Four orbits at most: eight tags on the inner one, then seven plus "All tags…", then two
+    // more of eight. The menu shows the first two and reveals the rest as the pointer travels out.
+    std::vector<std::vector<RoundTagItem>> rings(1);
+    size_t limit = 8;
+    for (const auto& tag : rankedTags)
     {
-        const auto& tag = rankedTags[i];
+        if (rings.size() > 4) break;
+        if (rings.back().size() >= limit)
+        {
+            rings.emplace_back();
+            limit = rings.size() == 2 ? 7 : 8;
+        }
         RoundTagItem item;
         item.tagId = tag.id;
         item.label = tag.name;
         item.colour = juce::Colour(tag.colour);
         item.assigned = rowHasIncludedTag(sampleId, tag.id);
-        if (i < 8) inner.push_back(item);
-        else if (outer.size() < 7) outer.push_back(item);
-        else break;
+        rings.back().push_back(item);
     }
+    while (rings.size() > 1 && rings.back().empty()) rings.pop_back();
+    if (rings.size() < 2) rings.emplace_back();
     RoundTagItem all;
     all.action = true;
     all.label = "All tags" + juce::String::charToString((juce::juce_wchar) 0x2026);
     all.colour = theme::muted;
-    outer.push_back(all);
+    rings[1].push_back(all);
     lastMenuAnchorScreen = getScreenPosition() + anchor;
     roundMenu->onTagPicked = [this, sampleId](int64_t tagId)
     {
@@ -435,7 +443,7 @@ void AutoTagDialog::openTagMenuForRow(int row, juce::Point<int> anchor)
     {
         showAllTagsForSample(sampleId, lastMenuAnchorScreen);
     };
-    auto geometry = layoutRoundTagMenu(anchor, getLocalBounds(), inner, outer,
+    auto geometry = layoutRoundTagMenu(anchor, getLocalBounds(), rings,
                                        fonts::font(10.5f, fonts::Weight::medium));
     roundMenu->open(std::move(geometry), fileName, "TAGS");
 }

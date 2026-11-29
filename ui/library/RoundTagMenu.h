@@ -29,11 +29,22 @@ struct RoundTagGeometry
     juce::Point<float> centre;
     juce::Rectangle<float> hub;
     std::vector<RoundTagPill> pills;
+    int rings = 1;                 // how many orbits the layout holds
+    float baseRadius = 122.0f;     // radius of orbit 0
+    float ringGap = 78.0f;         // distance between orbits
+    float radiusOf(int ring) const noexcept { return baseRadius + ringGap * (float) ring; }
 };
 
-// Two orbits, eight slots each at most: inner radius 122, outer 200. A short list is spread
-// evenly instead of leaving a gap. The ring is shifted so every pill stays inside `available`
-// with a 12 px margin; when it cannot fit, it is centred.
+// Orbits are 78 px apart: radius 122, 200, 278 and so on. A short list is spread evenly instead
+// of leaving a gap. The ring is shifted so every pill stays inside `available` with a 12 px
+// margin; when it cannot fit, it is centred. The menu reveals orbit 0 and 1 at rest and the rest
+// as the pointer travels outward.
+RoundTagGeometry layoutRoundTagMenu(juce::Point<int> anchor,
+                                    juce::Rectangle<int> available,
+                                    const std::vector<std::vector<RoundTagItem>>& rings,
+                                    const juce::Font& font);
+
+// The two-orbit menu every earlier caller uses; forwards to the form above.
 RoundTagGeometry layoutRoundTagMenu(juce::Point<int> anchor,
                                     juce::Rectangle<int> available,
                                     const std::vector<RoundTagItem>& inner,
@@ -64,6 +75,9 @@ public:
     std::function<void()> onAllTagsPicked;
     std::function<void()> onDismissed;
 
+    // How much of an orbit is shown, 0..1. Used by tests; the menu keeps this itself.
+    float ringOpacity(int ring) const noexcept;
+
     void paint(juce::Graphics&) override;
     void mouseMove(const juce::MouseEvent&) override;
     void mouseDown(const juce::MouseEvent&) override;
@@ -75,10 +89,24 @@ private:
     void hideNow();
     void updateTargets();
     juce::Rectangle<float> renderedBounds(int index) const;
+    // How many orbits the pointer has asked for, as a continuous value: 2 at rest, 3 once the
+    // pointer reaches the outer orbit, and so on.
+    float revealTarget() const;
+    // Snapshots the window under the ring once, at open time, for the frosted plate. A missing
+    // parent (tests, plates) simply means no blur: the flat shade carries the contrast.
+    void captureBackdrop();
 
     RoundTagGeometry geometry;
     juce::String title, caption;
     std::vector<float> growth, target;
+    // Orbits shown, continuous: 2 at rest. `reveal` follows `revealTarget` with the same easing
+    // the pills use, so an orbit fades in rather than popping.
+    float reveal = 2.0f;
+    // The frosted plate pre-rendered once per orbit count, all over the same area, so growing it
+    // is a cross-fade between two images rather than a scaled draw that would drag a clipped edge
+    // into the window.
+    std::vector<std::pair<int, juce::Image>> plates;
+    juce::Rectangle<float> plateArea;
     juce::Point<float> mouse { -1.0e6f, -1.0e6f };
     juce::Component::SafePointer<juce::Component> previousFocus;
     double openStarted = 0.0, closeStarted = 0.0, lastTick = 0.0;

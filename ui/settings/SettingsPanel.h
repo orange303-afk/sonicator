@@ -91,7 +91,8 @@ private:
     std::function<std::unique_ptr<juce::Component>()> audioFactory;
     bool audioPageBuilt = false;
 
-    juce::Label title, appearance, themeLabel, scaleLabel, languageHeading, languageLabel,
+    juce::Label title, appearance, themeLabel, scaleLabel, reduceMotionNote, languageHeading,
+                 languageLabel,
                  languageNote, libraryHeading, databaseKey, databaseLabel, libraryNote, databaseStatus,
                  tagsHeading, roundTagMenuNote,
                  searchHeading, searchHistoryNote,
@@ -107,6 +108,7 @@ private:
     juce::ComboBox overwriteDisposalBox;
     juce::ToggleButton contributeDataToggle;
     juce::ToggleButton roundTagMenuToggle { "Round tag menu" };
+    juce::ToggleButton reduceMotionToggle { "Reduce motion" };
     juce::ToggleButton searchHistoryOnClickToggle { "Open search history on click" };
     juce::ToggleButton alwaysOverwriteToggle { "Always overwrite original files" };
     juce::ToggleButton spectrumCacheToggle { "Cache spectrograms" };

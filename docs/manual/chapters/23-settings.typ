@@ -22,6 +22,10 @@ are hidden.
 - *Theme*: System, Dark or Light. System follows the operating system and changes live.
 - *Interface scale*: 100%, 110%, 125% or 150%. The chosen scale is applied to the whole window; the
   plug-in scales its own component tree, never the host.
+- *Reduce motion*: appearance changes happen in place. The round tag menu opens and closes without
+  its transition, its pills do not grow as the pointer approaches, and its blurred plate is drawn as
+  a flat glass shade; the tag map stops its slow sway. Nothing else changes, so no control moves
+  away from the pointer.
 - *Interface language*: English is the only language in this build. The setting is stored so later
   translations can use it; it changes nothing yet.
 

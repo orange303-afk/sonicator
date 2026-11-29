@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "ui/shell/Motion.h"
 #include "core/audio/SonicatorFormats.h"
 #include "core/match/SourceMetadata.h"
 #include "core/match/MatchedDrag.h"
@@ -731,6 +732,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
       preview(engine,dbPath.getParentDirectory().getChildFile("cache"))
 {
     theme::apply(appSettings.theme);
+    motion::apply(appSettings.reduceMotion);
     // A save interrupted between its two renames leaves the previous file beside its path; finish
     // or undo that before anything reads the library.
     if (const auto recovered = edit::recoverInterruptedReplacement(); recovered.isNotEmpty())
@@ -821,6 +823,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     cloudTab.onClick = [this] { setCloudMode(true); };
     cloudPanel = std::make_unique<cloud::CloudView>();
     cloudPanel->setComponentID("cloudView");
+    cloudPanel->setMotionEnabled(! appSettings.reduceMotion);
     addChildComponent(*cloudPanel);
     cloudPanel->onActivate = [this](int64_t id) { cloudActivate(id); };
     cloudPanel->onHover = [this](int64_t id) { cloudHover(id); };
@@ -2588,9 +2591,9 @@ AnalysisContent MainComponent::analysisFor(const SampleRecord& r) const
     auto dbfs = [](double v) { return v > 0 ? juce::String(juce::Decibels::gainToDecibels(v),1) + " dBFS" : "-inf dBFS"; };
     AnalysisContent card;
     card.title = r.fileName;
-    card.meta = r.format + " · " + juce::String(r.numChannels) + " ch · "
+    card.meta = r.format + " В· " + juce::String(r.numChannels) + " ch В· "
         + (r.sampleRate > 0 ? juce::String(r.sampleRate / 1000, 1) + " kHz" : juce::String("unknown rate"))
-        + " · " + (r.bitsPerSample > 0 ? juce::String(r.bitsPerSample) + " bit" : juce::String("unknown depth"));
+        + " В· " + (r.bitsPerSample > 0 ? juce::String(r.bitsPerSample) + " bit" : juce::String("unknown depth"));
     card.stats.push_back({ formatLengthText(r.duration), "Length" });
     card.stats.push_back({ r.sampleRate > 0 ? juce::String(r.sampleRate/1000,1) + " kHz" : juce::String("N/A"), "Rate" });
     card.stats.push_back({ r.bitsPerSample > 0 ? juce::String(r.bitsPerSample) : juce::String("N/A"), "Bit depth" });
@@ -2629,10 +2632,10 @@ AnalysisContent MainComponent::analysisFor(const SampleRecord& r) const
             const auto source = d.genreOverride == OverrideState::Value ? juce::String("manual")
                 : d.genreState == SmartState::Ambiguous ? juce::String("ambiguous")
                 : juce::String("automatic");
-            card.stats.push_back({ d.genre, "Genre · " + source });
+            card.stats.push_back({ d.genre, "Genre В· " + source });
         }
         else if (found != displays.end() && found->second.genreOverride == OverrideState::Unknown)
-            card.stats.push_back({ "unknown", "Genre · manual" });
+            card.stats.push_back({ "unknown", "Genre В· manual" });
     }
     if (r.missing) card.notes.push_back("File is missing");
     if (r.error.isNotEmpty()) card.notes.push_back(r.error);
@@ -2816,7 +2819,7 @@ void MainComponent::ensureDiscBrowser()
         if (! preview.loadDiscSample(container, stem, std::move(audio), false, 0, 0, false, true))
             status.setText(engine.error(), juce::dontSendNotification);
         else
-            status.setText("Inside " + container.getFileName() + "  ·  " + stem, juce::dontSendNotification);
+            status.setText("Inside " + container.getFileName() + "  В·  " + stem, juce::dontSendNotification);
     };
     addChildComponent(*discBrowser);
 }
@@ -2998,28 +3001,37 @@ namespace
 {
 struct BuiltRoundItems
 {
-    std::vector<RoundTagItem> inner, outer;
+    // Orbit 0 holds eight tags, orbit 1 seven more plus "All tagsвЂ¦", then two more of eight.
+    std::vector<std::vector<RoundTagItem>> rings;
 };
 BuiltRoundItems buildRoundItems(const std::vector<Tag>& ranked, bool forFolder,
                                const std::function<bool(int64_t)>& hasEverywhere)
 {
     BuiltRoundItems out;
-    for (size_t i = 0; i < ranked.size(); ++i)
+    out.rings.emplace_back();
+    size_t limit = 8;
+    for (const auto& tag : ranked)
     {
+        if (out.rings.size() > 4) break;
+        if (out.rings.back().size() >= limit)
+        {
+            out.rings.emplace_back();
+            limit = out.rings.size() == 2 ? 7 : 8;
+        }
         RoundTagItem item;
-        item.tagId = ranked[i].id;
-        item.label = ranked[i].name;
-        item.colour = juce::Colour(ranked[i].colour);
-        item.assigned = ! forFolder && hasEverywhere(ranked[i].id);
-        if (i < 8) out.inner.push_back(item);
-        else if (out.outer.size() < 7) out.outer.push_back(item);
-        else break;
+        item.tagId = tag.id;
+        item.label = tag.name;
+        item.colour = juce::Colour(tag.colour);
+        item.assigned = ! forFolder && hasEverywhere(tag.id);
+        out.rings.back().push_back(item);
     }
+    while (out.rings.size() > 1 && out.rings.back().empty()) out.rings.pop_back();
+    if (out.rings.size() < 2) out.rings.emplace_back();
     RoundTagItem all;
     all.action = true;
     all.label = "All tags" + juce::String::charToString((juce::juce_wchar) 0x2026);
     all.colour = theme::muted;
-    out.outer.push_back(all);
+    out.rings[1].push_back(all);
     return out;
 }
 }
@@ -3054,7 +3066,7 @@ void MainComponent::showRoundTagMenuForIds(const std::vector<int64_t>& ids, juce
     std::map<int64_t, std::vector<Tag>> assigned;
     try
     {
-        ranked = readRepo->rankedTags(15, -1);
+        ranked = readRepo->rankedTags(31, -1);
         assigned = readRepo->tagsForSamples(ids);
     }
     catch (const std::exception& e)
@@ -3122,7 +3134,7 @@ void MainComponent::showRoundTagMenuForIds(const std::vector<int64_t>& ids, juce
         safe->showAllTagsMenu(ids, safe->roundTagAnchorScreen);
     };
     const auto font = fonts::font(10.5f, fonts::Weight::medium);
-    auto geometry = layoutRoundTagMenu(anchor, getLocalBounds(), items.inner, items.outer, font);
+    auto geometry = layoutRoundTagMenu(anchor, getLocalBounds(), items.rings, font);
     roundTagMenu->open(std::move(geometry),
                        ids.size() == 1 ? juce::String("1 file")
                                        : juce::String((int) ids.size()) + " files",
@@ -3137,7 +3149,7 @@ void MainComponent::showRoundTagMenuForFolder(const juce::String& folder, juce::
     int catalogued = 0;
     try
     {
-        ranked = readRepo->rankedTags(15, -1);
+        ranked = readRepo->rankedTags(31, -1);
         catalogued = readRepo->countInFolder(folder);
     }
     catch (const std::exception& e)
@@ -3167,7 +3179,7 @@ void MainComponent::showRoundTagMenuForFolder(const juce::String& folder, juce::
         safe->showAllTagsMenuForFolder(folderPath, safe->roundTagAnchorScreen);
     };
     const auto font = fonts::font(10.5f, fonts::Weight::medium);
-    auto geometry = layoutRoundTagMenu(anchor, getLocalBounds(), items.inner, items.outer, font);
+    auto geometry = layoutRoundTagMenu(anchor, getLocalBounds(), items.rings, font);
     auto name = juce::File(folder).getFileName();
     if (name.isEmpty()) name = folder;
     roundTagMenu->open(std::move(geometry), name,
@@ -3431,7 +3443,7 @@ void MainComponent::applySessionSelection(const juce::String& folder, const juce
     {
         preview.clearDiscSource();
         status.setText("Inside " + juce::File(record->containerPath).getFileName()
-            + "  ·  " + record->discPath + ". Press Enter to open the image.",
+            + "  В·  " + record->discPath + ". Press Enter to open the image.",
             juce::dontSendNotification);
     }
     else if (isDiscImageFormat(record->format))
@@ -3794,7 +3806,7 @@ void MainComponent::showAutoTagDialog(AutoTagResult result)
         },
         [this]() -> std::vector<Tag>
         {
-            try { return readRepo != nullptr ? readRepo->rankedTags(15) : std::vector<Tag>(); }
+            try { return readRepo != nullptr ? readRepo->rankedTags(31) : std::vector<Tag>(); }
             catch (...) { return {}; }
         }(),
         [this]() -> std::vector<Tag>
@@ -7040,6 +7052,9 @@ void MainComponent::applySettings(const AppSettings& next)
     appSettings.alwaysOverwriteOriginalFiles = next.alwaysOverwriteOriginalFiles;
     appSettings.overwriteOriginalDisposal = next.overwriteOriginalDisposal;
     appSettings.roundTagMenu = next.roundTagMenu;
+    appSettings.reduceMotion = next.reduceMotion;
+    motion::apply(appSettings.reduceMotion);
+    if (cloudPanel != nullptr) cloudPanel->setMotionEnabled(! appSettings.reduceMotion);
     appSettings.spectralCache = next.spectralCache;
     preview.setSpectralCacheEnabled(appSettings.spectralCache);
     if (! appSettings.roundTagMenu && roundTagMenu != nullptr)
@@ -7069,6 +7084,7 @@ void MainComponent::applySettings(const AppSettings& next)
             saved.alwaysOverwriteOriginalFiles = appSettings.alwaysOverwriteOriginalFiles;
             saved.overwriteOriginalDisposal = appSettings.overwriteOriginalDisposal;
             saved.roundTagMenu = appSettings.roundTagMenu;
+            saved.reduceMotion = appSettings.reduceMotion;
             saved.searchHistoryOnClick = appSettings.searchHistoryOnClick;
             saved.spectralCache = appSettings.spectralCache;
         });

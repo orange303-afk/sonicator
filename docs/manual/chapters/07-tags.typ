@@ -49,14 +49,21 @@ instead of the five recent rows and the *Tag* submenu. Hovering the pill for a m
 it, closes the menu and the ring grows from the pill. Ctrl/Cmd+T opens the same ring for the
 selected rows or the selected folder, and *Edit tags...* opens it for one file.
 
-The inner ring holds the eight tags you reach for most, recent and frequent together; the outer
-ring holds the next seven plus *All tags…*, which opens the full list with its ticks and *New
-tag...*. A pick assigns the tag; when every selected file already has it, the pick removes it. A
-folder pick goes through the usual confirmation and background batches and only assigns.
+The inner ring holds the eight tags you reach for most, the outer ring the next seven plus
+*All tags…*, which opens the full list with its ticks and *New tag...*. Move the pointer outward
+and the next ring arrives: seven more tags, less used, and the shading under the ring grows with
+them; keep going for the fourth. A pick assigns the tag; when every selected file already has it,
+the pick removes it. A folder pick goes through the usual confirmation and background batches and
+only assigns.
 
 The order is personal: every explicit assignment counts, AutoTag and Reset do not. A tag used once
 today stands before a tag used ten times three months ago, and a tag you never used waits at the
 end, alphabetically.
+
+The ring sits on a frosted plate: the interface under it is blurred and shaded out past the longest
+outer tag, so even a tag at the far edge has a surface of its own, and the plate grows as further
+rings arrive. With *Reduce motion* on (Settings → General → Appearance) the ring appears at once
+and the plate is a flat glass shade instead.
 
 #plate("/docs/manual/assets/round-tag-menu.png", [Figure 7.1 — The round tag menu over a three-file selection. The inner ring holds the most used tags; *All tags…* opens the full list.])
 

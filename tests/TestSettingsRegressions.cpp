@@ -3,6 +3,7 @@
 #include "ui/preview/EditCommands.h"
 #include "ui/preview/PreviewPanel.h"
 #include "ui/settings/SettingsPanel.h"
+#include "ui/shell/Motion.h"
 #include "ui/settings/HotkeysPanel.h"
 #include "ui/commands/ShortcutBindings.h"
 #include "TestHelpers.h"
@@ -163,4 +164,25 @@ TEST_CASE("A conflicting stored binding is reported, not run twice", "[settings]
     focus.panel = CommandScope::waveform;
     REQUIRE(router.resolve(juce::KeyPress('n'), focus) == "waveform.normalize");
     REQUIRE(router.resolve(juce::KeyPress('n'), CommandFocus { CommandScope::library }) != "app.quick");
+}
+
+TEST_CASE("Reduce motion is a stored General toggle that applies at once", "[settings][regression]")
+{
+    AppSettings settings;
+    settings.reduceMotion = true;
+    SettingsPanel panel(settings, juce::File("/tmp/catalog.sqlite"), false);
+    panel.setSize(820, 640);
+    panel.selectSection(SettingsSection::general);
+    auto* toggle = dynamic_cast<juce::ToggleButton*>(findDescendantWithID(panel, "settingsReduceMotion"));
+    REQUIRE(toggle != nullptr);
+    REQUIRE(toggle->getToggleState());
+    AppSettings received;
+    panel.onSettingsChanged = [&received](AppSettings next) { received = next; };
+    toggle->setToggleState(false, juce::sendNotificationSync);
+    REQUIRE_FALSE(received.reduceMotion);
+    REQUIRE_FALSE(motion::reduced);
+    toggle->setToggleState(true, juce::sendNotificationSync);
+    REQUIRE(received.reduceMotion);
+    REQUIRE(motion::reduced);
+    motion::apply(false);
 }

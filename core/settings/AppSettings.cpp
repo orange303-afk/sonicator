@@ -118,6 +118,7 @@ AppSettings SettingsStore::load() const
     settings.searchHistoryOnClick = readBool("searchHistoryOnClick", settings.searchHistoryOnClick);
     settings.ignoreSymlinks = readBool("ignoreSymlinks", settings.ignoreSymlinks);
     settings.roundTagMenu = readBool("roundTagMenu", settings.roundTagMenu);
+    settings.reduceMotion = readBool("reduceMotion", settings.reduceMotion);
     settings.reasonPacksAdded = readBool("reasonPacksAdded", settings.reasonPacksAdded);
     settings.abletonPacksAdded = readBool("abletonPacksAdded", settings.abletonPacksAdded);
     auto readNumber = [object](const char* key, double fallback)
@@ -216,6 +217,7 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("searchHistoryOnClick", settings.searchHistoryOnClick);
     object->setProperty("ignoreSymlinks", settings.ignoreSymlinks);
     object->setProperty("roundTagMenu", settings.roundTagMenu);
+    object->setProperty("reduceMotion", settings.reduceMotion);
     object->setProperty("reasonPacksAdded", settings.reasonPacksAdded);
     object->setProperty("abletonPacksAdded", settings.abletonPacksAdded);
     object->setProperty("splitThreshold", settings.splitThresholdDb);

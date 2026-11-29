@@ -3,6 +3,7 @@
 #include "HotkeysPanel.h"
 #include "ui/commands/CommandRegistry.h"
 #include "ui/shell/Theme.h"
+#include "ui/shell/Motion.h"
 #include "ui/shell/DesignTokens.h"
 #include "core/Version.h"
 #include "core/diagnostics/Diagnostics.h"
@@ -53,8 +54,9 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     setWantsKeyboardFocus(true);
 
     // --- general page controls -------------------------------------------------------------
-    for (auto* c : std::array<juce::Component*, 29> {
-             &appearance, &themeLabel, &scaleLabel, &languageHeading, &languageLabel, &languageNote,
+    for (auto* c : std::array<juce::Component*, 31> {
+             &appearance, &themeLabel, &scaleLabel, &reduceMotionToggle, &reduceMotionNote,
+             &languageHeading, &languageLabel, &languageNote,
              &libraryHeading, &databaseKey, &databaseLabel, &libraryNote, &databaseStatus,
              &searchHeading, &searchHistoryOnClickToggle, &searchHistoryNote,
              &tagsHeading, &roundTagMenuToggle, &roundTagMenuNote,
@@ -158,6 +160,20 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     languageNote.setText("English is the only language in this stage. The choice is stored so later "
                          "translations can use it.", juce::dontSendNotification);
     languageNote.setFont(noteFont()); languageNote.setJustificationType(juce::Justification::centredLeft);
+    reduceMotionToggle.setComponentID("settingsReduceMotion");
+    reduceMotionToggle.setToggleState(initial.reduceMotion, juce::dontSendNotification);
+    reduceMotionToggle.onClick = [this]
+    {
+        current.reduceMotion = reduceMotionToggle.getToggleState();
+        motion::apply(current.reduceMotion);
+        notifySettings();
+    };
+    reduceMotionNote.setText("Applies at once: the round tag menu opens and closes in place without "
+                             "its hover growth or the blurred plate, and the tag map stops swaying. "
+                             "Everything stays where it is, so nothing moves under the pointer.",
+                             juce::dontSendNotification);
+    reduceMotionNote.setFont(noteFont());
+    reduceMotionNote.setJustificationType(juce::Justification::centredLeft);
     languageBox.addItem("English", 1); languageBox.setSelectedId(1, juce::dontSendNotification);
     languageBox.setEnabled(false);
     libraryHeading.setText("LIBRARY", juce::dontSendNotification); libraryHeading.setFont(sectionFont());
@@ -879,6 +895,11 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
     section(appearance, 0);
     row(themeLabel, themeBox, studio::spacingTight);
     if (scaleLabel.isVisible()) row(scaleLabel, scaleBox, studio::spacingTight);
+    add(26, studio::spacingTight, [this](juce::Rectangle<int> area)
+    {
+        reduceMotionToggle.setBounds(area.withTrimmedLeft(labelColumn));
+    });
+    note(reduceMotionNote, studio::spacingUnit);
     section(languageHeading, studio::spacingSection);
     row(languageLabel, languageBox, studio::spacingTight);
     note(languageNote, studio::spacingTight);
