@@ -33,9 +33,11 @@ HWND browserHandle = nullptr;
 
 int browserAccelerator(MSG* message, accelerator_register_t*)
 {
-    if (browserHandle == nullptr || message->message != WM_KEYDOWN
-        || (message->wParam != VK_UP && message->wParam != VK_DOWN))
-        return 0;
+    // While the keyboard focus is inside the dock, the panel owns the keys: without this REAPER
+    // maps every letter to an Action List command and the search field never sees what is typed.
+    // Alt combinations stay with the system, and a click back in the arrangement returns REAPER's
+    // own shortcuts at once.
+    if (browserHandle == nullptr || message->message != WM_KEYDOWN) return 0;
     return (message->hwnd == browserHandle || IsChild(browserHandle, message->hwnd)) ? -1 : 0;
 }
 
