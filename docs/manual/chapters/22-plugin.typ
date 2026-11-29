@@ -1,13 +1,13 @@
 #import "../style.typ": *
 
-#chapter(22, "The SONICATOR plug-in",
-  lead: [The same browser inside the DAW: one shared catalog, a read-only window, and two toggles that fit a loop to the project tempo or scale.],
+#chapter(22, "Inside the DAW",
+  lead: [The same browser in two hosts: the SONICATOR plug-in on a track, and ReaSonicator as a tab in REAPER's docker. One shared catalog, read-only windows, and jobs that stay in the application.],
   inthis: (
-    [What the VST3 and AU versions are],
+    [The VST3 and AU versions, and ReaSonicator for REAPER],
     [The shared catalog and the read-only rule],
     [Project state and window size],
     [Match BPM and Match Scale],
-    [What the plug-in refuses to do],
+    [What the DAW windows refuse to do],
   ),
 )[
 
@@ -86,6 +86,71 @@ Normalize and edit commands are disabled while a matched result is active.
 Preview and drag use the matched file: the library row, a cloud point and a waveform selection all
 resolve the same way. A pending or blocked result starts no OS drag. MIDI stays original: notes play
 the untouched sampler, REX slices and containers. Turning both toggles off restores the ordinary path.
+
+#section("ReaSonicator for REAPER")
+
+REAPER gets a second shape of the browser: a native extension, not a plug-in on a track. It appears
+in REAPER's *Action List* as `ReaSonicator: Show/Hide browser`, and the Windows installer also adds an
+*Extensions* entry. The tab docks wherever REAPER's docker is: drag it to the left edge once and
+REAPER keeps it there. Closing the tab hides the window; the panel and its place in the docker stay.
+
+The panel is built for a narrow column. From the top: the search field with *Filters* and *History*
+and a *?* button that opens this book's About information; the folder tree; the compact result list;
+then the transport, the orange waveform and a *Volume* slider for the audition.
+
+#data-table(
+  header: ([*Gesture*], [*What happens*]),
+  widths: (auto, 1fr),
+  rows: (
+    ([Click], [selects a sample and shows its waveform]),
+    ([Up / Down], [moves through the list; Shift extends the selection]),
+    ([Double-click], [inserts on the selected track at the playhead, or at the edit cursor when the transport is stopped]),
+    ([Drag a row], [file drag into the arrangement, in the order the rows appear]),
+    ([Drag on the waveform], [selects a range; the highlighted range drags out as a prepared WAV]),
+    ([Shift-drag the range], [moves the selection without leaving the panel]),
+    ([Mouse wheel], [zooms the waveform around the pointer]),
+    ([Return or Space], [plays and stops the audition]),
+  ),
+)
+
+*Auto Play* auditions a sample as soon as it is selected and follows a range you drag. While the panel
+has the keyboard focus it owns every key, so letters reach the search field instead of firing the
+Action List command they are bound to; clicking back into the arrangement returns REAPER's shortcuts
+at once. Starting playback in the arrangement stops the audition.
+
+Two more switches change what the list shows: *Hide empty and unsupported* uses the catalog's silent
+file and compatibility filter, and *Filters → Show metadata* turns the second line of each row (type,
+tempo, key) on and off. The preview volume, the row mode and the block heights are saved in their own
+settings, separately from the application's window.
+
+The catalog is the application's, opened existing-only: the extension never creates, migrates or
+backs up the library, and the one write it makes is the favorite star. Tags, type, tempo and key stay
+read-only here. A library from another schema version shows the same explanation as the plug-in.
+
+#section("Installing the REAPER extension")
+
+Both installers offer ReaSonicator as a component next to the application, VST3 and AU, and connect it
+for the user who runs the installer: the library file lands in
+`%APPDATA%\REAPER\UserPlugins` on Windows and `~/Library/Application Support/REAPER/UserPlugins` on
+macOS, and one marked block is appended to REAPER's `Scripts/__startup.lua` so the browser opens with
+REAPER. Your own lines in that file are kept, the first change leaves a `.bak`, and uninstalling
+removes the library and exactly that block.
+
+When the automatic step could not run — a silent install, REAPER installed later, a portable REAPER —
+the same script finishes the job by hand. It is installed next to the extension and also takes
+`--status` and `--uninstall`:
+
+```bash
+# macOS
+/bin/sh "/Library/Application Support/SONICATOR/REAPER/reaper-integration.sh" --install
+```
+
+```powershell
+# Windows
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\SONICATOR\REAPER\reaper-integration.ps1" -Action Install
+```
+
+The REAPER tab is Windows and macOS only in this edition; Linux packages carry the application alone.
 
 #section("Limits")
 
