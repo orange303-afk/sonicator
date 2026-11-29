@@ -209,8 +209,31 @@ optional third MSI feature. Local evidence, on the development machine:
 
 Not claimed by the above: installing this MSI over a real installation, and REAPER loading the
 docked browser. Both stay manual checks (see *ReaSonicator in the MSI* in
-[RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md)); the Windows release job's `test-install.ps1`
-covers the MSI side on a disposable runner with a seeded `%APPDATA%\REAPER`.
+[RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md)).
+
+### Remote CI run 46287593911 (`c9ed546`, branch `stage-release-installers`)
+
+All three installer jobs **SUCCESS**, the first green run since the extension and the branded MSI
+landed on `main`:
+
+- **Windows x64 MSI**: Release app + VST3 + `Reasonicator` built; `Pillow` installed for the
+  installer art; `build-msi.ps1` produced the MSI and the matching source archive; the MSI
+  lifecycle test passed with the new assertions — the copy appears in `%APPDATA%\REAPER\UserPlugins`
+  and the block in `__startup.lua` stays single across install, repair (`/fvomus`) and the 0.4.1
+  major upgrade, both disappear on uninstall, the seeded user line survives, and per-feature
+  installs (`AppFeature`, `Vst3Feature`, `ReaperFeature`) behave; pluginval strictness 10 passed for
+  the installed and build-tree VST3, the ONNX controls and the full suite passed.
+- **Linux x86_64**: the suite caught a test that pinned a pixel distance no Linux renderer reaches
+  (49 vs 40, one-pixel stems); with the check comparing to the muted token instead, the whole
+  suite and both packages passed.
+- **macOS universal**: PKG built, installed and validated (pluginval, `auval`, bundles, user data).
+
+Artifacts of that run: `SONICATOR-Windows-x64` (201.6 MB), `SONICATOR-Linux-x86_64` (216.2 MB),
+`SONICATOR-macOS-universal` (303 MB). They are workflow artifacts, **not** a published release.
+
+Two Windows Installer lessons from this run are recorded in
+[RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md): feature-state conditions skip on repair, and
+formatted strings consume braces, so the guard is cmd's `if exist`.
 
 ## Safety
 
