@@ -33,7 +33,7 @@ min_os = sys.argv[2]
 host_archs = sys.argv[3]
 distribution = ET.parse(root / "Distribution")
 choices = distribution.findall("choice")
-assert {c.attrib["id"] for c in choices} == {"app", "vst3", "au"}
+assert {c.attrib["id"] for c in choices} == {"app", "vst3", "au", "reaper"}
 assert all(c.attrib["start_selected"] == "true" for c in choices)
 allowed = distribution.find("allowed-os-versions/os-version")
 assert allowed is not None and allowed.attrib["min"] == min_os, allowed
@@ -46,6 +46,12 @@ for component in ("app", "vst3", "au"):
     assert len(info.findall("bundle")) == 1
     assert len(info.findall("relocate/bundle")) == 0
     assert (root / (component + ".pkg") / "Scripts/component").read_text().strip() == component
+# ReaSonicator is a plain file plus a script, not a bundle: it carries no relocate entry and keeps
+# the same fixed install location.
+reaper_info = ET.parse(root / "reaper.pkg" / "PackageInfo")
+assert reaper_info.getroot().attrib["install-location"] == "/"
+assert len(reaper_info.findall("bundle")) == 0
+assert (root / "reaper.pkg" / "Scripts/component").read_text().strip() == "reaper"
 PY
 for component in app vst3 au; do
     root="$temporary/expanded/$component.pkg/Payload"
@@ -65,4 +71,16 @@ for component in app vst3 au; do
     /usr/bin/codesign --verify --deep --strict "$bundle"
     test -f "$bundle/Contents/Resources/Licenses/SONICATOR-AGPL.txt"
 done
+# ReaSonicator: the payload is a dylib and the integration script, and the packaged postinstall must
+# run cleanly where REAPER is absent (it reports that state instead of failing the install).
+reaper_payload="$temporary/expanded/reaper.pkg/Payload"
+reaper_root="$reaper_payload/Library/Application Support/SONICATOR/REAPER"
+test -f "$reaper_root/reaper_reasonicator.dylib"
+test -f "$reaper_root/reaper-integration.sh"
+test -f "$reaper_root/README.txt"
+for wanted in $(echo "$expected_archs" | /usr/bin/tr ',' ' '); do
+    /usr/bin/lipo -archs "$reaper_root/reaper_reasonicator.dylib" | /usr/bin/grep -qw "$wanted"
+done
+/usr/bin/codesign --verify --strict "$reaper_root/reaper_reasonicator.dylib"
+/bin/sh "$temporary/expanded/reaper.pkg/Scripts/postinstall" "$package" / "$reaper_payload"
 echo 'PASS: product choices, fixed payload locations, architecture and signature checks, licences and packaged postinstall scripts'
