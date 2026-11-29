@@ -167,7 +167,9 @@ class WindowsPayloadTests(unittest.TestCase):
         for relative in ["app/SONICATOR.exe", "app/onnxruntime.dll",
                          "vst3/Contents/x86_64-win/SONICATOR.vst3",
                          "vst3/Contents/x86_64-win/onnxruntime.dll",
-                         "vst3/Contents/Resources/moduleinfo.json"]:
+                         "vst3/Contents/Resources/moduleinfo.json",
+                         "reaper/reaper_reasonicator.dll",
+                         "reaper/reaper-integration.ps1"]:
             target = self.stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"fixture")
@@ -184,9 +186,9 @@ class WindowsPayloadTests(unittest.TestCase):
         tree = ET.parse(self.root / "Payload.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
         groups = tree.findall(".//w:ComponentGroup", ns)
-        self.assertEqual({g.attrib["Id"] for g in groups}, {"AppPayload", "Vst3Payload"})
+        self.assertEqual({g.attrib["Id"] for g in groups}, {"AppPayload", "Vst3Payload", "ReaperPayload"})
         files = tree.findall(".//w:File", ns)
-        self.assertEqual(len(files), 5)
+        self.assertEqual(len(files), 7)
         self.assertEqual(len(tree.findall(".//w:Shortcut", ns)), 1)
         before = [(c.attrib["Id"], c.attrib["Guid"]) for c in tree.findall(".//w:Component", ns)]
         # A new file sorts first: existing components must not get renumbered.
@@ -228,6 +230,88 @@ class WindowsPayloadTests(unittest.TestCase):
         # A shortcut is advertised through its component's attribute, never a Shortcut attribute.
         for component in tree.findall(".//w:Component", ns):
             self.assertNotEqual(component.attrib.get("Advertise"), "yes")
+
+    def test_missing_extension_leaves_no_feature_behind(self):
+        # Caught: a package built without -DSONICATOR_BUILD_REASONICATOR that still offers a checkbox
+        # for an extension it does not carry, or a component group reference that dangles.
+        shutil.rmtree(self.stage / "reaper")
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tree = ET.parse(self.root / "Payload.wxs")
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        groups = {g.attrib["Id"] for g in tree.findall(".//w:ComponentGroup", ns)}
+        self.assertEqual(groups, {"AppPayload", "Vst3Payload"})
+
+    def test_extension_files_keep_their_own_component_group(self):
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tree = ET.parse(self.root / "Payload.wxs")
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        references = {d.attrib["Id"]: d for d in tree.findall(".//w:DirectoryRef", ns)}
+        sources = {pathlib.PurePath(f.attrib["Source"]).name
+                   for f in references["REAPERFOLDER"].findall(".//w:File", ns)}
+        # The script travels with the DLL: it is the manual fallback and the action the MSI runs.
+        self.assertEqual(sources, {"reaper_reasonicator.dll", "reaper-integration.ps1"})
+
+
+class WindowsReaperFeatureTests(unittest.TestCase):
+    """The optional REAPER feature and the custom actions that connect it."""
+
+    def setUp(self):
+        self.tree = ET.parse(ROOT / "packaging/windows/Sonicator.wxs")
+        self.ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+
+    def actions(self):
+        return {a.attrib["Id"]: a for a in self.tree.findall(".//w:CustomAction", self.ns)}
+
+    def test_feature_is_optional_and_selectable(self):
+        feature = self.tree.find(".//w:Feature[@Id='ReaperFeature']", self.ns)
+        self.assertIsNotNone(feature)
+        self.assertEqual(feature.attrib.get("Level"), "1")
+        self.assertEqual(feature.attrib.get("AllowAdvertise"), "no")
+        self.assertEqual(feature.find("w:ComponentGroupRef", self.ns).attrib["Id"], "ReaperPayload")
+
+    def test_feature_is_compiled_in_only_with_its_payload(self):
+        # Caught: a package built without the extension that still shows the feature in the feature
+        # tree, and one whose directory or component group reference then has nothing behind it.
+        package = (ROOT / "packaging/windows/Sonicator.wxs").read_text(encoding="utf-8")
+        self.assertIn("<?if $(var.ReaperPayload) = 1 ?>", package)
+        self.assertIn("<?define ReaperPayload = 0 ?>", package)
+        builder = (ROOT / "packaging/windows/build-msi.ps1").read_text(encoding="utf-8")
+        self.assertIn("$ReaperPayload = if ($ReaperDll) { 1 } else { 0 }", builder)
+        self.assertIn('-d "ReaperPayload=$ReaperPayload"', builder)
+        # The exit dialog names the README only when the README ships.
+        self.assertIn("REAPER\\README.txt", package)
+
+    def test_connection_runs_as_the_installing_user_and_never_fails_the_install(self):
+        # A deferred action without impersonation runs as SYSTEM: the copy would land in SYSTEM's
+        # profile. Return="ignore" keeps an unreachable REAPER folder from failing the installation.
+        for action_id in ("InstallReaperIntegration", "RemoveReaperIntegration"):
+            action = self.actions()[action_id]
+            self.assertEqual(action.attrib["Execute"], "deferred")
+            self.assertEqual(action.attrib["Impersonate"], "yes")
+            self.assertEqual(action.attrib["Return"], "ignore")
+            self.assertEqual(action.attrib["DllEntry"], "WixQuietExec")
+        command = self.tree.find(".//w:SetProperty[@Id='InstallReaperIntegration']", self.ns)
+        self.assertIn("-Action Install", command.attrib["Value"])
+        self.assertIn("reaper-integration.ps1", command.attrib["Value"])
+
+    def test_uninstall_disowns_the_copy_only_on_a_full_uninstall(self):
+        sequence = {c.attrib["Action"]: c.attrib["Condition"]
+                    for c in self.tree.findall(".//w:InstallExecuteSequence/w:Custom", self.ns)}
+        self.assertIn("&ReaperFeature = 3", sequence["InstallReaperIntegration"])
+        removal = sequence["RemoveReaperIntegration"]
+        self.assertIn('REMOVE="ALL"', removal)
+        self.assertIn("?ReaperFeature = 2", removal)
+
+    def test_builder_ships_the_script_and_the_readme(self):
+        script = (ROOT / "packaging/windows/build-msi.ps1").read_text(encoding="utf-8")
+        self.assertIn("reaper-integration.ps1", script)
+        self.assertIn("reaper-readme.txt", script)
+        # The connection is a deferred action that runs a PowerShell the user can run too, so the
+        # script itself must ship and must be the one the packaging tests exercise.
+        self.assertTrue((ROOT / "packaging/windows/reaper-integration.ps1").is_file())
+        self.assertTrue((ROOT / "packaging/tests/test-reaper-integration.ps1").is_file())
 
 
 class WindowsIconTests(unittest.TestCase):

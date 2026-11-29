@@ -35,16 +35,40 @@ cmake -S . -B build -DSONICATOR_BUILD_REASONICATOR=ON
 cmake --build build --config Release --target Reasonicator
 ```
 
+`release-windows-installer` turns it on and builds `Reasonicator` with the application and VST3, so
+a release package always carries the extension; the Windows CI job also builds it, so a change that
+breaks the extension fails on the branch rather than on the release.
+
 The result is `build/reasonicator/Release/reaper_reasonicator.dll`. The REAPER SDK is fetched by
 `reasonicator/CMakeLists.txt` at configure time (`justinfrankel/reaper-sdk`, pinned commit) and only
 its headers are used: the API is resolved at load time by `REAPERAPI_LoadAPI`.
 
 ## Install
 
-Copy `reaper_reasonicator.dll` into REAPER's `UserPlugins` folder:
+A REAPER extension is loaded from REAPER's `UserPlugins` folder, so the installer connects it for the
+user who ran the installer:
 
-- Windows: `%APPDATA%\REAPER\UserPlugins`
-- macOS (when built): `~/Library/Application Support/REAPER/UserPlugins`
+- Windows MSI: the **ReaSonicator for REAPER** feature (on by default when the build carries it)
+  ships the DLL under `Program Files\SONICATOR\REAPER\` and copies it into
+  `%APPDATA%\REAPER\UserPlugins` as the installing user, then adds one marked block to
+  `%APPDATA%\REAPER\Scripts\__startup.lua` that opens the browser when REAPER starts. The first
+  change leaves `__startup.lua.bak`; existing lines are never rewritten. Uninstalling removes the
+  DLL and exactly that block.
+- macOS: not shipped in the package yet; the extension is not built for macOS (see Requirements).
+  When it is, the folder is `~/Library/Application Support/REAPER/UserPlugins`.
+
+When the automatic step did not happen — a silent install from another account, a REAPER installed
+later, a portable REAPER — the same step is one command from the installed folder:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\SONICATOR\REAPER\reaper-integration.ps1" -Action Install
+```
+
+`-Action Uninstall` undoes exactly what it did; `-Action Status` reports what is there without
+changing anything. `REAPER\README.txt` carries the same instructions, and
+`docs/RELEASE_INSTALLERS.md#reasonicator-in-the-msi` records what the installer does and what stays
+a manual check. A portable REAPER keeps its own folder: copy the DLL into that installation's
+`UserPlugins` by hand. The extension is x64, like the application, so REAPER must be 64-bit.
 
 Restart REAPER. The extension appears twice:
 

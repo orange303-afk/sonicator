@@ -181,6 +181,37 @@ Run `43968834627` (`8fff7ce`): Windows SUCCESS; macOS failed only at the install
 (`osascript -600` after the first-launch consent alert) plus a transient artifact-service timeout.
 The macOS job now seeds the consent-suppressed disposable profile and judges quit by process exit.
 
+## ReaSonicator in the MSI (2026-11-29, local)
+
+The extension is now built by `release-windows-installer` (target `Reasonicator`) and shipped as an
+optional third MSI feature. Local evidence, on the development machine:
+
+- `cmake --build build --config Release --target Reasonicator`: exit 0,
+  `build/reasonicator/Release/reaper_reasonicator.dll` (11 645 952 bytes).
+- `python -m unittest discover -s packaging/tests`: **23 tests, OK** (8 macOS-only skips),
+  including the new payload, feature, custom-action and builder cases.
+- `packaging/tests/test-reaper-integration.ps1`: **7 checks passed** against throw-away REAPER
+  trees — content and line ending preserved, one backup, repeat install adds no second block,
+  uninstall restores the file byte for byte, missing folder reported and not created, half-written
+  block never edited.
+- `build-msi.ps1` against the local Release build: exit 0, MSI produced. The compiled tables were
+  read back: `Feature` has `AppFeature`, `Vst3Feature`, `ReaperFeature` (Level 1); the custom
+  actions are type 1089 (DLL, deferred, ignore return, impersonated) with sequence 4002 after
+  `InstallFiles` (`&ReaperFeature = 3`) and 3499 before `RemoveFiles`
+  (`REMOVE="ALL" AND ?ReaperFeature = 2`).
+- Administrative extraction (`msiexec /a`) placed `SONICATOR\REAPER\reaper_reasonicator.dll`,
+  `reaper-integration.ps1` and `README.txt` exactly there.
+- The custom-action plumbing was proven end to end with a throw-away **per-user** probe package
+  built from the same `WixQuietExec` authoring and run with `/qn`: the impersonated action logged
+  `WixQuietExec: state=installed block=added`, created
+  `%LOCALAPPDATA%\SonicatorCaProbe\fake\UserPlugins\reaper_reasonicator.dll` and the marked block,
+  and its uninstall logged `state=removed dll,block`, leaving the seeded user line intact.
+
+Not claimed by the above: installing this MSI over a real installation, and REAPER loading the
+docked browser. Both stay manual checks (see *ReaSonicator in the MSI* in
+[RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md)); the Windows release job's `test-install.ps1`
+covers the MSI side on a disposable runner with a seeded `%APPDATA%\REAPER`.
+
 ## Safety
 
 No local installation over the owner's app/plugins, live catalog modification, export cleanup,

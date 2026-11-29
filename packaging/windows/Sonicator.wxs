@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- ReaSonicator is built on request, so the installer only offers it when it is there: build-msi.ps1
+       passes ReaperPayload=1 and stages the extension under REAPER\. Everything REAPER-related below
+       disappears from the package otherwise. -->
+<?ifndef ReaperPayload ?>
+<?define ReaperPayload = 0 ?>
+<?endif ?>
   <Package Name="SONICATOR" Manufacturer="Ilya Orange" Version="$(var.Version)"
            UpgradeCode="CDE66114-09E7-41D4-B8E5-9E4126C21354" Scope="perMachine"
            InstallerVersion="500" Compressed="yes" Language="1033">
@@ -21,7 +27,13 @@
     <Launch Condition="Installed OR (VersionNT64 AND WINDOWSBUILDNUMBER &gt;= 10240)"
             Message="SONICATOR requires 64-bit Windows 10 or later."/>
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="SONICATOR"/>
+      <Directory Id="INSTALLFOLDER" Name="SONICATOR">
+<?if $(var.ReaperPayload) = 1 ?>
+        <!-- ReaSonicator ships here, unpacked: the installer connects it to the user's REAPER from a
+             custom action, and a portable REAPER takes the file from this folder by hand. -->
+        <Directory Id="REAPERFOLDER" Name="REAPER"/>
+<?endif ?>
+      </Directory>
     </StandardDirectory>
     <StandardDirectory Id="CommonFiles64Folder">
       <Directory Id="VST3ROOT" Name="VST3">
@@ -37,6 +49,37 @@
              Level="1" AllowAdvertise="no">
       <ComponentGroupRef Id="Vst3Payload"/>
     </Feature>
+<?if $(var.ReaperPayload) = 1 ?>
+    <Feature Id="ReaperFeature" Title="ReaSonicator for REAPER"
+             Description="The SONICATOR browser docked into REAPER. Connects to REAPER on your account."
+             Level="1" AllowAdvertise="no">
+      <ComponentGroupRef Id="ReaperPayload"/>
+    </Feature>
+    <!-- ReaSonicator lives in the user's own %APPDATA%\REAPER, so the copy is a deferred action that
+         impersonates the installing user: a per-machine MSI runs its actions as SYSTEM otherwise, and
+         SYSTEM's profile is not the user's REAPER. The payload's script owns the file layout and the
+         __startup.lua block, keeps a backup, and does nothing when REAPER is not installed. Return is
+         "ignore" on purpose: a REAPER folder we cannot reach must leave a working installation and a
+         readable README, not a failed one. -->
+    <SetProperty Id="InstallReaperIntegration"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Install -Source &quot;[INSTALLFOLDER]REAPER\reaper_reasonicator.dll&quot;"
+                 Before="InstallReaperIntegration" Sequence="execute"/>
+    <CustomAction Id="InstallReaperIntegration" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="yes" Return="ignore"/>
+    <SetProperty Id="RemoveReaperIntegration"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Uninstall"
+                 Before="RemoveReaperIntegration" Sequence="execute"/>
+    <CustomAction Id="RemoveReaperIntegration" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="yes" Return="ignore"/>
+    <InstallExecuteSequence>
+      <Custom Action="InstallReaperIntegration" After="InstallFiles"
+              Condition="&amp;ReaperFeature = 3"/>
+      <!-- Only a full uninstall disowns the user's copy: a deselected feature on a fresh install must
+           not delete a file the user put there by hand. -->
+      <Custom Action="RemoveReaperIntegration" Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND ?ReaperFeature = 2"/>
+    </InstallExecuteSequence>
+<?endif ?>
     <ui:WixUI Id="WixUI_FeatureTree"/>
     <UIRef Id="WixUI_ErrorProgressText"/>
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)"/>
@@ -44,6 +87,10 @@
          the same surface and carries the square mark at the right edge. -->
     <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmp)"/>
     <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmp)"/>
-    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Run the application first to create or update your library. Restart/rescan your DAW to find the VST3 plugin. This installer is unsigned."/>
+<?if $(var.ReaperPayload) = 1 ?>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Run SONICATOR once to create or update your library, and rescan your DAW for the VST3. ReaSonicator for REAPER is connected when REAPER is present; otherwise see REAPER\README.txt. This installer is unsigned."/>
+<?else ?>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Run SONICATOR once to create or update your library, and rescan your DAW for the VST3. This installer is unsigned."/>
+<?endif ?>
   </Package>
 </Wix>

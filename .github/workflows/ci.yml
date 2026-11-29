@@ -182,10 +182,21 @@ jobs:
             ${{ runner.os }}-deps-
 
       - name: Configure
-        run: cmake --preset ci-windows
+        run: cmake --preset ci-windows -DSONICATOR_BUILD_REASONICATOR=ON
 
       - name: Build
         run: cmake --build --preset ci-windows
+
+      # The same option the release preset turns on: a break in the extension fails on the branch,
+      # not on the run that ships the installer.
+      - name: ReaSonicator extension built
+        run: |
+          $Dll = Get-ChildItem build/reasonicator -Recurse -Filter reaper_reasonicator.dll | Select-Object -First 1
+          if ($null -eq $Dll) { throw 'The ReaSonicator extension was not built' }
+          Write-Host "Extension: $($Dll.FullName) ($($Dll.Length) bytes)"
+
+      - name: ReaSonicator integration script
+        run: ./packaging/tests/test-reaper-integration.ps1
 
       - name: Test
         run: ctest --preset ci-windows

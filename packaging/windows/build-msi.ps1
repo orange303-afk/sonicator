@@ -23,6 +23,23 @@ $Stage = Join-Path ([IO.Path]::GetTempPath()) ('sonicator-msi-' + [guid]::NewGui
 New-Item -ItemType Directory -Path "$Stage/app", "$Stage/vst3" | Out-Null
 try {
     Copy-Item $Exe, "$BuildDir/Sonicator_artefacts/Release/onnxruntime.dll" "$Stage/app/"
+    # ReaSonicator ships beside the application under REAPER\. The copy into the user's own REAPER
+    # folder happens in a deferred custom action that runs as the installing user: a per-machine MSI
+    # has no business writing into %APPDATA% itself, and a portable REAPER reads its own folder.
+    $ReaperDll = @("$BuildDir/reasonicator/Release/reaper_reasonicator.dll",
+                   "$BuildDir/reasonicator/reaper_reasonicator.dll") |
+        Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+    # The feature, its components and the connection action are compiled in only when there is an
+    # extension to connect, so the installer never offers a checkbox that installs nothing.
+    $ReaperPayload = if ($ReaperDll) { 1 } else { 0 }
+    if ($ReaperDll) {
+        New-Item -ItemType Directory -Force "$Stage/reaper" | Out-Null
+        Copy-Item $ReaperDll "$Stage/reaper/"
+        Copy-Item "$PSScriptRoot/reaper-integration.ps1" "$Stage/reaper/"
+        Copy-Item "$PSScriptRoot/reaper-readme.txt" "$Stage/reaper/README.txt"
+    } else {
+        Write-Warning 'ReaSonicator was not built; the MSI will not carry it. Configure with -DSONICATOR_BUILD_REASONICATOR=ON.'
+    }
     Copy-Item "$Plugin/*" "$Stage/vst3/" -Recurse
     # A bundle from an earlier packaging run can still carry a Licenses folder; the notice set must
     # be generated from this build's pinned sources, so the staged copy starts without one.
@@ -72,14 +89,18 @@ try {
     }
     & "$Tools/wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
     Check-NativeExit 'WiX UI extension'
+    # The REAPER step runs the integration script through WixQuietExec: a deferred, impersonated custom
+    # action needs a binary that carries its command line, and the util extension provides it.
+    & "$Tools/wix.exe" extension add -g WixToolset.Util.wixext/5.0.2
+    Check-NativeExit 'WiX util extension'
     New-Item -ItemType Directory -Force $OutputDir | Out-Null
     $OutputDir = (Resolve-Path $OutputDir).Path
     $Msi = "$OutputDir/SONICATOR-$Version-Windows-x64.msi"
     if (Test-Path $Msi) { throw "Refusing to overwrite $Msi" }
     # Debug symbols stay in staging: the release artifact ships the MSI and checksum only.
-    & "$Tools/wix.exe" build -arch x64 -ext WixToolset.UI.wixext/5.0.2 -culture en-US `
+    & "$Tools/wix.exe" build -arch x64 -ext WixToolset.UI.wixext/5.0.2 -ext WixToolset.Util.wixext/5.0.2 -culture en-US `
         -d "Version=$Version" -d "LicenseRtf=$Stage/License.rtf" `
-        -d "AppIcon=$Stage/app-icon.ico" `
+        -d "AppIcon=$Stage/app-icon.ico" -d "ReaperPayload=$ReaperPayload" `
         -d "DialogBmp=$Stage/installer-dialog.bmp" -d "BannerBmp=$Stage/installer-banner.bmp" `
         -pdb "$Stage/SONICATOR.wixpdb" `
         -o $Msi "$PSScriptRoot/Sonicator.wxs" "$Stage/Payload.wxs"

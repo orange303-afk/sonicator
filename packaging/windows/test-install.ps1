@@ -22,16 +22,44 @@ function Invoke-Msi([string[]]$Arguments) {
         throw "msiexec failed $($Process.ExitCode); see $Log"
     }
 }
-function Assert-Features([bool]$Application, [bool]$Vst3) {
+function Assert-Features([bool]$Application, [bool]$Vst3, [bool]$Reaper) {
     if ((Test-Path $App) -ne $Application) { throw "Application selection mismatch ($Application)" }
     if ((Test-Path "$Plugin/Contents/x86_64-win/SONICATOR.vst3") -ne $Vst3) { throw "VST3 selection mismatch ($Vst3)" }
     if ($Application -and !(Test-Path "$(Split-Path $App)/onnxruntime.dll")) { throw 'Missing installed app runtime' }
     if ($Vst3 -and !(Test-Path "$Plugin/Contents/x86_64-win/onnxruntime.dll")) { throw 'Missing installed plugin runtime' }
+    if ((Test-Path "$(Split-Path $App)/REAPER/reaper_reasonicator.dll") -ne $Reaper) { throw "REAPER extension selection mismatch ($Reaper)" }
+    # The extension is useless without the step that connects it, and the step is the file the MSI runs.
+    if ($Reaper -and !(Test-Path "$(Split-Path $App)/REAPER/reaper-integration.ps1")) {
+        throw 'The installed REAPER folder has no integration script'
+    }
+}
+# The MSI copies the extension into the installing user's own REAPER folder from a deferred,
+# impersonated custom action. A disposable runner has no REAPER, so the test provides one first:
+# without it the action correctly does nothing and this behaviour would go unchecked.
+$UserReaper = "$env:APPDATA/REAPER"
+$UserStartup = "$UserReaper/Scripts/__startup.lua"
+$OwnStartupLine = '-- the user owns this line'
+function Assert-ReaperConnected {
+    if (!(Test-Path "$UserReaper/UserPlugins/reaper_reasonicator.dll" -PathType Leaf)) {
+        throw 'The installer did not connect the extension to REAPER'
+    }
+    $Text = Get-Content $UserStartup -Raw
+    if (($Text -split 'ReaSonicator startup begin').Count -ne 2) { throw 'The startup block is not present exactly once' }
+    if (!$Text.Contains($OwnStartupLine)) { throw 'The installer rewrote the user startup script' }
+    if (!(Test-Path "$UserStartup.bak" -PathType Leaf)) { throw 'The first change left no backup of the startup script' }
+}
+function Assert-ReaperDisconnected {
+    if (Test-Path "$UserReaper/UserPlugins/reaper_reasonicator.dll") { throw 'The extension copy survived uninstall' }
+    if ((Get-Content $UserStartup -Raw).Contains('ReaSonicator startup begin')) { throw 'The startup block survived uninstall' }
+    if (!(Get-Content $UserStartup -Raw).Contains($OwnStartupLine)) { throw 'Uninstall removed the user startup line' }
 }
 $ActiveMsi = $Msi
 try {
+    New-Item -ItemType Directory -Force "$UserReaper/Scripts", "$UserReaper/UserPlugins" | Out-Null
+    [IO.File]::WriteAllText($UserStartup, "$OwnStartupLine`r`n", (New-Object Text.UTF8Encoding($false)))
     Invoke-Msi -Arguments @('/i', "`"$Msi`"")
-    Assert-Features $true $true
+    Assert-Features $true $true $true
+    Assert-ReaperConnected
     # The Start-menu shortcut is not advertised, so Windows takes its icon from the executable.
     # Both the shortcut and the embedded icon have to survive packaging.
     $Shortcut = "$env:ProgramData/Microsoft/Windows/Start Menu/Programs/SONICATOR.lnk"
@@ -162,25 +190,32 @@ public static class SonicatorIconProbe {
         throw "Installed VST3 validation exit $InstalledCode; build-tree VST3 exit $BuiltCode"
     }
     Invoke-Msi -Arguments @('/fvomus', "`"$Msi`"")
-    Assert-Features $true $true
+    Assert-Features $true $true $true
+    # A repair runs the connection again; the block must stay single and the user's line intact.
+    Assert-ReaperConnected
     Assert-UserData
     Invoke-Msi -Arguments @('/i', "`"$UpgradeMsi`"")
     $ActiveMsi = $UpgradeMsi
-    Assert-Features $true $true
+    Assert-Features $true $true $true
+    Assert-ReaperConnected
     Assert-UserData
     Invoke-Msi -Arguments @('/x', "`"$UpgradeMsi`"")
-    Assert-Features $false $false
+    Assert-Features $false $false $false
+    Assert-ReaperDisconnected
     Assert-UserData
-    foreach ($Feature in @('AppFeature', 'Vst3Feature')) {
+    foreach ($Feature in @('AppFeature', 'Vst3Feature', 'ReaperFeature')) {
         $ActiveMsi = $Msi
         Invoke-Msi -Arguments @('/i', "`"$Msi`"", "ADDLOCAL=$Feature")
-        Assert-Features ($Feature -eq 'AppFeature') ($Feature -eq 'Vst3Feature')
+        Assert-Features ($Feature -eq 'AppFeature') ($Feature -eq 'Vst3Feature') ($Feature -eq 'ReaperFeature')
+        # Only the extension feature carries the connection; the other two must leave REAPER alone.
+        if ($Feature -eq 'ReaperFeature') { Assert-ReaperConnected } else { Assert-ReaperDisconnected }
         Assert-UserData
         Invoke-Msi -Arguments @('/x', "`"$Msi`"")
-        Assert-Features $false $false
+        Assert-Features $false $false $false
+        Assert-ReaperDisconnected
         Assert-UserData
     }
-    Write-Host 'PASS: installed window, pluginval, repair, major upgrade, feature selections, uninstall and user-data preservation'
+    Write-Host 'PASS: installed window, pluginval, repair, major upgrade, feature selections, REAPER connection, uninstall and user-data preservation'
 } finally {
     # Only our MSI's registered product; never recursively delete Program Files or user media.
     $null = Start-Process msiexec.exe -ArgumentList @('/x', "`"$ActiveMsi`"", '/qn', '/norestart') -PassThru -Wait

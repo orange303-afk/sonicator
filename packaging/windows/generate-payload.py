@@ -31,7 +31,13 @@ for relative in required:
         sys.exit(f"Missing MSI payload: {relative}")
 root = ET.Element(f"{{{namespace}}}Wix")
 for folder, directory_id, group_id in [("app", "INSTALLFOLDER", "AppPayload"),
-                                        ("vst3", "VST3BUNDLE", "Vst3Payload")]:
+                                        ("vst3", "VST3BUNDLE", "Vst3Payload"),
+                                        ("reaper", "REAPERFOLDER", "ReaperPayload")]:
+    # ReaSonicator is optional twice over: the extension is only built on request, and even then the
+    # user may not have REAPER. Without the folder there is no group, and the package's feature is
+    # compiled out through the same ReaperPayload variable the builder passes.
+    if not (stage / folder).is_dir():
+        continue
     fragment = element(root, "Fragment")
     directory = element(fragment, "DirectoryRef", Id=directory_id)
     group = element(fragment, "ComponentGroup", Id=group_id)
