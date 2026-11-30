@@ -11,6 +11,11 @@ inline constexpr int smartFieldCount = 7;
 juce::String smartFieldKey(SmartField);
 std::optional<SmartField> smartFieldFromKey(const juce::String&);
 
+// The range a hand-entered tempo accepts. The Analysis hero block disables a doubling or halving
+// that would leave it, so a quick correction never stores a clamped number behind the user's back.
+inline constexpr double manualBpmMin = 20.0;
+inline constexpr double manualBpmMax = 300.0;
+
 // Versions are independent on purpose:
 // - extractors: bump when a metadata parser or its interpretation changes; stored candidates
 //   and extraction records carry their own version, so provenance survives a re-run.

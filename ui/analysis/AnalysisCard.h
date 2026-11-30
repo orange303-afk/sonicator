@@ -12,6 +12,8 @@ struct AnalysisContent
 {
     juce::String title, meta, tooltip;
     juce::String key, bpm;   // the large hero values shown outside the card
+    // Whether the hero's x2 and /2 corrections would land inside the manual tempo range.
+    bool bpmCanDouble = false, bpmCanHalve = false;
     std::vector<studio::Stat> stats;
     std::vector<juce::String> notes;
 };

@@ -9,7 +9,6 @@
 #include "ui/split/SplitDialog.h"
 #include "ui/extract/ExtractDialog.h"
 #include "ui/tagging/AutoTagDialog.h"
-#include "ui/library/TapTempoDialog.h"
 #include "core/tagging/AutoTagService.h"
 #include "core/database/SampleRepository.h"
 #include "core/dsp/BasicAnalyzer.h"
@@ -281,23 +280,9 @@ TEST_CASE("Every dialog lays its content out from the shared surface", "[ui][stu
     result.checked = 1;
     result.scope = "selected files";
     AutoTagDialog autoTag(std::move(result), service, [] {});
-    TapTempoDialog tap("Tap tempo");
-    {
-        // The idle value is an em dash, stored as a code point rather than a mishandled literal.
-        bool foundValue = false;
-        for (auto* child : tap.getChildren())
-            if (auto* label = dynamic_cast<juce::Label*>(child); label != nullptr
-                && label->getFont().getHeight() > 30.0f)
-            {
-                foundValue = true;
-                REQUIRE(label->getText() == juce::String::charToString(0x2014));
-            }
-        REQUIRE(foundValue);
-    }
     struct Case { juce::Component* dialog; int width, height; };
-    for (const auto& one : std::array<Case, 3> { Case { &extract, 560, 500 },
-                                                 Case { &autoTag, 980, 620 },
-                                                 Case { &tap, 340, 260 } })
+    for (const auto& one : std::array<Case, 2> { Case { &extract, 560, 500 },
+                                                 Case { &autoTag, 980, 620 } })
     {
         one.dialog->setSize(one.width, one.height);
         one.dialog->resized();
@@ -599,4 +584,289 @@ TEST_CASE("The analysis panel shows key and tempo in its free space", "[ui][stud
     REQUIRE(block->key() == "A minor");
     REQUIRE(block->bpm() == "124");
     REQUIRE(block->getHeight() == KeyBpmBlock::preferredHeight());
+}
+
+TEST_CASE("The hero block offers tempo corrections only when there is a tempo", "[ui][studio][bpm]")
+{
+    KeyBpmBlock block;
+    block.setSize(240, KeyBpmBlock::preferredHeight());
+    int calls = 0;
+    double factor = 0.0;
+    block.onScaleBpm = [&](double value) { ++calls; factor = value; };
+    auto* twice = dynamic_cast<juce::Button*>(block.findChildWithID("analysisBpmDouble"));
+    auto* half = dynamic_cast<juce::Button*>(block.findChildWithID("analysisBpmHalve"));
+    auto* tap = dynamic_cast<juce::Button*>(block.findChildWithID("analysisBpmTap"));
+    REQUIRE(twice != nullptr);
+    REQUIRE(half != nullptr);
+    REQUIRE(tap != nullptr);
+    REQUIRE(twice->getButtonText() == "x2");
+    REQUIRE(half->getButtonText() == "/2");
+    REQUIRE(tap->getButtonText() == "Tap BPM");
+
+    // Without a tempo there is nothing to correct, so neither correction chip appears; tapping is
+    // how such a file gains a tempo, so it stays.
+    block.setValues("A minor", "--");
+    REQUIRE(! twice->isVisible());
+    REQUIRE(! half->isVisible());
+    REQUIRE(tap->isVisible());
+
+    // A key without a tempo keeps the corrections hidden too.
+    block.setValues("A minor", "");
+    REQUIRE(! twice->isVisible());
+    REQUIRE(! half->isVisible());
+    REQUIRE(tap->isVisible());
+
+    // Nothing to show at all: the whole block and its chips are gone.
+    block.setValues("", "");
+    REQUIRE(! tap->isVisible());
+
+    // A file with neither key nor tempo still has a hero: "--" and "n/a", and the tempo field
+    // stays reachable while the correction chips wait for a number.
+    block.setValues("--", "n/a");
+    REQUIRE(block.isVisible());
+    REQUIRE(! twice->isVisible());
+    REQUIRE(! half->isVisible());
+    REQUIRE(tap->isVisible());
+
+    // A step that would leave the manual range is offered disabled, never silently clamped.
+    block.setValues("A minor", "124", true, false);
+    REQUIRE(twice->isVisible());
+    REQUIRE(half->isVisible());
+    REQUIRE(twice->isEnabled());
+    REQUIRE(! half->isEnabled());
+    twice->onClick();
+    REQUIRE(calls == 1);
+    REQUIRE(std::abs(factor - 2.0) < 1e-9);
+
+    // The chips stay inside the tempo's column even at the narrowest Analysis panel.
+    block.setSize(168, KeyBpmBlock::preferredHeight());
+    block.resized();
+    REQUIRE(twice->getX() >= block.getWidth() / 2);
+    REQUIRE(half->getX() >= twice->getRight());
+    REQUIRE(half->getRight() <= block.getWidth());
+}
+
+TEST_CASE("The hero block writes a doubled tempo straight into the catalog", "[ui][studio][bpm]")
+{
+    TestDirectory t;
+    const auto dbPath = t.dir.getChildFile("bpm-chips.sqlite");
+    const auto audio = t.wave("bpm-chips.wav", 440.0, 2);
+    {
+        Database db(dbPath);
+        SampleRepository repo(db);
+        repo.createTables();
+        auto record = BasicAnalyzer().analyze(audio);
+        record.fileName = "bpm-chips.wav";
+        const auto id = repo.upsert(record);
+        SmartResult smart;
+        smart.bpm = 124.0; smart.hasBpm = true; smart.bpmState = SmartState::Resolved;
+        smart.keyTonic = 9; smart.keyMode = "minor"; smart.keyState = SmartState::Resolved;
+        smart.pipelineState = SmartPipelineState::Complete;
+        smart.revision = 1;
+        smart.extractorVersion = smartExtractorsVersion;
+        smart.resolverVersion = smartResolverVersion;
+        smart.dspVersion = smartDspVersion;
+        repo.setSmartResult(id, smart);
+        repo.addRoot(t.dir.getFullPathName());
+    }
+    MainComponent app(dbPath, false, {}, t.dir.getChildFile("bpm-chips-settings.json"));
+    app.setSize(1200, 800);
+    app.resized();
+    auto* library = dynamic_cast<FileListPanel*>(app.findChildWithID("library"));
+    REQUIRE(library != nullptr);
+    library->selectRows({ 0 });
+    auto* block = dynamic_cast<KeyBpmBlock*>(findDescendantWithID(app, "analysisKeyBpm"));
+    REQUIRE(block != nullptr);
+    auto* twice = dynamic_cast<juce::Button*>(findDescendantWithID(app, "analysisBpmDouble"));
+    auto* half = dynamic_cast<juce::Button*>(findDescendantWithID(app, "analysisBpmHalve"));
+    REQUIRE(twice != nullptr);
+    REQUIRE(half != nullptr);
+    REQUIRE(block->bpm() == "124");
+
+    // No prompt, no second step: the press stores the manual BPM and the panel follows.
+    twice->onClick();
+    REQUIRE(block->bpm() == "248");
+    REQUIRE(! twice->isEnabled());   // 496 BPM would leave the manual range
+    REQUIRE(half->isEnabled());
+
+    half->onClick();
+    REQUIRE(block->bpm() == "124");
+}
+
+TEST_CASE("The hero block's tap button measures and stores the clicks", "[ui][studio][bpm]")
+{
+    TestDirectory t;
+    const auto dbPath = t.dir.getChildFile("bpm-tap.sqlite");
+    const auto audio = t.wave("bpm-tap.wav", 440.0, 2);
+    {
+        Database db(dbPath);
+        SampleRepository repo(db);
+        repo.createTables();
+        auto record = BasicAnalyzer().analyze(audio);
+        record.fileName = "bpm-tap.wav";
+        const auto id = repo.upsert(record);
+        SmartResult smart;
+        smart.bpm = 124.0; smart.hasBpm = true; smart.bpmState = SmartState::Resolved;
+        smart.keyTonic = 9; smart.keyMode = "minor"; smart.keyState = SmartState::Resolved;
+        smart.pipelineState = SmartPipelineState::Complete;
+        smart.revision = 1;
+        smart.extractorVersion = smartExtractorsVersion;
+        smart.resolverVersion = smartResolverVersion;
+        smart.dspVersion = smartDspVersion;
+        repo.setSmartResult(id, smart);
+        repo.addRoot(t.dir.getFullPathName());
+    }
+    MainComponent app(dbPath, false, {}, t.dir.getChildFile("bpm-tap-settings.json"));
+    app.setSize(1200, 800);
+    app.resized();
+    auto* library = dynamic_cast<FileListPanel*>(app.findChildWithID("library"));
+    REQUIRE(library != nullptr);
+    library->selectRows({ 0 });
+    auto* block = dynamic_cast<KeyBpmBlock*>(findDescendantWithID(app, "analysisKeyBpm"));
+    REQUIRE(block != nullptr);
+    auto* tap = dynamic_cast<juce::Button*>(findDescendantWithID(app, "analysisBpmTap"));
+    REQUIRE(tap != nullptr);
+    REQUIRE(tap->isVisible());
+    REQUIRE(block->bpm() == "124");
+    const int tapX = tap->getX();
+
+    // Three taps a third of a second apart measure about 180 BPM, and the number follows.
+    for (int i = 0; i < 3; ++i)
+    {
+        tap->onClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(333);
+    }
+    REQUIRE(block->bpm() != "124");
+    const auto tapped = block->bpm().getDoubleValue();
+    REQUIRE(tapped >= 20.0);
+    REQUIRE(tapped <= 300.0);
+    // Every tap rewrites the tempo, so the button must not walk away from the pointer.
+    REQUIRE(tap->getX() == tapX);
+    REQUIRE(tap->getToggleState());   // the sequence is still running
+
+    // Three seconds without a tap ends the sequence and releases the button's place.
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(3200);
+    REQUIRE(! tap->getToggleState());
+    REQUIRE(tap->getRight() <= block->getWidth());
+}
+
+TEST_CASE("A double-click on the tempo types an exact value", "[ui][studio][bpm]")
+{
+    TestDirectory t;
+    const auto dbPath = t.dir.getChildFile("bpm-edit.sqlite");
+    const auto audio = t.wave("bpm-edit.wav", 440.0, 2);
+    {
+        Database db(dbPath);
+        SampleRepository repo(db);
+        repo.createTables();
+        auto record = BasicAnalyzer().analyze(audio);
+        record.fileName = "bpm-edit.wav";
+        const auto id = repo.upsert(record);
+        SmartResult smart;
+        smart.bpm = 124.0; smart.hasBpm = true; smart.bpmState = SmartState::Resolved;
+        smart.keyTonic = 9; smart.keyMode = "minor"; smart.keyState = SmartState::Resolved;
+        smart.pipelineState = SmartPipelineState::Complete;
+        smart.revision = 1;
+        smart.extractorVersion = smartExtractorsVersion;
+        smart.resolverVersion = smartResolverVersion;
+        smart.dspVersion = smartDspVersion;
+        repo.setSmartResult(id, smart);
+        repo.addRoot(t.dir.getFullPathName());
+    }
+    MainComponent app(dbPath, false, {}, t.dir.getChildFile("bpm-edit-settings.json"));
+    app.setSize(1200, 800);
+    app.resized();
+    auto* library = dynamic_cast<FileListPanel*>(app.findChildWithID("library"));
+    REQUIRE(library != nullptr);
+    library->selectRows({ 0 });
+    auto* block = dynamic_cast<KeyBpmBlock*>(findDescendantWithID(app, "analysisKeyBpm"));
+    REQUIRE(block != nullptr);
+    auto* editor = dynamic_cast<juce::TextEditor*>(findDescendantWithID(app, "analysisBpmEditor"));
+    REQUIRE(editor != nullptr);
+    REQUIRE(! editor->isVisible());
+
+    // The double-click handler calls this; the field opens over the number with the current tempo.
+    block->editBpm();
+    REQUIRE(editor->isVisible());
+    REQUIRE(editor->getText() == "124");
+
+    editor->setText("95.5", false);
+    editor->onReturnKey();
+    REQUIRE(! editor->isVisible());
+    REQUIRE(block->bpm() == "95.5");
+
+    // A value outside 20-300 and a malformed number leave the stored tempo alone.
+    block->editBpm();
+    editor->setText("900", false);
+    editor->onReturnKey();
+    REQUIRE(block->bpm() == "95.5");
+    block->editBpm();
+    editor->setText("1.2.3", false);
+    editor->onReturnKey();
+    REQUIRE(block->bpm() == "95.5");
+
+    // Escape abandons the edit.
+    block->editBpm();
+    editor->setText("140", false);
+    editor->onEscapeKey();
+    REQUIRE(! editor->isVisible());
+    REQUIRE(block->bpm() == "95.5");
+
+    // Clicking away cancels too: a click that moves the selection must never carry the typed
+    // number over to another sample.
+    block->editBpm();
+    editor->setText("150", false);
+    editor->onFocusLost();
+    REQUIRE(! editor->isVisible());
+    REQUIRE(block->bpm() == "95.5");
+}
+
+TEST_CASE("A file without a tempo still shows the tempo field", "[ui][studio][bpm]")
+{
+    TestDirectory t;
+    const auto dbPath = t.dir.getChildFile("bpm-missing.sqlite");
+    const auto audio = t.wave("bpm-missing.wav", 440.0, 2);
+    {
+        Database db(dbPath);
+        SampleRepository repo(db);
+        repo.createTables();
+        auto record = BasicAnalyzer().analyze(audio);
+        record.fileName = "bpm-missing.wav";
+        repo.upsert(record);
+        repo.addRoot(t.dir.getFullPathName());
+    }
+    MainComponent app(dbPath, false, {}, t.dir.getChildFile("bpm-missing-settings.json"));
+    app.setSize(1200, 800);
+    app.resized();
+    auto* library = dynamic_cast<FileListPanel*>(app.findChildWithID("library"));
+    REQUIRE(library != nullptr);
+    library->selectRows({ 0 });
+    auto* block = dynamic_cast<KeyBpmBlock*>(findDescendantWithID(app, "analysisKeyBpm"));
+    REQUIRE(block != nullptr);
+    REQUIRE(block->isVisible());
+    // No tempo in the metadata: the hero names it rather than going blank.
+    REQUIRE(block->bpm() == "n/a");
+    auto* twice = dynamic_cast<juce::Button*>(block->findChildWithID("analysisBpmDouble"));
+    auto* half = dynamic_cast<juce::Button*>(block->findChildWithID("analysisBpmHalve"));
+    auto* tap = dynamic_cast<juce::Button*>(block->findChildWithID("analysisBpmTap"));
+    REQUIRE(twice != nullptr);
+    REQUIRE(half != nullptr);
+    REQUIRE(tap != nullptr);
+    REQUIRE(! twice->isVisible());
+    REQUIRE(! half->isVisible());
+    REQUIRE(tap->isVisible());
+
+    // Typing a number stores the manual tempo and the corrections appear.
+    auto* editor = dynamic_cast<juce::TextEditor*>(block->findChildWithID("analysisBpmEditor"));
+    REQUIRE(editor != nullptr);
+    block->editBpm();
+    REQUIRE(editor->isVisible());
+    REQUIRE(editor->getText().isEmpty());
+    editor->setText("120", false);
+    editor->onReturnKey();
+    REQUIRE(block->bpm() == "120");
+    REQUIRE(twice->isVisible());
+    REQUIRE(half->isVisible());
+    REQUIRE(twice->isEnabled());
+    REQUIRE(half->isEnabled());
 }

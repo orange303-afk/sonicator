@@ -82,7 +82,9 @@ Right-click a row and choose *Show all copies* to reveal the group. Nothing is d
 
 The right panel describes the selected file. The card lists measured features — length, rate, bit
 depth, peak, RMS, spectral centroid, rolloff and flatness — and the provenance of smart metadata.
-The Key/BPM block below it shows the two values people look for first. Chapter 9 explains the
+The Key/BPM block below it shows the two values people look for first; its `x2`, `/2` and `Tap BPM`
+chips correct a mis-detected tempo on the spot, and a double-click on the tempo types an exact
+value. Chapter 9 explains the
 markers (`--`, `?`, `*`, `!`, `~`) and when a value is honestly unknown.
 
 #section("Panels and the compact layout")

@@ -353,7 +353,8 @@ public:
         if (studio::chipStyle(button) > 0)
         {
             const auto on = button.getToggleState();
-            auto area = button.getLocalBounds().reduced(studio::spacing, 0);
+            const int pad = studio::isCompactChip(button) ? 6 : studio::spacing;
+            auto area = button.getLocalBounds().reduced(pad, 0);
             const int trailing = (int) button.getProperties().getWithDefault(studio::properties::trailingIcon, -1);
             if (trailing >= 0)
             {

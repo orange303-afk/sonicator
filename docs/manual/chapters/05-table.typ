@@ -117,7 +117,7 @@ Right-click a row (or a multi-row selection) for the actions that apply to files
 - *Star* / *Unstar* — the same as the star column, for the whole selection.
 - *Tag ▸* — assign one tag to the selection. The first entries are the five most recently assigned
   tags in this catalog.
-- *Type ▸*, *BPM ▸*, *Genre ▸* — manual corrections, including *Tap BPM…*.
+- *Type ▸*, *BPM ▸*, *Genre ▸* — manual corrections.
 - *Analyze selected*, *AutoTag selected…*, *Reset tags…*.
 - *Split by silence…*, *Extract samples…* — chapter 13.
 - *Ignore* — hides the path from the library without removing its rows.

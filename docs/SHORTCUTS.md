@@ -23,8 +23,7 @@ Changes apply immediately, without a restart. The menu shows the new key the nex
 ## What keeps its own keys
 
 Text fields keep Copy, Paste, Select all, Undo and every typed character. Open dialogs keep
-Enter/Escape. Tap BPM keeps Space for tapping while its dialog is open. The shortcut recorder
-itself takes the next key, whatever it is.
+Enter/Escape. The shortcut recorder itself takes the next key, whatever it is.
 
 ## Panel sizes
 

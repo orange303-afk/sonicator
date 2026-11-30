@@ -359,18 +359,31 @@ line has a dot that blinks red while any background job runs and stays green whe
 ## Manual BPM and drag metadata
 
 Tempo can be corrected by hand. The sample context menu has a `BPM` submenu: `Set BPM...` (20-300,
-batch over the selection), `Tap BPM...` and `Clear manual BPM`. A value is stored as a `bpm` entry in
-`smart_overrides`; `setSmartOverride` re-resolves the row, so `smart_results` and the list show the
-manual value with "(manual)" and a later analysis keeps it. Contribution reads the resolved row, so
-the manual tempo reaches the model for samples that already have feedback (a type or tags); an
-unlabelled sample still sends nothing, and clearing the override restores the analysed tempo.
+batch over the selection) and `Clear manual BPM`. The Analysis hero block
+(`ui/analysis/KeyBpmBlock`) carries the quickest corrections instead of a dialog: `x2` and `/2` sit
+next to the tempo, apply to the effective value that is showing and write the manual override
+immediately, through the same `setBpmForRows`; a double-click on the number opens an inline
+`juce::TextEditor` over it (Return commits, Escape or clicking away cancels), which also writes
+through `setBpmForRows`, while a malformed or out-of-range number is dropped instead of clamped.
+The hero exists for every selected file: a missing tempo reads `n/a` (a placeholder, drawn muted
+like `--`) and the field there is how such a file gains one, after which `x2` and `/2` appear. A step
+that would leave the range is disabled
+(`manualBpmMin`/`manualBpmMax` in `core/smart/SmartTypes.h`), so a correction never stores a clamped
+number; the correction chips are absent until the file has a tempo. A value is stored as a `bpm`
+entry in `smart_overrides`; `setSmartOverride` re-resolves the row, so `smart_results` and the list
+show the manual value with "(manual)" and a later analysis keeps it. Contribution reads the resolved
+row, so the manual tempo reaches the model for samples that already have feedback (a type or tags);
+an unlabelled sample still sends nothing, and clearing the override restores the analysed tempo.
 
 `core/smart/TapTempo` is a pure counter: the last eight intervals, outliers beyond 25 % of the
 median dropped, a value only after two valid intervals (three taps), reset after three seconds
-without a tap. `ui/library/TapTempoDialog` owns the window: Space taps (it never starts playback),
-Return applies, Esc cancels, and a `Start loop` button asks the preview to loop the waveform
-selection or the whole source. For a batch the loop button is unavailable because the preview holds
-no audio.
+without a tap. The hero block's `Tap BPM` chip under `x2`/`/2` is the tap surface: each click feeds
+the counter and every tap after the third reports its measured tempo through `onTapTempo`, which
+`MainComponent::tapBpmForSelection` stores at once, so the large number and the table follow the
+clicks. While a sequence runs the chip keeps its bounds (and stays lit) so a tempo rewrite that
+changes the width of the number cannot drag it out from under the pointer; a `juce::Timer` releases
+it three seconds after the last tap. The chip exists even when the file has no tempo, because
+tapping is how such a file gains one.
 
 Dragging a row whose BPM or key is trusted (`Resolved` or a manual override) materialises a copy in
 `ExternalFileDrag::dragCacheFolder()/<hash>/<stem>.wav`. A WAV source is byte-copied and only the

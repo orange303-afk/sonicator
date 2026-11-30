@@ -44,7 +44,6 @@
 #include <set>
 #include "core/indexing/CatalogFileSync.h"
 #include "core/edit/AudioEditWriter.h"
-#include "ui/library/TapTempoDialog.h"
 #include "ui/library/RoundTagMenu.h"
 #include "ui/library/TagsMenuPill.h"
 #include <thread>
@@ -769,6 +768,11 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     rootsLabel.setColour(juce::Label::textColourId,theme::muted); rootsLabel.setFont(fonts::font(12));
     analysisHeading.setText("Sample Analysis",juce::dontSendNotification);
     analysisHeading.setFont(fonts::font(17, fonts::Weight::bold));
+    // The hero block's x2 and /2 are a correction of what is showing, not a dialog: a click
+    // writes the manual BPM straight away. Its Tap BPM chip writes the tempo of the taps.
+    keyBpm.onScaleBpm = [this](double factor) { scaleSelectedBpm(factor); };
+    keyBpm.onTapTempo = [this](double bpm) { tapBpmForSelection(bpm); };
+    keyBpm.onSetBpm = [this](double bpm) { setSelectedBpm(bpm); };
     showAnalysisPlaceholder();
     analysisViewport.setViewedComponent(&analysisCard,false);
     analysisViewport.setScrollBarsShown(true,false);
@@ -2498,7 +2502,7 @@ void MainComponent::runCatalogSyncQueue(SampleRepository& repo,
 void MainComponent::setBpmForRows(const std::vector<int64_t>& ids, double bpm)
 {
     if (writeRepo == nullptr || ids.empty()) return;
-    bpm = juce::jlimit(20.0, 300.0, bpm);
+    bpm = juce::jlimit(manualBpmMin, manualBpmMax, bpm);
     SmartOverride value;
     value.numericValue = bpm;
     try
@@ -2512,6 +2516,7 @@ void MainComponent::setBpmForRows(const std::vector<int64_t>& ids, double bpm)
         return;
     }
     reloadLibrary();
+    refreshAnalysisAfterBpmChange(ids);
     status.setText("BPM " + juce::String(bpm, bpm == std::round(bpm) ? 0 : 1)
         + " set for " + juce::String((int) ids.size()) + " sample(s)", juce::dontSendNotification);
 }
@@ -2539,8 +2544,55 @@ void MainComponent::clearBpmForRows(const std::vector<int64_t>& ids)
         return;
     }
     reloadLibrary();
+    refreshAnalysisAfterBpmChange(ids);
     status.setText("Manual BPM cleared for " + juce::String(cleared) + " sample(s)",
                    juce::dontSendNotification);
+}
+
+void MainComponent::refreshAnalysisAfterBpmChange(const std::vector<int64_t>& changed)
+{
+    // The table reloads itself, but the hero block and the card keep the tempo they were given:
+    // a correction has to show up in the panel without reselecting the row.
+    if (readRepo == nullptr || selectedSampleId <= 0) return;
+    if (std::find(changed.begin(), changed.end(), selectedSampleId) == changed.end()) return;
+    if (auto selected = readRepo->findById(selectedSampleId)) refreshAnalysis(analysisFor(*selected));
+}
+
+void MainComponent::scaleSelectedBpm(double factor)
+{
+    if (readRepo == nullptr || writeRepo == nullptr || selectedSampleId <= 0) return;
+    if (factor <= 0.0 || library.getSelectedRowCount() != 1) return;
+    const auto displays = readRepo->smartDisplays({ selectedSampleId });
+    const auto found = displays.find(selectedSampleId);
+    if (found == displays.end() || ! found->second.hasBpm) return;
+    const double next = found->second.bpm * factor;
+    if (next < manualBpmMin || next > manualBpmMax)
+    {
+        // The chips are disabled for this case; this only guards a stale panel frame.
+        status.setText("BPM " + juce::String(next, next == std::round(next) ? 0 : 1)
+            + " is outside " + juce::String(manualBpmMin, 0) + " to "
+            + juce::String(manualBpmMax, 0), juce::dontSendNotification);
+        return;
+    }
+    // Two decimals keep the doubled or halved value of a fractional detection tidy in the catalog.
+    setBpmForRows({ selectedSampleId }, std::round(next * 100.0) / 100.0);
+}
+
+void MainComponent::tapBpmForSelection(double bpm)
+{
+    if (writeRepo == nullptr || selectedSampleId <= 0) return;
+    if (library.getSelectedRowCount() != 1 || ! (bpm > 0.0)) return;
+    // Every tap of a sequence lands here, so the number in the panel follows the clicks; the store
+    // clamps a tempo outside the manual range the same way Set BPM does.
+    setBpmForRows({ selectedSampleId }, std::round(bpm * 100.0) / 100.0);
+}
+
+void MainComponent::setSelectedBpm(double bpm)
+{
+    if (writeRepo == nullptr || selectedSampleId <= 0) return;
+    if (library.getSelectedRowCount() != 1) return;
+    if (! (bpm >= manualBpmMin && bpm <= manualBpmMax)) return;
+    setBpmForRows({ selectedSampleId }, std::round(bpm * 100.0) / 100.0);
 }
 
 void MainComponent::prepareForQuit(std::function<void(bool)> done)
@@ -2574,7 +2626,7 @@ void MainComponent::selectSample(const SampleRecord& r)
 }
 void MainComponent::refreshAnalysis(AnalysisContent content)
 {
-    keyBpm.setValues(content.key, content.bpm);
+    keyBpm.setValues(content.key, content.bpm, content.bpmCanDouble, content.bpmCanHalve);
     analysisCard.setContent(std::move(content));
     resized();   // the card's height inside the viewport follows its content
 }
@@ -2619,12 +2671,18 @@ AnalysisContent MainComponent::analysisFor(const SampleRecord& r) const
         {
             const auto& d = found->second;
             card.key = d.key.isNotEmpty() ? d.key : juce::String("--");
-            card.bpm = d.hasBpm ? juce::String(d.bpm, d.bpm >= 100.0 ? 0 : 1) : juce::String("--");
+            // The hero always has a tempo field to aim at: a file without one reads "n/a" and the
+            // double-click there is how it gains one.
+            card.bpm = d.hasBpm ? juce::String(d.bpm, d.bpm >= 100.0 ? 0 : 1) : juce::String("n/a");
+            // A correction that would leave the manual tempo range is offered disabled, so a
+            // click can never store a different number than the one it showed.
+            card.bpmCanDouble = d.hasBpm && d.bpm * 2.0 <= manualBpmMax;
+            card.bpmCanHalve = d.hasBpm && d.bpm * 0.5 >= manualBpmMin;
         }
         else
         {
             card.key = "--";
-            card.bpm = "--";
+            card.bpm = "n/a";
         }
         if (found != displays.end() && found->second.genre.isNotEmpty())
         {
@@ -5753,7 +5811,6 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
     }
     juce::PopupMenu bpmMenu;
     bpmMenu.addItem(25001, "Set BPM...");
-    bpmMenu.addItem(25002, "Tap BPM...");
     bpmMenu.addItem(25003, "Clear manual BPM", anyManualBpm);
     menu.addSubMenu("BPM", bpmMenu);
 
@@ -5909,23 +5966,6 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                                 return;
                             }
                             safe->setBpmForRows(captured, bpm);
-                        });
-                    return;
-                }
-                if (result == 25002)
-                {
-                    const bool single = files.size() == 1;
-                    const auto title = single ? files.front().fileName
-                        : juce::String((int) files.size()) + " samples";
-                    auto captured = ids;
-                    TapTempoDialog::launch(safe.getComponent(), title,
-                        single ? std::function<void()>([safe] { if (safe != nullptr) safe->preview.startTapLoop(); })
-                               : std::function<void()> {},
-                        single ? std::function<void()>([safe] { if (safe != nullptr) safe->preview.stopTapLoop(); })
-                               : std::function<void()> {},
-                        [safe, captured](double bpm)
-                        {
-                            if (safe != nullptr) safe->setBpmForRows(captured, bpm);
                         });
                     return;
                 }

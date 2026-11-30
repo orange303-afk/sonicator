@@ -122,7 +122,6 @@ Not commands, not rebindable; each is owned by the focused control:
 - Combo boxes, page-size selector, tag filter menus and other value pickers.
 - Mouse gestures: waveform selection, drag to DAW, scroll/zoom, context menus, panel dividers.
 - Local dialog buttons: OK / Cancel / Close, and Enter / Escape inside them.
-- Tap BPM's Space (tap), Return (apply) and Escape (cancel) inside its own dialog.
 - Tracker note input through MIDI.
 - The operating system's file chooser and any native menu.
 

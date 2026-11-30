@@ -400,6 +400,13 @@ private:
     void startCatalogSync(const juce::File&, int64_t sampleId, bool isCopy);
     void setBpmForRows(const std::vector<int64_t>&, double bpm);
     void clearBpmForRows(const std::vector<int64_t>&);
+    // The Analysis hero block's x2 and /2: the tempo that is showing, multiplied or halved and
+    // stored as the manual BPM without a dialog. A step outside the manual range does nothing.
+    void scaleSelectedBpm(double factor);
+    void tapBpmForSelection(double bpm);
+    // The inline field over the hero number: a typed tempo, already inside the manual range.
+    void setSelectedBpm(double bpm);
+    void refreshAnalysisAfterBpmChange(const std::vector<int64_t>& changed);
     void openDiscImage(const SampleRecord&);
     void openDiscImageNow(const SampleRecord&);
     void ensureDiscBrowser();

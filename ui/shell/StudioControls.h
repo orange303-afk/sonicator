@@ -14,6 +14,7 @@ inline constexpr const char* icon = "studioIcon";
 inline constexpr const char* trailingIcon = "studioTrailingIcon";
 inline constexpr const char* circle = "studioCircle";
 inline constexpr const char* chip = "studioChip";
+inline constexpr const char* compactChip = "studioCompactChip";
 inline constexpr const char* checkChip = "studioCheckChip";
 } // namespace properties
 
@@ -36,6 +37,17 @@ inline void setCircle(juce::Button& button, bool round)
 inline int chipStyle(const juce::Button& button)
 {
     return (int) button.getProperties().getWithDefault(properties::chip, 0);
+}
+// A chip that rides a line of text (the Analysis hero's x2 and /2) keeps tighter side padding,
+// so a two-character label still fits in a pill narrower than the 26 px chip.
+inline void setCompactChip(juce::Button& button, bool compact)
+{
+    button.getProperties().set(properties::compactChip, compact);
+    button.repaint();
+}
+inline bool isCompactChip(const juce::Button& button)
+{
+    return (bool) button.getProperties().getWithDefault(properties::compactChip, false);
 }
 inline bool isCheckChip(const juce::Button& button)
 {

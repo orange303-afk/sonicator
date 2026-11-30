@@ -126,9 +126,8 @@ The first load of a window is not a user edit: it never writes an empty selectio
 Confirmation and prompt dialogs are drawn inside the editor, not as top-level windows: hosts do not
 reliably keep a plugin's modal window above their own, and a modal window that dismisses on "input
 outside" closes on the first click inside the DAW. `MainComponent` implements
-`dialogs::EmbeddedDialogHost`; BPM (set and tap), tag and genre prompts, and the preview's
-confirmations all use it. `TapTempoDialog` keeps its own window only outside the plugin. The
-Settings panel was already embedded this way.
+`dialogs::EmbeddedDialogHost`; the BPM, tag and genre prompts, and the preview's confirmations all
+use it. The Settings panel was already embedded this way.
 
 ### Interface scale
 
@@ -220,7 +219,7 @@ DAW project (plugin state v2). Old v1 projects load with both off; host tempo is
 - the application and the plugin keep one catalog open at the same time;
 - restoring a project selection does not autoplay and does not write the application's session;
 - a state restored while the editor is open updates the visible selection and window size;
-- an embedded BPM/tag/genre prompt and tap tempo are drawn inside the editor;
+- an embedded BPM/tag/genre prompt is drawn inside the editor;
 - scanning and file processing are disabled in the embedded window with an explanation;
 - Match: v1 state defaults, four flag combinations, malformed values, two independent instances;
 - host tempo publication from a fake playhead, invalid/missing tempo, release invalidation;

@@ -56,8 +56,17 @@ A manual Type is never overwritten by AutoTag or by a later analysis. It is also
 
 #section("Correcting BPM")
 
-*BPM ▸* offers *Set BPM…*, *Tap BPM…* and *Clear manual BPM*. Tap BPM opens a small dialog: tap
-Space in time, Return applies the average, Escape cancels. Values are limited to 20–300 BPM.
+*BPM ▸* offers *Set BPM…* and *Clear manual BPM*. Values are limited to 20–300 BPM.
+
+The Key/BPM block above the Analysis card carries the quickest corrections: `x2` and `/2` next to
+the tempo multiply or halve the value that is showing, the *Tap BPM* button under them measures
+the pulse from your clicks — tap three times in time with the track and the number follows, with
+each tap stored as the manual BPM at once, without a dialog — and a double-click on the number opens
+a field to type an exact tempo (Return keeps it, Escape or clicking away cancels; a malformed or
+out-of-range number is ignored). A file without a tempo shows *n/a* in that place, and the field
+there is how it gains one — the `x2` and `/2` chips appear as soon as a number is stored. Those
+chips appear only when the file has a tempo; a step that
+would leave 20–300 BPM is shown disabled. *Tap BPM* works without a tempo too, for the same reason.
 
 A manual BPM wins over metadata and DSP. The automatic value remains visible in the stored result, so
 clearing the override brings it back. Half-time and double-time readings are marked ambiguous rather

@@ -263,7 +263,6 @@ TEST_CASE("A fresh plugin inherits the latest window and panels without project 
 #include "plugin/PluginProcessor.h"
 #include "plugin/PluginEditor.h"
 #include "ui/MainComponent.h"
-#include "ui/library/TapTempoDialog.h"
 #include "core/database/CatalogCompatibility.h"
 #include "core/database/Database.h"
 #include "core/database/SampleRepository.h"
@@ -989,16 +988,6 @@ TEST_CASE("Embedded prompts and tap tempo are drawn inside the editor", "[plugin
     cancel->triggerClick();
     REQUIRE(pumpUntil([&] { return findDescendantWithID(app, "embeddedDialog") == nullptr; }));
     CHECK_FALSE(acceptedAgain);
-
-    // Tap tempo uses the same host instead of a DialogWindow the host could lose.
-    double tapped = 0.0;
-    TapTempoDialog::launch(&app, "kick", {}, {}, [&tapped](double bpm) { tapped = bpm; });
-    auto* tempoOverlay = findDescendantWithID(app, "embeddedDialog");
-    REQUIRE(tempoOverlay != nullptr);
-    auto* tempo = findDescendantWithID(app, "tapTempoDialog");
-    REQUIRE(tempo != nullptr);
-    CHECK(tempo->getParentComponent() == tempoOverlay);
-    juce::ignoreUnused(tapped);
 }
 
 TEST_CASE("Application and plug-in keep one catalog open at the same time", "[plugin][catalog][ui]")
