@@ -69,6 +69,15 @@ void BrowserWindow::visibilityChanged()
     if (! isVisible() && panel != nullptr) panel->windowHidden();
 }
 
+#if JUCE_MAC
+void BrowserWindow::resized()
+{
+    // The panel is a child, not a content component, so nothing else gives it a size: without this
+    // the dock showed a correctly sized window with a 0x0 panel inside it.
+    if (panel != nullptr) panel->setBounds(getLocalBounds());
+}
+#endif
+
 #if ! JUCE_MAC
 void BrowserWindow::closeButtonPressed()
 {

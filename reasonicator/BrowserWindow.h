@@ -20,6 +20,7 @@ public:
     static void destroy();
 
     void visibilityChanged() override;
+    void resized() override;
     BrowserPanel* browserPanel() const { return panel; }
 
 private:
