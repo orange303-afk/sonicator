@@ -331,8 +331,8 @@ remote, and `git -c remote.origin.url=... fetch origin` still resolves the SSH U
 with `Permission denied (publickey)`. The second line above is how a push made this way updates
 `origin/main`, so the next `git status` does not report the branch as ahead.
 
-Dispatch `.github/workflows/release-installers.yml` and `.github/workflows/release-catalina.yml` on
-the release commit (`workflow_dispatch`), wait for green, download the four workflow artifacts
+Dispatch `.github/workflows/release-installers.yml` on the release commit
+(`workflow_dispatch`), wait for green, download the four workflow artifacts
 (`SONICATOR-macOS-universal`, `SONICATOR-macOS-x86_64-10.15`, `SONICATOR-Windows-x64`,
 `SONICATOR-Linux-x86_64`), verify every SHA-256 file and assemble the six release assets.
 
