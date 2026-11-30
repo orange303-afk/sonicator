@@ -25,6 +25,13 @@ it does not manage it.
 macOS builds the extension from the same REAPER SDK; `reasonicator/CMakeLists.txt` fetches WDL next
 to it, because the SDK's `swell.h` include is relative to its own headers.
 
+On macOS the module resolves the ONNX runtime through the shared core, so the package ships
+`libonnxruntime.dylib` beside it and the module carries an `@loader_path` rpath instead of the build
+tree's. The integration script installs both files and records them in
+`UserPlugins/.reasonicator-files`; a runtime another extension already keeps there is moved to
+`libonnxruntime.dylib.reasonicator-backup` once and restored when ReaSonicator is removed, so nothing
+that belongs to someone else is deleted.
+
 The extension asks REAPER only for the functions it calls (`REAPERAPI_MINIMAL` plus
 `REAPERAPI_WANT_*`) and then checks that set by name. A host that lacks an unused function — REAPER
 7.84 on macOS has no take-marker calls — no longer refuses the whole extension; a missing function it
