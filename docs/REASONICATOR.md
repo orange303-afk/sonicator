@@ -32,6 +32,14 @@ tree's. The integration script installs both files and records them in
 `libonnxruntime.dylib.reasonicator-backup` once and restored when ReaSonicator is removed, so nothing
 that belongs to someone else is deleted.
 
+The two hosts take different things into their docker, and the window follows that. Windows takes the
+window itself, so the browser is an ordinary document window there. macOS takes the peer's *view*:
+the docker shows it, and the window it came from would be left behind as an empty frame that could be
+closed — and closing it destroys the view the docker is showing. Every attempt to hide that frame
+(making it invisible, moving it, ordering it out) ended with JUCE hiding the view too, so macOS uses
+no frame at all: a plain component on a borderless peer, sized and laid out by `BrowserWindow::resized`
+because nothing else gives a child panel its bounds. The docker tab is the whole chrome on that side.
+
 The extension asks REAPER only for the functions it calls (`REAPERAPI_MINIMAL` plus
 `REAPERAPI_WANT_*`) and then checks that set by name. A host that lacks an unused function — REAPER
 7.84 on macOS has no take-marker calls — no longer refuses the whole extension; a missing function it

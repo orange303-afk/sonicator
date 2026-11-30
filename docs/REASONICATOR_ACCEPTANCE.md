@@ -1,7 +1,7 @@
 # ReaSonicator acceptance
 
-What the build and CI prove, and what only a machine with REAPER can settle. Update the date and the
-package hash with every run.
+What the build and CI prove, and what only a machine with REAPER can settle. Update the date, the
+package hash and the REAPER version with every run.
 
 ## Proven automatically
 
@@ -14,43 +14,46 @@ package hash with every run.
   throwaway REAPER root.
 - macOS: the universal and the 10.15 packages build with the fourth component; `build-pkg.sh` fails
   without the dylib or a required slice; the package test rejects a payload that links a runtime it
-  does not ship or carries a build-tree rpath; CI installs the package and then, from
+  does not carry or carries a build-tree rpath; CI installs the package and then, from
   `$RUNNER_TEMP`, dlopens the installed dylib, runs the integration script twice (one startup block),
-  checks an unrelated file in `UserPlugins` survives, and uninstalls.
+  checks an unrelated file and a foreign `libonnxruntime.dylib` survive, and uninstalls.
 
 ## Manual matrix
 
-REAPER itself is on nobody's runner, so the host side is unproven until someone opens it. Run the
+REAPER itself is on nobody's runner, so the host side is proven only where someone opened it. Run the
 same list on both REAPER builds that matter: **7.84 arm64** (the reported one) and the **current
 release**. Record REAPER's version, macOS version, package name and its SHA-256.
 
 Prepare the machine so nothing from a build tree can rescue the module: install from the package only,
 and keep `REASONICATOR_LOG=1` in the environment (`launchctl setenv REASONICATOR_LOG 1`, then restart
-REAPER); the log is `$TMPDIR/reasonicator.log`.
+REAPER). The log is `$TMPDIR/reaper_reasonicator/reasonicator.log`, and it names the load result, the
+action id, the docker state, the docked geometry and every click that reaches JUCE.
 
-- [ ] `dlopen` of the installed dylib succeeds with a clean environment — `otool -L` shows only system
-      libraries, no `onnxruntime`, no `/Users/...` rpath.
-- [ ] The log reads `load: caller_version=… missing=0` and then `action id=…`; nothing in
-      `missing required:`.
-- [ ] The Action List command opens the tab; closing it and running the command again re-opens it.
-- [ ] The catalog loads and the status line shows a count.
-- [ ] **The panel reacts**: clicking a row selects it, *Filters* and *History* open their menus, typing
-      in the search field filters and does not fire Action List shortcuts, *Play* and *Stop* work.
-      With `REASONICATOR_LOG=1` each of those leaves a `click … on=<component>` or `key …` line —
-      a click that leaves no line never reached JUCE.
-- [ ] The log shows `window active=yes` when the tab is clicked; if it stays `no`, the host keeps the
-      keyboard and the diagnosis is in the dock, not in the panel.
-- [ ] Drag from a row into the arrangement inserts the file; a waveform range drag inserts the
-      prepared WAV.
+### Windows, REAPER 7.86 x64 — 2026-11-30
+
+- [x] The tab docks, shows the real catalog (400 of 350448) and the folder tree.
+- [x] The waveform draws from the file; range drag prepares a WAV.
+- [x] Closing and re-opening keeps the tab's place.
 - [ ] Double-click inserts on the selected track at the playhead.
-- [ ] Uninstall removes the dylib and exactly the marked startup block, and leaves every other file in
-      `UserPlugins` alone.
+- [ ] Auto Play follows the selection; the volume slider changes preview level only.
+- [ ] Playing the arrangement stops the preview.
 
-If the tab opens but the panel does not react, that is the open defect: attach the log lines from the
-first three clicks. Do not treat a visible tab as a working one.
+### macOS 26.7.3, REAPER 7.84 arm64 — 2026-11-30
 
-## Pending by platform
+Set with a local arm64 build of `84286e6` installed into `UserPlugins` by the integration script:
 
-- macOS docking: the tab appears and the panel paints, but input through the docked window is still
-  under investigation; the diagnostics above were added for it.
-- Linux: no extension in this edition, packages carry the application alone.
+- [x] `load: caller_version=526 missing=0`, `action id=53000`; no `missing required:` line.
+- [x] The docked view belongs to REAPER (`viewSuperview=REAPERSwell_hwnd`) and is not hidden.
+- [x] No second window and no empty frame: macOS uses a borderless peer with no frame to leave behind.
+- [x] The panel fills the tab (`dock+0 panel=showing 390x761`, then `372x779` as the docker resized).
+- [x] Clicks reach JUCE (`click x=… y=…` lines) and the panel responds; owner confirmed the tab works.
+- [ ] Drag from a row into the arrangement, and a waveform range drag.
+- [ ] Double-click insert, Auto Play and the preview volume.
+- [ ] Re-opening the tab after closing it, and project reload.
+- [ ] The universal package on a clean Mac (`84286e6` and later), and the 10.15 package.
+
+### What is still open
+
+- The macOS universal package is the next thing to install on a Mac that never built SONICATOR: the
+  local build above proves the host side, not the packaging path.
+- Linux ships the application alone; there is no REAPER extension there.
