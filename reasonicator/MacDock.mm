@@ -18,13 +18,11 @@ bool macHideWindow(void* windowHandle)
     if (windowHandle == nullptr) return false;
     NSWindow* window = (NSWindow*) windowHandle;
     // Not orderOut: JUCE treats an ordered-out window as hidden and hides its view with it, which
-    // blanks the panel inside the docker. The frame is made invisible and untouchable instead, and
-    // pushed far off screen, while the view keeps its own visibility in REAPER's window.
+    // blanks the panel inside the docker. Moving it is just as bad — the docker hides the view when
+    // the window it adopted leaves its place — so the frame is only made transparent and
+    // click-through, and stays where the docker expects its window to be.
     [window setAlphaValue: 0.0];
     [window setIgnoresMouseEvents: YES];
-    NSRect frame = [window frame];
-    frame.origin = NSMakePoint(-30000.0, -30000.0);
-    [window setFrame: frame display: NO];
     return [window isVisible] == YES;
 }
 

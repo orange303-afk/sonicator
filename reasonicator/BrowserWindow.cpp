@@ -6,6 +6,21 @@ namespace sonicator::rea
 {
 BrowserWindow* BrowserWindow::current = nullptr;
 
+#if JUCE_MAC
+BrowserWindow::BrowserWindow()
+{
+    current = this;
+    setOpaque(true);
+    const auto settings = SettingsStore(AppSettings::defaultSettingsFile()).load();
+    theme::apply(settings.theme);
+    lookAndFeel.refreshColours();
+    setLookAndFeel(&lookAndFeel);
+
+    panel = new BrowserPanel();
+    addAndMakeVisible(panel);
+    setSize(326, 784);
+}
+#else
 BrowserWindow::BrowserWindow()
     : juce::DocumentWindow("ReaSonicator", theme::background, juce::DocumentWindow::closeButton)
 {
@@ -25,6 +40,7 @@ BrowserWindow::BrowserWindow()
     // The sketch's proportions, not a fixed size: REAPER resizes the window to its docker.
     centreWithSize(326, 784);
 }
+#endif
 
 BrowserWindow::~BrowserWindow()
 {
@@ -53,20 +69,12 @@ void BrowserWindow::visibilityChanged()
     if (! isVisible() && panel != nullptr) panel->windowHidden();
 }
 
+#if ! JUCE_MAC
 void BrowserWindow::closeButtonPressed()
 {
-    // While the window is docked, macOS shows its view inside the docker and leaves this window as an
-    // empty frame. Closing it here hides that frame instead of the component, which would take the
-    // view the docker is showing off screen with it.
-    if (rea::isBrowserDocked())
-    {
-        const bool hidden = rea::hideStrayWindow();
-        rea::log(juce::String("close while docked, frame hidden=") + (hidden ? "yes" : "no"));
-        return;
-    }
-    // Hiding keeps the panel, its catalog connection and its place in the docker. Destroying it
-    // here would take the tab away from the user's layout on every close.
+    // Docked, closing this window closes the tab's surface: hide it, keep the panel and its state.
     if (panel != nullptr) panel->windowHidden();
     setVisible(false);
 }
+#endif
 } // namespace sonicator::rea

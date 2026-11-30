@@ -5,20 +5,37 @@
 
 namespace sonicator::rea
 {
-// The window REAPER reparents into its docker. Closing it hides it instead of destroying it, so the
-// tab keeps its place and the panel keeps its state; only unloading the extension destroys it.
-// It is also the DragAndDropContainer the row drag originates from.
-//
-// macOS takes the peer's view and leaves this window behind as an empty frame, which is why the
-// extension hides that frame after docking (MacDock.mm) and why the close button does nothing while
-// the window is docked: closing it would destroy the view the docker is showing.
+#if JUCE_MAC
+// macOS takes the peer's *view* into its docker and leaves the window behind as an empty frame, and
+// every attempt to hide that frame also hid the view the docker was showing. So on macOS there is no
+// window frame at all: a plain component on a borderless desktop peer. The docker tab is the only
+// chrome the user needs; closing it is REAPER's business.
+class BrowserWindow final : public juce::Component, public juce::DragAndDropContainer
+{
+public:
+    BrowserWindow();
+    ~BrowserWindow() override;
+
+    static BrowserWindow* instance();
+    static void destroy();
+
+    void visibilityChanged() override;
+    BrowserPanel* browserPanel() const { return panel; }
+
+private:
+    BrowserPanel* panel = nullptr;
+    SonicatorLookAndFeel lookAndFeel;
+    static BrowserWindow* current;
+};
+#else
+// On Windows REAPER takes the whole window into its docker, so the window is an ordinary document
+// window and its title bar disappears with the docking.
 class BrowserWindow final : public juce::DocumentWindow, public juce::DragAndDropContainer
 {
 public:
     BrowserWindow();
     ~BrowserWindow() override;
 
-    // Creates the window on first use; every later call returns the same one.
     static BrowserWindow* instance();
     static void destroy();
 
@@ -31,4 +48,5 @@ private:
     SonicatorLookAndFeel lookAndFeel;
     static BrowserWindow* current;
 };
+#endif
 } // namespace sonicator::rea

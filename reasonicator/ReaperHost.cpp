@@ -94,11 +94,6 @@ void releasePreviewLock()
 
 juce::File settingsFile() { return AppSettings::defaultSettingsFile(); }
 
-#if defined(__APPLE__)
-// The window macOS leaves behind once the docker takes its view, retained until shutdown.
-void* strayWindowHandle = nullptr;
-#endif
-
 } // namespace
 
 // A load-and-dock problem inside the host is invisible from outside it: REAPER shows no window of
@@ -168,16 +163,15 @@ void showBrowser()
 
     auto* hwnd = (HWND) peer->getNativeHandle();
     browserHandle = hwnd;
-    // macOS: the docker takes the peer view and leaves the window behind as an empty frame. Keep a
-    // retained handle on it before docking, then keep it off screen: focus requests and the dock
-    // activation re-show it, so one hide is not enough.
 #if defined(__APPLE__)
-    if (strayWindowHandle == nullptr)
+    // macOS: the docker takes the peer view, so there is no frame of ours to leave behind. The log
+    // keeps one line of AppKit facts for a report: which window the view sits in now.
     {
-        strayWindowHandle = macWindowOf(peer->getNativeHandle());
+        void* ownWindow = macWindowOf(peer->getNativeHandle());
         char description[512] = {};
-        macDescribe(strayWindowHandle, peer->getNativeHandle(), description, (int) sizeof(description));
+        macDescribe(ownWindow, peer->getNativeHandle(), description, (int) sizeof(description));
         debugLog(juce::String("before dock: ") + juce::String::fromUTF8(description));
+        macReleaseWindow(ownWindow);
     }
 #endif
     const bool docked = DockIsChildOfDock != nullptr && DockIsChildOfDock(hwnd, nullptr) >= 0;
@@ -215,18 +209,13 @@ void showBrowser()
     window->grabKeyboardFocus();
     debugLog("focus requested after docking");
 #if defined(__APPLE__)
-    // After focus, and again a few times: JUCE's focus request and REAPER's activation each bring
-    // the leftover frame back. The view lives in the docker, so hiding its old window is safe.
     {
+        void* ownWindow = macWindowOf(peer->getNativeHandle());
         char description[512] = {};
-        macDescribe(strayWindowHandle, peer->getNativeHandle(), description, (int) sizeof(description));
+        macDescribe(ownWindow, peer->getNativeHandle(), description, (int) sizeof(description));
         debugLog(juce::String("after dock: ") + juce::String::fromUTF8(description));
+        macReleaseWindow(ownWindow);
     }
-    hideStrayWindow();
-    juce::Timer::callAfterDelay(250, [] { hideStrayWindow(); });
-    juce::Timer::callAfterDelay(700, [] { hideStrayWindow(); });
-    juce::Timer::callAfterDelay(1500, [] { hideStrayWindow(); });
-    debugLog("stray window hidden");
 #endif
 }
 
@@ -246,21 +235,6 @@ bool isBrowserDocked()
 {
     if (browserHandle == nullptr || DockIsChildOfDock == nullptr) return false;
     return DockIsChildOfDock(browserHandle, nullptr) >= 0;
-}
-
-bool hideStrayWindow()
-{
-#if defined(__APPLE__)
-    if (strayWindowHandle == nullptr) return false;
-    const bool stillVisible = macHideWindow(strayWindowHandle);
-    char description[512] = {};
-    macDescribe(strayWindowHandle, browserHandle, description, (int) sizeof(description));
-    log(juce::String("hide stray: stillVisible=") + (stillVisible ? "yes" : "no") + " "
-        + juce::String::fromUTF8(description));
-    return true;
-#else
-    return false;
-#endif
 }
 
 void toggleBrowser()
@@ -326,10 +300,6 @@ bool initialise(void* info, ToggleHandler onToggle)
 void shutdown()
 {
     toggleHandler = nullptr;
-#if defined(__APPLE__)
-    macReleaseWindow(strayWindowHandle);
-    strayWindowHandle = nullptr;
-#endif
     if (pluginInfo != nullptr && actionCommand != 0)
         plugin_register("-accelerator", &keyboard);
     browserHandle = nullptr;
