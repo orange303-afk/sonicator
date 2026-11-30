@@ -172,7 +172,13 @@ void showBrowser()
     // retained handle on it before docking, then keep it off screen: focus requests and the dock
     // activation re-show it, so one hide is not enough.
 #if defined(__APPLE__)
-    if (strayWindowHandle == nullptr) strayWindowHandle = macWindowOf(peer->getNativeHandle());
+    if (strayWindowHandle == nullptr)
+    {
+        strayWindowHandle = macWindowOf(peer->getNativeHandle());
+        char description[512] = {};
+        macDescribe(strayWindowHandle, peer->getNativeHandle(), description, (int) sizeof(description));
+        debugLog(juce::String("before dock: ") + juce::String::fromUTF8(description));
+    }
 #endif
     const bool docked = DockIsChildOfDock != nullptr && DockIsChildOfDock(hwnd, nullptr) >= 0;
     debugLog("show hwnd=" + juce::String::toHexString((juce::int64) (juce::pointer_sized_int) hwnd)
@@ -211,6 +217,11 @@ void showBrowser()
 #if defined(__APPLE__)
     // After focus, and again a few times: JUCE's focus request and REAPER's activation each bring
     // the leftover frame back. The view lives in the docker, so hiding its old window is safe.
+    {
+        char description[512] = {};
+        macDescribe(strayWindowHandle, peer->getNativeHandle(), description, (int) sizeof(description));
+        debugLog(juce::String("after dock: ") + juce::String::fromUTF8(description));
+    }
     hideStrayWindow();
     juce::Timer::callAfterDelay(250, [] { hideStrayWindow(); });
     juce::Timer::callAfterDelay(700, [] { hideStrayWindow(); });
@@ -241,7 +252,11 @@ bool hideStrayWindow()
 {
 #if defined(__APPLE__)
     if (strayWindowHandle == nullptr) return false;
-    macHideWindow(strayWindowHandle);
+    const bool stillVisible = macHideWindow(strayWindowHandle);
+    char description[512] = {};
+    macDescribe(strayWindowHandle, browserHandle, description, (int) sizeof(description));
+    log(juce::String("hide stray: stillVisible=") + (stillVisible ? "yes" : "no") + " "
+        + juce::String::fromUTF8(description));
     return true;
 #else
     return false;
