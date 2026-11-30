@@ -17,7 +17,14 @@ bool macHideWindow(void* windowHandle)
 {
     if (windowHandle == nullptr) return false;
     NSWindow* window = (NSWindow*) windowHandle;
-    [window orderOut: nil];
+    // Not orderOut: JUCE treats an ordered-out window as hidden and hides its view with it, which
+    // blanks the panel inside the docker. The frame is made invisible and untouchable instead, and
+    // pushed far off screen, while the view keeps its own visibility in REAPER's window.
+    [window setAlphaValue: 0.0];
+    [window setIgnoresMouseEvents: YES];
+    NSRect frame = [window frame];
+    frame.origin = NSMakePoint(-30000.0, -30000.0);
+    [window setFrame: frame display: NO];
     return [window isVisible] == YES;
 }
 
@@ -34,11 +41,11 @@ void* macDescribe(void* windowHandle, void* viewHandle, char* buffer, int size)
     NSView* view = (NSView*) viewHandle;
     NSWindow* viewWindow = view != nil ? [view window] : nil;
     std::snprintf(buffer, (size_t) size,
-                  "window=%p visible=%d key=%d frame=%.0fx%.0f title='%s' | viewWindow=%p "
+                  "window=%p visible=%d alpha=%.2f frame=%.0fx%.0f title='%s' | viewWindow=%p "
                   "viewSuperview='%s' viewHidden=%d",
                   (void*) window,
                   window != nil ? (int) [window isVisible] : -1,
-                  window != nil ? (int) [window isKeyWindow] : -1,
+                  window != nil ? (double) [window alphaValue] : -1.0,
                   window != nil ? [window frame].size.width : 0.0,
                   window != nil ? [window frame].size.height : 0.0,
                   window != nil && [window title] != nil
