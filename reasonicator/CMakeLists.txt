@@ -37,6 +37,10 @@ add_library(Reasonicator SHARED
     AboutPopup.cpp
     SampleList.cpp
     WaveformStrip.cpp)
+if(APPLE)
+    # The only Objective-C++ file: hiding the frame macOS leaves behind after docking a view.
+    target_sources(Reasonicator PRIVATE MacDock.mm)
+endif()
 target_include_directories(Reasonicator PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/.."

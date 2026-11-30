@@ -25,6 +25,8 @@ void toggleBrowser();
 void showBrowser();
 void hideBrowser();
 bool isBrowserVisible();
+// True while REAPER has the browser window in one of its dockers.
+bool isBrowserDocked();
 
 // Playback through REAPER's preview engine: it borrows the project's audio device, starts no
 // transport and creates no project elements.

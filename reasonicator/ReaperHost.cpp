@@ -1,6 +1,7 @@
 // The only translation unit that sees REAPER's SDK. Everything else talks to ReaperHost.h.
 #include "ReaperHost.h"
 #include "BrowserWindow.h"
+#include "MacDock.h"
 #include "core/settings/AppSettings.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -162,6 +163,12 @@ void showBrowser()
 
     auto* hwnd = (HWND) peer->getNativeHandle();
     browserHandle = hwnd;
+    // macOS: the docker takes the peer view and leaves the window behind as an empty frame. Keep a
+    // handle on it before docking, then hide it, so the dock is the only surface on screen.
+    void* strayWindow = nullptr;
+#if defined(__APPLE__)
+    strayWindow = macWindowOf(peer->getNativeHandle());
+#endif
     const bool docked = DockIsChildOfDock != nullptr && DockIsChildOfDock(hwnd, nullptr) >= 0;
     debugLog("show hwnd=" + juce::String::toHexString((juce::int64) (juce::pointer_sized_int) hwnd)
              + " docked=" + (docked ? "yes" : "no"));
@@ -190,6 +197,11 @@ void showBrowser()
     window->setVisible(true);
     if (DockWindowActivate != nullptr) DockWindowActivate(hwnd);
     else window->toFront(true);
+#if defined(__APPLE__)
+    // After activation, so nothing in the dock path re-shows the frame.
+    macHideWindow(strayWindow);
+    debugLog("stray window hidden");
+#endif
     // A docked window is not a window REAPER gives the keyboard to: its own view keeps first
     // responder. Ask our peer for focus explicitly, which is what makes typing in the search field
     // possible on macOS; on Windows the host already did it and this changes nothing.
@@ -208,6 +220,12 @@ bool isBrowserVisible()
 {
     auto* window = BrowserWindow::instance();
     return window != nullptr && window->isVisible();
+}
+
+bool isBrowserDocked()
+{
+    if (browserHandle == nullptr || DockIsChildOfDock == nullptr) return false;
+    return DockIsChildOfDock(browserHandle, nullptr) >= 0;
 }
 
 void toggleBrowser()

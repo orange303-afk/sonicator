@@ -46,20 +46,23 @@ void BrowserWindow::destroy()
     delete window;
 }
 
-void BrowserWindow::activeWindowStatusChanged()
-{
-    rea::log(juce::String("window active=") + (isActiveWindow() ? "yes" : "no")
-             + " visible=" + (isVisible() ? "yes" : "no")
-             + " onDesktop=" + (isOnDesktop() ? "yes" : "no"));
-}
-
 void BrowserWindow::visibilityChanged()
 {
     rea::log(juce::String("window visibility=") + (isVisible() ? "shown" : "hidden"));
+    // A tab REAPER hides must not keep auditioning: the panel is not on screen any more.
+    if (! isVisible() && panel != nullptr) panel->windowHidden();
 }
 
 void BrowserWindow::closeButtonPressed()
 {
+    // While the window is docked, macOS shows the same view twice: closing the stray frame destroys
+    // the view the docker is displaying, and the tab goes dead. There is no close button to press in
+    // that state on Windows, so this only ever runs in the floating case there.
+    if (rea::isBrowserDocked())
+    {
+        rea::log("close ignored: the browser is docked");
+        return;
+    }
     // Hiding keeps the panel, its catalog connection and its place in the docker. Destroying it
     // here would take the tab away from the user's layout on every close.
     if (panel != nullptr) panel->windowHidden();
