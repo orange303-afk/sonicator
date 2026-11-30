@@ -101,7 +101,7 @@ void logPanelState(const juce::String& when)
     auto* window = BrowserWindow::instance();
     if (window == nullptr) return;
     auto* panel = window->browserPanel();
-    debugLog(when
+    log(when
              + " window visible=" + (window->isVisible() ? "yes" : "no")
              + " showing=" + (window->isShowing() ? "yes" : "no")
              + " size=" + juce::String(window->getWidth()) + "x" + juce::String(window->getHeight())
