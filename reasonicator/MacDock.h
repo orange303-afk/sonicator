@@ -7,8 +7,8 @@ namespace sonicator::rea
 // The native window behind a peer view, retained so it cannot be freed while we hide it.
 // Returns nullptr where AppKit is not available (the Windows build never calls it).
 void* macWindowOf(void* viewHandle);
-// Hides that window without touching the view it used to hold. macOS dockers take the view out of
-// the window and leave an empty frame floating over the arrangement; hiding the frame is what makes
-// the dock the only visible surface.
+// Takes that window off screen without touching the view it used to hold.
 void macHideWindow(void* windowHandle);
+// Drops the reference taken by macWindowOf.
+void macReleaseWindow(void* windowHandle);
 } // namespace sonicator::rea

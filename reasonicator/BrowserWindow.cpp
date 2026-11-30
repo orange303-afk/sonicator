@@ -55,12 +55,13 @@ void BrowserWindow::visibilityChanged()
 
 void BrowserWindow::closeButtonPressed()
 {
-    // While the window is docked, macOS shows the same view twice: closing the stray frame destroys
-    // the view the docker is displaying, and the tab goes dead. There is no close button to press in
-    // that state on Windows, so this only ever runs in the floating case there.
+    // While the window is docked, macOS shows its view inside the docker and leaves this window as an
+    // empty frame. Closing it here hides that frame instead of the component, which would take the
+    // view the docker is showing off screen with it.
     if (rea::isBrowserDocked())
     {
-        rea::log("close ignored: the browser is docked");
+        const bool hidden = rea::hideStrayWindow();
+        rea::log(juce::String("close while docked, frame hidden=") + (hidden ? "yes" : "no"));
         return;
     }
     // Hiding keeps the panel, its catalog connection and its place in the docker. Destroying it

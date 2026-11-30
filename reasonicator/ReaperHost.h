@@ -27,6 +27,8 @@ void hideBrowser();
 bool isBrowserVisible();
 // True while REAPER has the browser window in one of its dockers.
 bool isBrowserDocked();
+// macOS: takes the window REAPER leaves behind after docking its view off screen. False elsewhere.
+bool hideStrayWindow();
 
 // Playback through REAPER's preview engine: it borrows the project's audio device, starts no
 // transport and creates no project elements.

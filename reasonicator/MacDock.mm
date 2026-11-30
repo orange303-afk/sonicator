@@ -15,10 +15,13 @@ void* macWindowOf(void* viewHandle)
 void macHideWindow(void* windowHandle)
 {
     if (windowHandle == nullptr) return;
-    NSWindow* window = (NSWindow*) windowHandle;
-    // orderOut leaves the object alive for JUCE; our retain only guaranteed it until this call.
-    [window orderOut: nil];
-    [window release];
+    [(NSWindow*) windowHandle orderOut: nil];
+}
+
+void macReleaseWindow(void* windowHandle)
+{
+    if (windowHandle == nullptr) return;
+    [(NSWindow*) windowHandle release];
 }
 } // namespace sonicator::rea
 #else
@@ -26,5 +29,6 @@ namespace sonicator::rea
 {
 void* macWindowOf(void*) { return nullptr; }
 void macHideWindow(void*) {}
+void macReleaseWindow(void*) {}
 }
 #endif

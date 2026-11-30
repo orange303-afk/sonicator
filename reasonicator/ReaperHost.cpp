@@ -94,6 +94,11 @@ void releasePreviewLock()
 
 juce::File settingsFile() { return AppSettings::defaultSettingsFile(); }
 
+#if defined(__APPLE__)
+// The window macOS leaves behind once the docker takes its view, retained until shutdown.
+void* strayWindowHandle = nullptr;
+#endif
+
 } // namespace
 
 // A load-and-dock problem inside the host is invisible from outside it: REAPER shows no window of
@@ -164,10 +169,10 @@ void showBrowser()
     auto* hwnd = (HWND) peer->getNativeHandle();
     browserHandle = hwnd;
     // macOS: the docker takes the peer view and leaves the window behind as an empty frame. Keep a
-    // handle on it before docking, then hide it, so the dock is the only surface on screen.
-    void* strayWindow = nullptr;
+    // retained handle on it before docking, then keep it off screen: focus requests and the dock
+    // activation re-show it, so one hide is not enough.
 #if defined(__APPLE__)
-    strayWindow = macWindowOf(peer->getNativeHandle());
+    if (strayWindowHandle == nullptr) strayWindowHandle = macWindowOf(peer->getNativeHandle());
 #endif
     const bool docked = DockIsChildOfDock != nullptr && DockIsChildOfDock(hwnd, nullptr) >= 0;
     debugLog("show hwnd=" + juce::String::toHexString((juce::int64) (juce::pointer_sized_int) hwnd)
@@ -197,17 +202,21 @@ void showBrowser()
     window->setVisible(true);
     if (DockWindowActivate != nullptr) DockWindowActivate(hwnd);
     else window->toFront(true);
-#if defined(__APPLE__)
-    // After activation, so nothing in the dock path re-shows the frame.
-    macHideWindow(strayWindow);
-    debugLog("stray window hidden");
-#endif
     // A docked window is not a window REAPER gives the keyboard to: its own view keeps first
     // responder. Ask our peer for focus explicitly, which is what makes typing in the search field
     // possible on macOS; on Windows the host already did it and this changes nothing.
     peer->grabFocus();
     window->grabKeyboardFocus();
     debugLog("focus requested after docking");
+#if defined(__APPLE__)
+    // After focus, and again a few times: JUCE's focus request and REAPER's activation each bring
+    // the leftover frame back. The view lives in the docker, so hiding its old window is safe.
+    hideStrayWindow();
+    juce::Timer::callAfterDelay(250, [] { hideStrayWindow(); });
+    juce::Timer::callAfterDelay(700, [] { hideStrayWindow(); });
+    juce::Timer::callAfterDelay(1500, [] { hideStrayWindow(); });
+    debugLog("stray window hidden");
+#endif
 }
 
 void hideBrowser()
@@ -226,6 +235,17 @@ bool isBrowserDocked()
 {
     if (browserHandle == nullptr || DockIsChildOfDock == nullptr) return false;
     return DockIsChildOfDock(browserHandle, nullptr) >= 0;
+}
+
+bool hideStrayWindow()
+{
+#if defined(__APPLE__)
+    if (strayWindowHandle == nullptr) return false;
+    macHideWindow(strayWindowHandle);
+    return true;
+#else
+    return false;
+#endif
 }
 
 void toggleBrowser()
@@ -291,6 +311,10 @@ bool initialise(void* info, ToggleHandler onToggle)
 void shutdown()
 {
     toggleHandler = nullptr;
+#if defined(__APPLE__)
+    macReleaseWindow(strayWindowHandle);
+    strayWindowHandle = nullptr;
+#endif
     if (pluginInfo != nullptr && actionCommand != 0)
         plugin_register("-accelerator", &keyboard);
     browserHandle = nullptr;
