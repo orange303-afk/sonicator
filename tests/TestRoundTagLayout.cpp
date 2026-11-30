@@ -265,7 +265,11 @@ TEST_CASE("A further orbit appears only as the pointer travels outward", "[tags]
 
     menu.open(geometry, "3 files", "TAGS");
     menu.mouseMove(mouseClick(menu, { 450.0f, 450.0f + 205.0f }));
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(400);
+    // The reveal approaches its target exponentially and the timer's step is capped, so how long
+    // it takes depends on how busy the runner is: wait for the state, not for a wall-clock time.
+    const auto deadline = juce::Time::getMillisecondCounter() + 3000;
+    while (menu.ringOpacity(2) <= 0.8f && juce::Time::getMillisecondCounter() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
     REQUIRE(menu.ringOpacity(2) > 0.8f);
     menu.mouseDown(mouseClick(menu, far));
     REQUIRE(picks == 1);
