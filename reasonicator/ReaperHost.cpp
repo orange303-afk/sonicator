@@ -94,6 +94,25 @@ void releasePreviewLock()
 
 juce::File settingsFile() { return AppSettings::defaultSettingsFile(); }
 
+// JUCE decides what to paint from its own idea of the window: a view reparented by a host can be
+// on screen and still be "not showing" to JUCE. These lines say which of the two happened.
+void logPanelState(const juce::String& when)
+{
+    auto* window = BrowserWindow::instance();
+    if (window == nullptr) return;
+    auto* panel = window->browserPanel();
+    debugLog(when
+             + " window visible=" + (window->isVisible() ? "yes" : "no")
+             + " showing=" + (window->isShowing() ? "yes" : "no")
+             + " size=" + juce::String(window->getWidth()) + "x" + juce::String(window->getHeight())
+             + " peer=" + (window->getPeer() != nullptr ? "yes" : "no")
+             + " panel=" + (panel != nullptr
+                                ? (panel->isShowing() ? "showing" : "not showing")
+                                  + juce::String(" ") + juce::String(panel->getWidth()) + "x"
+                                  + juce::String(panel->getHeight())
+                                : juce::String("none")));
+}
+
 } // namespace
 
 // A load-and-dock problem inside the host is invisible from outside it: REAPER shows no window of
@@ -208,6 +227,9 @@ void showBrowser()
     peer->grabFocus();
     window->grabKeyboardFocus();
     debugLog("focus requested after docking");
+    logPanelState("dock+0");
+    juce::Timer::callAfterDelay(800, [] { logPanelState("dock+0.8s"); });
+    juce::Timer::callAfterDelay(2000, [] { logPanelState("dock+2s"); });
 #if defined(__APPLE__)
     {
         void* ownWindow = macWindowOf(peer->getNativeHandle());
@@ -238,8 +260,7 @@ bool isBrowserDocked()
 }
 
 void toggleBrowser()
-{
-    if (isBrowserVisible()) hideBrowser();
+{    if (isBrowserVisible()) hideBrowser();
     else showBrowser();
 }
 
