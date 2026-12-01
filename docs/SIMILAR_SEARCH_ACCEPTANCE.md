@@ -26,8 +26,8 @@ below to "passed" without the evidence named in it.
 
 Run: `SonicatorTests "[search][similar]"`. Last run 2026-12-01 on Windows, Debug build: 11 cases,
 74 assertions, all passing — including a real `MainComponent` where the result set arrives in the
-table and the chip returns to the whole library. The full suite at the same commit: 1425 cases,
-1416 passed, 9 platform skips, 0 failures.
+table and the chip returns to the whole library. The full suite at the same commit: 1432 cases,
+1423 passed, 9 platform skips, 0 failures.
 
 ## Calibration on labelled data
 
@@ -48,20 +48,28 @@ result by less than a point and would have been speculation.
 
 ## Live check on the owner's catalog
 
-Measured 2026-12-01 against the 11,357 vectors the first session had cached, with the shipping
-weights and shoulder, recomputed offline from the same table:
+**Full coverage, 2026-12-01.** After `LIBRARY -> Describe library for similar search...` the cache
+holds 325,356 descriptions for 325,560 searchable rows (204 files could not be decoded). The
+shipping weights and shoulder were applied offline to that table; the labels are catalog Types and
+program structure, which the metric never reads:
 
-| Query | Results | What came back |
-| --- | --- | --- |
-| bass loop, best 0.057 | 23 | bass loops only, `d` 0.057–0.157 |
-| bass loop, best 0.289 | 16 | bass loops and basses, `d` 0.289–0.389 |
-| kick | 28 | kicks, `d` 0.099–0.199 |
-| pad | 11 | pads, voices and synth textures |
-| drum loop with one identical copy cached | 1 | that copy |
+| Query group | Queries | Kept, p50 / p90 / max | Same family in the top 10 | Best distance, p50 | Time per query |
+| --- | --- | --- | --- | --- | --- |
+| kick | 27,208 | 13 / 114 / 218 | 88% kicks | 0.060 | 88 ms (Python) |
+| loop | 66,078 | 6 / 102 / 793 | 71% loops | 0.110 | 81 ms (Python) |
+| name contains `909` | 3,304 | 31 / 163 / 356 | 75% also named 909 | 0.015 | 81 ms (Python) |
 
-The queue query that orders 314,107 undescribed candidates by folder, structure and id takes
-0.68 s on this catalog (read-only measurement with the same SQL). It runs once on the worker at
-the start of a search.
+The Python pass is an upper bound on the cost: the application ranks the same table in C++ on the
+search worker and republishes at most twice a second.
+
+The earlier cold run, kept for the record: with 11,357 described files a drum loop answered with
+23 bass loops, a kick with 28 kicks, and a pad with pads, voices and synth textures; the queue
+query that ordered 314,107 undescribed candidates by folder, structure and id took 0.68 s and runs
+once per search.
+
+The loop figure is lower than the 99% measured on the 24,904-row labelled set because the pool is
+now the whole library: 30k more loops, all competing. Listening is what decides whether the
+remaining 29% of a loop's top ten are useful variations or noise; that pass is still open.
 
 ## Not yet measured
 
