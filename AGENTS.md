@@ -5,6 +5,25 @@ Chat with the owner may be in Russian. Everything published on GitHub — releas
 issues, pull requests, commit messages, workflow and step names, repository documentation — is
 written in English, the language of the project's public surface.
 
+## OpenChamber workflow
+- Use Build for ordinary changes and Plan for specifications, architecture and difficult diagnosis.
+  `/audio-build` and `/audio-plan` select the configured agents in an existing session. Use Sol high
+  only for especially difficult work. If the current models cannot resolve a blocker, report the
+  evidence and ask the owner to select Astra; never select or delegate to Astra automatically.
+- Keep one implementation owner per task. Use Explore for a bounded code lookup when needed.
+  For changes to the realtime audio path, DSP, host state, or user files, use `audio-review` on
+  the focused diff, invariants and test evidence. Use `second-opinion` for disputed or unusually
+  consequential changes; give it the evidence before showing the first reviewer's verdict.
+- Use `audio-interface-design` first for native audio UI. Load general design skills only for their
+  applicable work, and audio or host checklists only for the contracts being changed. For external
+  research, use `/audio-research` with public, versioned search terms and primary sources.
+  Keep private source, user logs and audio out of the query. Use `treg` when its catalog is needed.
+- Use `/deep-web-research` for explicit investigations that need independent search engines,
+  archival evidence, and a record of source coverage.
+- `/daw-qa` checks a change or build; record real host and listening results separately from
+  automated checks. `/release-check` checks release readiness. Use `/audio-image` in a separate
+  chat for image requests so the implementation session keeps its model and context.
+
 ## Feature Backlog Source of Truth
 The external roadmap and feature backlog for Sonicator is maintained at:
 `~/Documents/orange303/Sonicator Features.md`
@@ -23,6 +42,8 @@ outside the repository and reused. The exact recipe, product and page identifier
 
 ## Knowledge Graph & Architecture
 - Graphify knowledge graph is stored in `graphify-out/`.
+- Query the existing graph for cross-module navigation; use a direct source search for simple
+  lookups. The project Graphify skill keeps the full build workflow available on explicit request.
 - After modifying code, run `graphify update .` to keep the graph current.
 - Architecture details are documented in `docs/ARCHITECTURE.md`.
 - Workspace surfaces paint themselves: the folder and favourites trees fill their background with
