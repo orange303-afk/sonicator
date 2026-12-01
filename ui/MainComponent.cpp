@@ -755,6 +755,16 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
          &libraryHeading,&rootsLabel,&status,&activityDot,&countLabel,&analysisHeading,&analysisCard,&keyBpm,&tagsLabel,
          &selectedTags,&analysisViewport,&stageLabel,&selectionStatus})
         if (c != nullptr) addAndMakeVisible(c);
+    // Find similar puts its result set in this table, so the mode needs one visible way out that
+    // also says what the list is: the chip carries the query file's name.
+    similarChip.setComponentID("similarChip");
+    similarChip.setTooltip("Showing sounds similar to this file. Click to return to the whole library");
+    similarChip.onClick = [this]
+    {
+        exitSimilarSearch();
+        if (isShowing()) library.focusForNavigation();
+    };
+    addChildComponent(similarChip);
     heading.setText("SONICATOR",juce::dontSendNotification);
     heading.setFont(fonts::font(24, fonts::Weight::bold));
     subtitle.setText("INTELLIGENT SAMPLE EXPLORER",juce::dontSendNotification);
@@ -799,6 +809,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     search.onReturnKey = [this]
     {
         pendingSearch = search.getText();
+        // A text search is a new query over the whole catalog, not a narrowing of a result set.
+        clearSimilarMode();
         filter.text = pendingSearch.trim(); pageOffset = 0; reloadLibrary();
         recordSearchHistory(filter.text);
     };
@@ -809,7 +821,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     search.onHistoryRequest = [this] { showSearchHistory(); };
     search.onEscapeKey = [this]
     {
-        search.clear(); pendingSearch.clear(); filter.text.clear(); pageOffset = 0; reloadLibrary();
+        search.clear(); pendingSearch.clear(); filter.text.clear(); clearSimilarMode();
+        pageOffset = 0; reloadLibrary();
     };
     search.onClear = search.onEscapeKey;
     search.setComponentID("search");
@@ -900,6 +913,9 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     };
     library.onSortChanged = [this](int column, bool ascending)
     {
+        // Inside a result set a header click re-orders the same files; it must not throw the
+        // results away. The similarity order comes back with the next search.
+        filter.similarOrdered = false;
         switch (column)
         {
             case 2: filter.sort = LibrarySort::Format; break;
@@ -992,6 +1008,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         // The folder tree re-selects the restored folder on its own after a background index
         // arrives. That is not a folder change and must not drop the project's sample.
         if (path == selectedFolder) return;
+        // A folder is a new scope over the whole catalog; a result set belongs to the previous one.
+        clearSimilarMode();
         selectedFolder = std::move(path); pageOffset = 0;
         sessionSamplePath.clear(); markSessionStateDirty();
         reloadLibrary();
@@ -1023,6 +1041,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         if (path == selectedFolder) return;
         if (discBrowser) { discBrowser->closeImage(); discBrowser->setVisible(false); }
         folders.clearSelection();
+        clearSimilarMode();
         selectedFolder = std::move(path); pageOffset = 0;
         sessionSamplePath.clear(); markSessionStateDirty();
         reloadLibrary();
@@ -1093,6 +1112,17 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         {
             menu.addSeparator();
             menu.addItem(7, "Find duplicates...");
+            menu.addItem(12, "Find similar to file...");
+            menu.addItem(13, vectorPass != nullptr && vectorPass->isRunning()
+                                  ? "Stop describing library for similar search"
+                                  : "Describe library for similar search...");
+        }
+        // The results view has a chip of its own; this is the same way out when a narrow window
+        // has no room for chips.
+        if (filter.isSimilarView())
+        {
+            menu.addSeparator();
+            menu.addItem(11, "Show all samples");
         }
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&libraryMenu),
             [safe = juce::Component::SafePointer<MainComponent>(this)](int result)
@@ -1106,6 +1136,9 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
                     case 4: safe->requestScan(true); break;
                     case 5: safe->smartButton.onClick(); break;
                     case 7: safe->openDuplicateCleanup(); break;
+                    case 11: safe->exitSimilarSearch(); break;
+                    case 12: safe->chooseSimilarQueryFile(); break;
+                    case 13: safe->toggleLibraryVectorPass(); break;
                     case 8: safe->setIgnoreSymlinks(! safe->filter.ignoreSymlinks); break;
                     case 9:
                         safe->filter.showLoops = ! safe->filter.showLoops;
@@ -1151,6 +1184,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         else if (tagging && tagging->progress().running) tagging->cancel();
         else if (autoTag) autoTag->cancel();
         else if (normalizer && normalizer->progress().running) normalizer->cancel();
+        else if (vectorPass != nullptr && vectorPass->isRunning()) vectorPass->cancel();
     };
     settings.onClick = [this] { showSettings(); };
     tagFilter.onClick = [this] { showTagFilterMenu(); };
@@ -1212,6 +1246,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         updateTypeFilterChip();
         persistHideEmpty();
         persistStructureFilters();
+        clearSimilarMode();
         pageOffset = 0;
         setIgnoreSymlinks(false);
     };
@@ -1248,6 +1283,9 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         auto action = button->onClick;
         button->onClick = [this,action] { if (action) action(); if (isShowing()) library.focusForNavigation(); };
     }
+    // The result-set chip is a toolbar button too: it must never take focus from the table.
+    similarChip.setWantsKeyboardFocus(false);
+    similarChip.setMouseClickGrabsKeyboardFocus(false);
     editTags.setEnabled(false);
     clearFilters.setEnabled(false);
     // Lay out before the first tree build: JUCE sizes a TreeView's scrollable content when items
@@ -1468,6 +1506,8 @@ MainComponent::~MainComponent()
     if (typeFeedbackWorker && typeFeedbackWorker->joinable()) typeFeedbackWorker->join();
     cancelFeatureV2 = true;
     if (featureV2Worker && featureV2Worker->joinable()) featureV2Worker->join();
+    if (vectorPass != nullptr) { vectorPass->cancel(); vectorPass->waitUntilFinished(-1); vectorPass.reset(); }
+    if (similarSearch != nullptr) { similarSearch->stop(); similarSearch.reset(); }
     smart.reset(); indexer.reset(); tagging.reset(); autoTag.reset(); splitter.reset(); extractor.reset();
     normalizer.reset();
     setLookAndFeel(nullptr);
@@ -1571,6 +1611,9 @@ void MainComponent::setCloudMode(bool show)
         cloudTab.setToggleState(show, juce::dontSendNotification);
         return;
     }
+    // The result set belongs to the list; the cloud has its own filters and its own empty states.
+    // Leaving through the chip keeps the table honest when the list comes back.
+    if (show && filter.isSimilarView()) exitSimilarSearch();
     cloudVisible = show;
     if (cloudPanel != nullptr) cloudPanel->setVisible(show);
     library.setVisible(! show);
@@ -2279,6 +2322,11 @@ void MainComponent::reloadLibrary()
             countLabel.setText(text,juce::dontSendNotification);
             previousPage.setEnabled(pageOffset > 0); nextPage.setEnabled(pageOffset+pageSize < catalogCount);
         }
+        // The results view replaces the ordinary count with "N similar to <file>", including how
+        // much of the catalog the background pass has described so far. Leaving the mode must also
+        // drop the tooltip that caption installed.
+        countLabel.setTooltip({});
+        if (filter.similarView) updateSimilarCaption();
         allTags = readRepo->tags();
         updateTagControls();
         rootsLabel.setText(readRepo->roots().isEmpty() ? "No sample folders yet.\n\nOriginal files stay untouched."
@@ -2295,6 +2343,229 @@ void MainComponent::reloadLibrary()
     }
     catch (const std::exception& e) { status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification); }
 }
+void MainComponent::beginSimilarMode(const juce::String& queryName)
+{
+    // The reference search spans the whole catalog. Text, tag, Type, tempo, key and structure
+    // filters from the previous view would silently narrow it, so they are cleared now that the
+    // user has asked for a new search; the folder only decides where they were browsing.
+    search.clear();
+    pendingSearch.clear();
+    filter.text.clear();
+    filter.includeTags.clear();
+    filter.excludeTags.clear();
+    filter.matchAnyTag = false;
+    filter.starredOnly = false;
+    filter.hideDuplicates = false;
+    filter.duplicateHash.clear();
+    filter.types.clear();
+    filter.showLoops = true;
+    filter.showOneShots = true;
+    filter.bpmMin = filter.bpmMax = 0.0;
+    filter.keyTonic = -1;
+    filter.keyMode.clear();
+    showLoops.setToggleState(true, juce::dontSendNotification);
+    showOneShots.setToggleState(true, juce::dontSendNotification);
+    updateTypeFilterChip();
+    filter.similarView = true;
+    filter.similarOrdered = true;
+    filter.idOrder.clear();
+    // The chip names the query file and is also the way back to the whole library. A long file
+    // name is shortened here; the tooltip keeps the full one.
+    auto shownName = queryName;
+    if (shownName.length() > 24)
+        shownName = shownName.substring(0, 23) + juce::String::fromUTF8("\xe2\x80\xa6");
+    similarChip.setButtonText("Similar: " + shownName);
+    similarChip.setTrailingIcon(ActionIcon::close);
+    similarChip.setTooltip("Showing sounds similar to " + queryName
+                           + ". Click to return to the whole library");
+    similarChip.setVisible(true);
+    pageOffset = 0;
+    status.setText("Finding sounds similar to " + queryName + "...", juce::dontSendNotification);
+    reloadLibrary();
+}
+void MainComponent::startSimilarSearch(const SampleRecord& record)
+{
+    if (writeRepo == nullptr || record.id <= 0) return;
+    if (similarSearch == nullptr)
+        similarSearch = std::make_unique<search::SimilarityService>(*writeRepo);
+    similarResultGeneration = similarSearch->resultGeneration();
+    if (! similarSearch->start(record.id))
+    {
+        similarQueryId = 0;
+        similarQueryName.clear();
+        status.setText("Find similar needs a catalogued sound file.", juce::dontSendNotification);
+        return;
+    }
+    similarQueryId = record.id;
+    similarQueryName = record.fileName;
+    beginSimilarMode(record.fileName);
+}
+void MainComponent::startSimilarSearchForFile(const juce::File& file)
+{
+    if (writeRepo == nullptr) return;
+    if (similarSearch == nullptr)
+        similarSearch = std::make_unique<search::SimilarityService>(*writeRepo);
+    similarResultGeneration = similarSearch->resultGeneration();
+    if (! similarSearch->startFile(file))
+    {
+        similarQueryId = 0;
+        similarQueryName.clear();
+        status.setText("That file cannot be used as a reference: it is missing or its format is "
+                       "not decoded here.", juce::dontSendNotification);
+        return;
+    }
+    // An outside reference has no catalog row to restore the selection from; the mode itself is
+    // the same, and results are still shown in the main table.
+    similarQueryId = 0;
+    similarQueryName = file.getFileName();
+    beginSimilarMode(file.getFileName());
+}
+bool MainComponent::findSimilarFor(int64_t sampleId)
+{
+    if (readRepo == nullptr || sampleId <= 0) return false;
+    const auto record = readRepo->findById(sampleId);
+    if (! record) return false;
+    startSimilarSearch(*record);
+    return true;
+}
+bool MainComponent::findSimilarForFile(const juce::File& file)
+{
+    if (writeRepo == nullptr || ! file.existsAsFile()) return false;
+    if (! FileScanner::isSupportedFormat(file) || FileScanner::isMetadataOnlyFormat(file)) return false;
+    startSimilarSearchForFile(file);
+    return true;
+}
+void MainComponent::chooseSimilarQueryFile()
+{
+    if (embeddedUi)
+    {
+        status.setText("Find similar runs in the SONICATOR app.", juce::dontSendNotification);
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser>("Find sounds similar to...");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer<MainComponent>(this)](const juce::FileChooser& fc)
+        {
+            const auto file = fc.getResult();
+            if (safe != nullptr && file.existsAsFile()) safe->findSimilarForFile(file);
+        });
+}
+void MainComponent::toggleLibraryVectorPass()
+{
+    if (embeddedUi || writeRepo == nullptr) return;
+    if (vectorPass != nullptr && vectorPass->isRunning())
+    {
+        vectorPass->cancel();
+        status.setText("Stopping the library description...", juce::dontSendNotification);
+        return;
+    }
+    startLibraryVectorPass();
+}
+void MainComponent::startLibraryVectorPass()
+{
+    if (embeddedUi || writeRepo == nullptr) return;
+    auto safe = juce::Component::SafePointer<MainComponent>(this);
+    if (! analysisAllows("Describing the library", true,
+                         [safe] { if (safe != nullptr) safe->startLibraryVectorPass(); }))
+        return;
+    int total = 0;
+    try { total = writeRepo->countSearchableSamples(); } catch (const std::exception&) {}
+    // Reading every file once is hours of disk work on a large library: it starts only when the
+    // user asks for it, and the wording says what it costs and that it can be stopped.
+    dialogs::showAlert(*this, "Describe the library",
+        "Find similar compares sounds the library has described. This reads " + juce::String(total)
+            + " files once, in the background. On a large library it can take hours; it can be "
+              "stopped at any time and files described so far are kept.",
+        { { "Start", 1 }, { "Close", 0 } },
+        [safe](int id)
+        {
+            if (safe == nullptr || id != 1) return;
+            if (safe->vectorPass == nullptr)
+                safe->vectorPass = std::make_unique<search::LibraryVectorPass>(*safe->writeRepo);
+            safe->vectorPass->start();
+            safe->status.setText("Describing the library for similar search...",
+                                 juce::dontSendNotification);
+        });
+}
+void MainComponent::pollSimilarSearch()
+{
+    if (similarSearch == nullptr) return;
+    std::vector<int64_t> ids;
+    auto generation = similarResultGeneration;
+    if (similarSearch->takeResult(ids, generation))
+    {
+        similarResultGeneration = generation;
+        if (filter.similarView)
+        {
+            // A background pass recomputes the ranking whether or not the top of it moved. Reloading
+            // the table for an identical list would reset its scroll position and selection every
+            // half second while a large library is still being described.
+            if (ids == filter.idOrder)
+            {
+                updateSimilarCaption();
+                return;
+            }
+            // The order flag is not touched here: a user who sorted the results keeps that sort
+            // while the background pass keeps adding files to the same set.
+            filter.idOrder = std::move(ids);
+            if (pageOffset != 0) pageOffset = 0;
+            reloadLibrary();
+        }
+        return;
+    }
+    // Progress changes without a new ranking; the caption follows it without reloading the table.
+    if (filter.similarView) updateSimilarCaption();
+}
+void MainComponent::clearSimilarMode()
+{
+    if (similarSearch != nullptr) similarSearch->stop();
+    similarQueryId = 0;
+    similarQueryName.clear();
+    filter.similarView = false;
+    filter.similarOrdered = false;
+    filter.idOrder.clear();
+    similarChip.setVisible(false);
+}
+void MainComponent::exitSimilarSearch()
+{
+    if (! filter.isSimilarView()) return;
+    clearSimilarMode();
+    pageOffset = 0;
+    status.setText("Showing all samples", juce::dontSendNotification);
+    reloadLibrary();
+}
+void MainComponent::updateSimilarCaption()
+{
+    if (! filter.isSimilarView()) return;
+    const auto progress = similarSearch != nullptr ? similarSearch->progress()
+                                                   : search::SimilarityProgress {};
+    juce::String text;
+    if (progress.message.isNotEmpty() && ! progress.running)
+    {
+        text = "Find similar: " + progress.message;
+    }
+    else
+    {
+        // A nearest neighbour always exists, a close sound often does not. An empty list says so
+        // instead of filling itself with the least unrelated files in the library.
+        text = catalogCount == 0
+                   ? (progress.running ? juce::String("No close matches yet")
+                                       : juce::String("No close matches"))
+                   : juce::String(catalogCount)
+                         + (catalogCount == 1 ? " sound similar to " : " sounds similar to ")
+                         + similarQueryName;
+        // The count describes the whole catalog, so a list that is still filling must say so; it
+        // never passes the analysed part off as the whole library.
+        if (progress.total > 0 && progress.analysed < progress.total)
+            text += "  |  " + juce::String(progress.analysed) + " of "
+                  + juce::String(progress.total) + " analysed";
+        if (progress.failed > 0)
+            text += "  |  " + juce::String(progress.failed) + " unreadable";
+    }
+    if (countLabel.getText() == text) return;
+    countLabel.setText(text, juce::dontSendNotification);
+    countLabel.setTooltip(text);
+}
 void MainComponent::updateTagControls()
 {
     const auto active = (int) (filter.includeTags.size() + filter.excludeTags.size());
@@ -2306,6 +2577,7 @@ void MainComponent::updateTagControls()
     showOneShots.setToggleState(filter.showOneShots, juce::dontSendNotification);
     ignoreSymlinks.setToggleState(filter.ignoreSymlinks,juce::dontSendNotification);
     clearFilters.setEnabled(filter.hasTextOrTagFilter());
+    similarChip.setVisible(filter.isSimilarView());
     // Chips measure their own text, and "Tags (2)" is wider than "Tags".
     resized();
 }
@@ -4369,7 +4641,26 @@ bool MainComponent::isDiscDropTarget(const juce::StringArray& files)
 }
 bool MainComponent::isInterestedInFileDrag(const juce::StringArray& files)
 {
-    return isDiscDropTarget(files);
+    if (isDiscDropTarget(files)) return true;
+    // One audio file dropped on the window is a reference to search with. A catalog cannot be
+    // written by a plug-in, so the cache would have nowhere to go there.
+    if (embeddedUi || writeRepo == nullptr || files.size() != 1) return false;
+    const juce::File file(files[0]);
+    return file.existsAsFile() && FileScanner::isSupportedFormat(file)
+        && ! FileScanner::isMetadataOnlyFormat(file) && ! isDiscExtractSource(file);
+}
+void MainComponent::fileDragEnter(const juce::StringArray& files, int, int)
+{
+    if (! isInterestedInFileDrag(files) || isDiscDropTarget(files)) return;
+    status.setText("Drop to find sounds similar to " + juce::File(files[0]).getFileName(),
+                   juce::dontSendNotification);
+}
+void MainComponent::fileDragExit(const juce::StringArray&)
+{
+    // The hint must not outlive the gesture: an abandoned drag leaves the status line empty, the
+    // way it was before the file came over the window.
+    if (status.getText().startsWith("Drop to find sounds similar"))
+        status.setText({}, juce::dontSendNotification);
 }
 void MainComponent::filesDropped(const juce::StringArray& files, int, int)
 {
@@ -4381,8 +4672,13 @@ void MainComponent::filesDropped(const juce::StringArray& files, int, int)
         if (! isDiscExtractSource(file)) continue;
         if (seen.insert(file.getFullPathName()).second) images.push_back(file);
     }
-    if (images.empty()) return;
-    startExtract(images);
+    if (! images.empty())
+    {
+        startExtract(images);
+        return;
+    }
+    if (files.size() == 1 && isInterestedInFileDrag(files))
+        findSimilarForFile(juce::File(files[0]));
 }
 void MainComponent::startExtract(const std::vector<juce::File>& files,
                                  const std::vector<DiscExtractJob>& discJobs)
@@ -5882,13 +6178,19 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
         // Duplicate cleanup is a whole-catalog action; it lives in the library menu and here.
         menu.addItem(9029, "Find duplicates...", ! isSplitRunning() && ! isExtractRunning()
                                                    && ! isNormalizeRunning() && ! isBatchRunning());
+        // The query file, not the whole selection: a similarity search needs one reference sound.
+        const bool leadSearchable = lead.fileHash.isNotEmpty()
+            && FileScanner::isSupportedFormat(juce::File(lead.filePath))
+            && juce::File(lead.filePath).existsAsFile();
+        menu.addItem(9031, "Find similar...", leadSearchable
+            && ! isSplitRunning() && ! isExtractRunning() && ! isNormalizeRunning() && ! isBatchRunning());
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&library).withTargetScreenArea(
                            { screenPosition.x, screenPosition.y, 1, 1 })
                            .withMaximumNumColumns(1)
                            .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::downwards),
         [safe = juce::Component::SafePointer<MainComponent>(this), ids, allStarred, allHave, recent,
-         files = selection, leadPath = lead.filePath, leadHash = lead.fileHash,
+         files = selection, leadRef = lead, leadPath = lead.filePath, leadHash = lead.fileHash,
          deleteCandidates, ignoredPaths, allIgnored, anyInherited, splitCandidates,
          extractCandidates, customList,
           standardTypes, normalizeRecords, genreNames, catalogPath = dbPath,
@@ -5905,7 +6207,7 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
             // Defence in depth: the plugin hides these items, and no path may start them either.
             if (safe->embeddedUi && (result == 9005 || result == 9006 || result == 9007
                                      || result == 9008 || result == 9010 || result == 9025
-                                     || result == 9028 || result == 9029))
+                                     || result == 9028 || result == 9029 || result == 9031))
                 return;
             if ((safe->isSplitRunning() || safe->isExtractRunning())
                 && result != 9000 && result != 9002 && result != 9004)
@@ -5923,6 +6225,11 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                 if (result == 9029)
                 {
                     safe->openDuplicateCleanup();
+                    return;
+                }
+                if (result == 9031)
+                {
+                    safe->startSimilarSearch(leadRef);
                     return;
                 }
                 if (result == 9025)
@@ -6439,6 +6746,7 @@ void MainComponent::processFeedbackSample(SampleRepository& repo, int64_t id)
 void MainComponent::timerCallback()
 {
     pollSpectralAnalysis();
+    pollSimilarSearch();
     pollCloudBuild();
     if (cloudVisible && cloudPanel != nullptr && cloudBuilder != nullptr)
     {
@@ -6496,9 +6804,10 @@ void MainComponent::timerCallback()
     const bool genreRunning = folderGenreWork.valid();
     const bool batchRunning = isBatchRunning();
     const bool previewRunning = batchPreview != nullptr && batchPreview->isRunning();
+    const bool describeRunning = vectorPass != nullptr && vectorPass->isRunning();
     const bool busy = genreRunning || p.running || smartRunning || taggingRunning || autoTagRunning
         || splitRunning || extractRunning || normalizeRunning || batchRunning || previewRunning
-        || createdDateWork.valid();
+        || describeRunning || createdDateWork.valid();
     activityDot.setActive(busy);
     pause.setEnabled(! splitRunning && (p.running || smartRunning));
     cancel.setEnabled(! batchRunning && busy && ! genreRunning);
@@ -6506,6 +6815,35 @@ void MainComponent::timerCallback()
     reanalyze.setEnabled(! busy && ! embeddedUi); newFiles.setEnabled(! busy && ! embeddedUi);
     smartButton.setEnabled(! busy && ! embeddedUi);
     pause.setButtonText((p.running ? p.paused : s.paused) ? "Resume" : "Pause");
+    // The whole-library description reports here; an explicit job's line replaces it below, which
+    // is the more urgent information while both run.
+    if (describeRunning)
+    {
+        const auto vp = vectorPass->progress();
+        juce::String text = "Describing library for similar search  |  " + juce::String(vp.processed)
+            + "/" + juce::String(vp.total);
+        if (vp.etaSeconds > 0)
+        {
+            const auto eta = vp.etaSeconds >= 3600
+                ? juce::String(vp.etaSeconds / 3600) + " h "
+                      + juce::String((vp.etaSeconds % 3600) / 60) + " min"
+                : juce::String(juce::jmax(1, vp.etaSeconds / 60)) + " min";
+            text += "  |  about " + eta + " left";
+        }
+        if (vp.failed > 0) text += "  |  unreadable " + juce::String(vp.failed);
+        status.setText(text, juce::dontSendNotification);
+        status.setTooltip(text);
+    }
+    else if (describeWasRunning)
+    {
+        const auto vp = vectorPass != nullptr ? vectorPass->progress()
+                                              : search::LibraryVectorProgress {};
+        status.setText(vp.cancelled ? "Library description stopped. Described files are kept."
+                                    : "The library is described for Find similar.",
+                       juce::dontSendNotification);
+        status.setTooltip({});
+    }
+    describeWasRunning = describeRunning;
     if (splitRunning || splitWasRunning)
     {
         if (splitRunning && splitContent != nullptr)
@@ -7429,6 +7767,15 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         feedbackReloadPending = true;
     }
     folderIndexRunner.reset();
+    // A description pass and a result set belong to the catalog they were read from.
+    if (vectorPass != nullptr) { vectorPass->cancel(); vectorPass->waitUntilFinished(-1); vectorPass.reset(); }
+    if (similarSearch != nullptr) { similarSearch->stop(); similarSearch.reset(); }
+    similarQueryId = 0;
+    similarQueryName.clear();
+    filter.similarView = false;
+    filter.similarOrdered = false;
+    filter.idOrder.clear();
+    similarChip.setVisible(false);
     writeRepo.reset(); writeDb.reset(); readRepo.reset(); readDb.reset();
     writeDb = std::move(newWriteDb); writeRepo = std::move(newWriteRepo);
     readDb = std::move(newReadDb); readRepo = std::move(newReadRepo);
@@ -7648,7 +7995,8 @@ void MainComponent::resized()
     // The link chip yields before it; at a narrow width both stay reachable through that menu.
     const int linkNeeds = chipNeeds(ignoreSymlinks, 24);
     const int contentNeeds = chipNeeds(tagFilter, 0) + chipNeeds(starredButton, 0)
-                           + chipNeeds(typeFilter, 0);
+                           + chipNeeds(typeFilter, 0)
+                           + (similarChip.isVisible() ? chipNeeds(similarChip, 24) : 0);
     const int visibilityNeeds = chipNeeds(hideEmpty, 24) + chipNeeds(showLoops, 24)
                               + chipNeeds(showOneShots, 24);
     // One row when the whole set fits. Otherwise the visibility filters (Hide empty, the structure
@@ -7666,6 +8014,9 @@ void MainComponent::resized()
                             : filterBar.removeFromBottom(studio::chipHeight);
     if (! oneRow) filterBar.removeFromBottom(studio::spacingTight);
     auto contentRow = filterBar;
+    // The results mode comes first: it is the reason the list looks the way it does, and clicking
+    // it leaves the mode.
+    if (similarChip.isVisible()) placeChip(contentRow, similarChip, 24);
     placeChip(contentRow, tagFilter, 0);
     placeChip(contentRow, starredButton, 0);
     placeChip(contentRow, typeFilter, 0);

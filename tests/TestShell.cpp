@@ -62,7 +62,9 @@ TEST_CASE("Toolbar buttons do not steal keyboard focus from library navigation",
     for (auto* child : app.getChildren())
         if (auto* button = dynamic_cast<juce::Button*>(child))
         { ++buttons; REQUIRE_FALSE(button->getWantsKeyboardFocus()); REQUIRE_FALSE(button->getMouseClickGrabsKeyboardFocus()); }
-    REQUIRE(buttons == 22); // includes the compact library menu, the List/Cloud switch and the filters
+    // Includes the compact library menu, the List/Cloud switch, the filters and the Find similar
+    // results chip (hidden until a result set exists).
+    REQUIRE(buttons == 23);
 }
 TEST_CASE("Hide empty restores on startup and saves toggles without losing other settings", "[ui][settings][hide-empty]")
 {

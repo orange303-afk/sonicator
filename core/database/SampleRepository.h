@@ -170,6 +170,40 @@ public:
     // The stored schema-2 vectors, sample id -> 84 floats. They live in the training table because
     // that is where the extractor wrote them; the map reads them, it never writes there.
     std::map<int64_t, std::vector<float>> feedbackV2() const;
+    // Find similar keeps a whole-catalog acoustic cache in its own additive table. A vector is tied
+    // to the extractor version and to the file hash it was measured from, so a changed file is
+    // measured again instead of being compared through a stale description.
+    struct SampleVector
+    {
+        int64_t sampleId = 0;
+        juce::String fileHash;
+        int featureVersion = 0;
+        float inBandShare = 0.0f;
+        std::vector<float> values;
+    };
+    void storeSampleVector(const SampleVector&);
+    // One transaction for a batch of descriptions. The background pass writes sixteen at a time so
+    // a 100k-file library does not pay a commit per file; a cancelled pass keeps what it stored.
+    void storeSampleVectors(const std::vector<SampleVector>&);
+    // Vectors that may still be shown and compared: not ignored, not missing, not a container
+    // member, not an unsupported asset, not a stale hash, and not the hidden half of a stereo
+    // pair. Ranking must never offer a file the list cannot show.
+    std::vector<SampleVector> searchableSampleVectors(int featureVersion) const;
+    std::optional<SampleVector> sampleVector(int64_t sampleId) const;
+    // Rows that still need a vector for this extractor version: none stored, a different file
+    // hash, or an older version. Paged by id, so a caller that gives up on a file that will not
+    // decode can move past it instead of asking for it again.
+    std::vector<int64_t> sampleIdsMissingVector(int featureVersion, int limit = 128,
+                                                int64_t afterId = 0) const;
+    // The background pass reads its work as one ordered list: the query's own folder first, then
+    // rows whose stored program structure matches the query's, then everything else. The order only
+    // decides what is described sooner, so a drum-loop query meets drum loops instead of whatever
+    // happens to sit first in the catalog; the search scope stays the whole library. The stored
+    // structure is a heuristic here, so a manual override is deliberately not consulted.
+    std::vector<int64_t> sampleIdsToDescribe(int featureVersion, const juce::String& folder,
+                                             const juce::String& structure) const;
+    // The catalog rows the cache is allowed to cover, for an honest "analysed N of M" caption.
+    int countSearchableSamples() const;
     int64_t createTag(const juce::String& name, uint32_t colour);
     void setTagColour(int64_t tagId, uint32_t colour);
     bool renameTag(int64_t tagId, const juce::String& name);

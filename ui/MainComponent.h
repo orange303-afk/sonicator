@@ -9,6 +9,8 @@
 #include "ui/library/TagStrip.h"
 #include "ui/cloud/CloudView.h"
 #include "core/cloud/CloudBuildService.h"
+#include "core/search/LibraryVectorPass.h"
+#include "core/search/SimilaritySearch.h"
 #include "core/spectral/SpectralAnalysisService.h"
 #include "ui/disc/DiscBrowserPanel.h"
 #include "ui/preview/PreviewPanel.h"
@@ -169,6 +171,13 @@ public:
     // Shared Match drag entry point for a library row and a cloud point. Returns true when the
     // gesture was handled by Match, false when the ordinary drag path should run.
     bool beginMatchedDrag(const std::vector<SampleRecord>&, juce::Component* source);
+    // Find similar from a catalog id: the same entry point the sample context menu uses, so a
+    // command or a test can start a search without going through a menu. False when the id is not
+    // in the catalog or the catalog is not open.
+    bool findSimilarFor(int64_t sampleId);
+    // Find similar to a file that need not be catalogued: the reference of a drop or of
+    // "Find similar to file...". False when the file cannot be used or the catalog is not open.
+    bool findSimilarForFile(const juce::File&);
     // The plugin scales its component tree, never JUCE's process-wide Desktop (the DAW).
     std::function<void(float)> onInterfaceScaleChanged;
     // Rebuilds the library and favorites trees off the message thread and installs the result.
@@ -252,6 +261,31 @@ private:
     juce::Label stageLabel;
     std::unique_ptr<Database> readDb, writeDb;
     std::unique_ptr<SampleRepository> readRepo, writeRepo;
+    // Find similar. The service describes the catalog in the background and publishes an ordered
+    // id list; the main table then shows exactly those rows, so results live in the window the
+    // user already browses rather than in a second one. Declared after the repositories, so it is
+    // destroyed before them.
+    std::unique_ptr<search::SimilarityService> similarSearch;
+    // The whole-library description pass behind Find similar: started explicitly, resumable, and
+    // stopped before the catalog it reads is replaced.
+    std::unique_ptr<search::LibraryVectorPass> vectorPass;
+    bool describeWasRunning = false;
+    void toggleLibraryVectorPass();
+    void startLibraryVectorPass();
+    int64_t similarQueryId = 0;
+    juce::String similarQueryName;
+    uint64_t similarResultGeneration = 0;
+    studio::Chip similarChip { "Similar", true };
+    void startSimilarSearch(const SampleRecord&);
+    void startSimilarSearchForFile(const juce::File&);
+    // Puts the window into the results view: filters cleared, chip named, table reloaded.
+    void beginSimilarMode(const juce::String& queryName);
+    void chooseSimilarQueryFile();
+    void pollSimilarSearch();
+    void exitSimilarSearch();
+    // Drops the result set and the chip without reloading; the caller reloads once.
+    void clearSimilarMode();
+    void updateSimilarCaption();
     std::optional<MatchSource> buildMatchSource(const juce::File&, int64_t& sourceSize,
                                                 int64_t& sourceModified);
     // Declared after the repositories so it stops before they are destroyed.
@@ -532,6 +566,8 @@ public:
     // Pure decision used by the window itself: only disc images start an extract on drop.
     static bool isDiscDropTarget(const juce::StringArray& files);
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray& files, int x, int y) override;
+    void fileDragExit(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
 private:
     void finishExtract();

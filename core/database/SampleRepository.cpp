@@ -282,6 +282,20 @@ juce::String orderBy(LibrarySort sort, bool ascending)
     }
     return column + (ascending ? " ASC" : " DESC") + ", samples.id ASC";
 }
+// Find similar orders by the position in the result list, not by a column: the ids arrive already
+// ranked. A header click in the results view clears the flag, so a user can re-read the same rows
+// by name, size or BPM without leaving the set.
+juce::String orderClause(const LibraryFilter& filter)
+{
+    if (filter.similarOrdered && ! filter.idOrder.empty())
+    {
+        juce::String sql = "CASE samples.id";
+        for (size_t i = 0; i < filter.idOrder.size(); ++i)
+            sql += " WHEN " + juce::String(filter.idOrder[i]) + " THEN " + juce::String((int) i);
+        return sql + " ELSE 2147483647 END, samples.id";
+    }
+    return orderBy(filter.sort, filter.ascending);
+}
 struct FilterSql
 {
     juce::String where = " WHERE 1";
@@ -472,7 +486,10 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
                 break;
         }
     }
-    if (filter.folder.isNotEmpty())
+    // Find similar searches the whole catalog: the folder is where the user happens to be standing,
+    // not a content filter, and the result set is about the sound. Every other filter still applies,
+    // so a user can narrow the results with a tag once they have them.
+    if (filter.folder.isNotEmpty() && ! filter.similarView)
     {
         auto [lower, upper] = folderRange(filter.folder);
         addText(" AND samples.path>=?", lower);
@@ -557,6 +574,24 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
     if (filter.ignoreSymlinks) sql.where += " AND samples.is_link=0";
     if (filter.duplicateHash.isNotEmpty())
         addText(" AND samples.hash=?", filter.duplicateHash);
+    // Find similar: the result set is an explicit list of ids, so the page is bounded by it before
+    // pagination and the count matches the rows the table will show. An empty list while the first
+    // ranking is still being computed shows no rows, never the whole library.
+    if (filter.similarView)
+    {
+        if (filter.idOrder.empty()) sql.where += " AND 0";
+        else
+        {
+            juce::String placeholders;
+            for (size_t i = 0; i < filter.idOrder.size(); ++i)
+            {
+                if (i != 0) placeholders += ",";
+                placeholders += "?";
+                sql.params.emplace_back(filter.idOrder[i]);
+            }
+            sql.where += " AND samples.id IN (" + placeholders + ")";
+        }
+    }
     if (! filter.showIgnored) appendIgnore(sql, ignored);
     appendStereoVisibility(sql);
     return sql;
@@ -994,6 +1029,20 @@ void SampleRepository::createTables()
             "created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sample_id, tag_id)) WITHOUT ROWID;"
             "CREATE TABLE IF NOT EXISTS contribution_state ("
             "key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;");
+        // Find similar keeps its acoustic cache in its own table. The catalog version is not raised:
+        // the shared samples SELECT list is unchanged, an older build simply ignores a table it
+        // never reads, and the application and an older plug-in keep opening the same catalog.
+        // Each row names the extractor version and the file hash it was measured from, so a stale
+        // entry is never compared with a fresh one.
+        detail::exec(db.handle,
+            "CREATE TABLE IF NOT EXISTS sample_vectors ("
+            "sample_id INTEGER PRIMARY KEY REFERENCES samples(id) ON DELETE CASCADE,"
+            "file_hash TEXT NOT NULL DEFAULT '',"
+            "feature_version INTEGER NOT NULL DEFAULT 0,"
+            "dimensions INTEGER NOT NULL DEFAULT 0,"
+            "in_band_share REAL NOT NULL DEFAULT 0,"
+            "vector BLOB NOT NULL,"
+            "updated_at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;");
         // Databases created before schema 3 predate the folded search column.
         bool hasSearchKey = false, hasStarred = false;
         {
@@ -1631,7 +1680,7 @@ LibraryPage SampleRepository::query(const LibraryFilter& filter, int limit, int 
     }
     {
         auto sql = "SELECT " + juce::String(columns) + " FROM samples" + parts.where
-            + " ORDER BY " + orderBy(filter.sort, filter.ascending) + " LIMIT ? OFFSET ?";
+            + " ORDER BY " + orderClause(filter) + " LIMIT ? OFFSET ?";
         detail::Statement s(db.handle, sql.toRawUTF8());
         const int next = bindFilter(s, parts);
         s.integer(next, juce::jlimit(0, 50000, limit));
@@ -1645,7 +1694,7 @@ std::vector<int64_t> SampleRepository::queryIds(const LibraryFilter& filter) con
     std::lock_guard lock(db.mutex);
     const auto parts = buildFilterSql(filter, ignoredPathsLocked());
     auto sql = "SELECT samples.id FROM samples" + parts.where
-        + " ORDER BY " + orderBy(filter.sort, filter.ascending);
+        + " ORDER BY " + orderClause(filter);
     detail::Statement s(db.handle, sql.toRawUTF8()); bindFilter(s, parts);
     std::vector<int64_t> ids;
     while (s.step()) ids.push_back(s.integer(0));
@@ -1656,7 +1705,7 @@ juce::String SampleRepository::explainQueryIds(const LibraryFilter& filter) cons
     std::lock_guard lock(db.mutex);
     const auto parts = buildFilterSql(filter, ignoredPathsLocked());
     auto sql = "EXPLAIN QUERY PLAN SELECT samples.id FROM samples" + parts.where
-        + " ORDER BY " + orderBy(filter.sort, filter.ascending);
+        + " ORDER BY " + orderClause(filter);
     detail::Statement s(db.handle, sql.toRawUTF8()); bindFilter(s, parts);
     juce::String plan;
     while (s.step())
@@ -2223,6 +2272,171 @@ std::map<int64_t, std::vector<float>> SampleRepository::feedbackV2() const
         out[s.integer(0)] = std::vector<float>(data, data + (bytes / (int) sizeof(float)));
     }
     return out;
+}
+
+namespace
+{
+// Rows the find-similar cache may cover. The same clause is used by the vector reader, the missing
+// list and the count, so "analysed N of M" and the ranking cannot disagree about what is searchable.
+constexpr const char* searchableSampleSql =
+    " s.ignored=0 AND s.missing=0 AND s.container_path='' AND s.version<>-1"
+    " AND s.compatibility NOT IN (2,3)"
+    " AND NOT EXISTS(SELECT 1 FROM stereo_pairs p WHERE p.sample_id=s.id AND p.is_representative=0)";
+}
+namespace
+{
+void bindVector(detail::Statement& s, const SampleRepository::SampleVector& vector,
+                int64_t now)
+{
+    s.integer(1, vector.sampleId);
+    s.text(2, vector.fileHash);
+    s.integer(3, vector.featureVersion);
+    s.integer(4, (int64_t) vector.values.size());
+    s.real(5, vector.inBandShare);
+    s.blob(6, vector.values.data(), (int) (vector.values.size() * sizeof(float)));
+    s.integer(7, now);
+}
+constexpr auto storeVectorSql =
+    "INSERT INTO sample_vectors(sample_id,file_hash,feature_version,dimensions,in_band_share,vector,updated_at)"
+    " VALUES(?,?,?,?,?,?,?) ON CONFLICT(sample_id) DO UPDATE SET"
+    " file_hash=excluded.file_hash, feature_version=excluded.feature_version,"
+    " dimensions=excluded.dimensions, in_band_share=excluded.in_band_share,"
+    " vector=excluded.vector, updated_at=excluded.updated_at";
+} // namespace
+void SampleRepository::storeSampleVector(const SampleVector& vector)
+{
+    if (vector.sampleId <= 0 || vector.values.empty()) return;
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle, storeVectorSql);
+    bindVector(s, vector, juce::Time::currentTimeMillis());
+    s.step();
+}
+void SampleRepository::storeSampleVectors(const std::vector<SampleVector>& vectors)
+{
+    if (vectors.empty()) return;
+    std::lock_guard lock(db.mutex);
+    detail::exec(db.handle, "BEGIN IMMEDIATE;");
+    try
+    {
+        detail::Statement s(db.handle, storeVectorSql);
+        const auto now = juce::Time::currentTimeMillis();
+        for (const auto& vector : vectors)
+        {
+            if (vector.sampleId <= 0 || vector.values.empty()) continue;
+            bindVector(s, vector, now);
+            s.step();
+            s.reset();
+        }
+        detail::exec(db.handle, "COMMIT;");
+    }
+    catch (...)
+    {
+        try { detail::exec(db.handle, "ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+std::vector<SampleRepository::SampleVector> SampleRepository::searchableSampleVectors(
+    int featureVersion) const
+{
+    std::lock_guard lock(db.mutex);
+    const auto sql = juce::String("SELECT v.sample_id,v.file_hash,v.feature_version,v.in_band_share,v.vector"
+                                  " FROM sample_vectors v JOIN samples s ON s.id=v.sample_id WHERE")
+        + searchableSampleSql + " AND v.file_hash=s.hash AND v.feature_version=?";
+    detail::Statement s(db.handle, sql.toRawUTF8());
+    s.integer(1, featureVersion);
+    std::vector<SampleVector> out;
+    while (s.step())
+    {
+        const int bytes = s.bytes(4);
+        const auto* data = reinterpret_cast<const float*>(s.blob(4));
+        if (data == nullptr || bytes <= 0 || bytes % (int) sizeof(float) != 0) continue;
+        SampleVector vector;
+        vector.sampleId = s.integer(0);
+        vector.fileHash = s.text(1);
+        vector.featureVersion = (int) s.integer(2);
+        vector.inBandShare = (float) s.real(3);
+        vector.values.assign(data, data + bytes / (int) sizeof(float));
+        out.push_back(std::move(vector));
+    }
+    return out;
+}
+std::optional<SampleRepository::SampleVector> SampleRepository::sampleVector(int64_t sampleId) const
+{
+    if (sampleId <= 0) return std::nullopt;
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle,
+        "SELECT v.file_hash,v.feature_version,v.in_band_share,v.vector"
+        " FROM sample_vectors v JOIN samples s ON s.id=v.sample_id WHERE v.sample_id=?"
+        " AND v.file_hash=s.hash");
+    s.integer(1, sampleId);
+    if (! s.step()) return std::nullopt;
+    const int bytes = s.bytes(3);
+    const auto* data = reinterpret_cast<const float*>(s.blob(3));
+    if (data == nullptr || bytes <= 0 || bytes % (int) sizeof(float) != 0) return std::nullopt;
+    SampleVector vector;
+    vector.sampleId = sampleId;
+    vector.fileHash = s.text(0);
+    vector.featureVersion = (int) s.integer(1);
+    vector.inBandShare = (float) s.real(2);
+    vector.values.assign(data, data + bytes / (int) sizeof(float));
+    return vector;
+}
+std::vector<int64_t> SampleRepository::sampleIdsMissingVector(int featureVersion, int limit,
+                                                              int64_t afterId) const
+{
+    std::lock_guard lock(db.mutex);
+    const auto sql = juce::String("SELECT s.id FROM samples s LEFT JOIN sample_vectors v"
+                                  " ON v.sample_id=s.id WHERE") + searchableSampleSql
+        + " AND s.id>? AND (v.sample_id IS NULL OR v.file_hash<>s.hash OR v.feature_version<>?)"
+          " ORDER BY s.id LIMIT ?";
+    detail::Statement s(db.handle, sql.toRawUTF8());
+    s.integer(1, afterId);
+    s.integer(2, featureVersion);
+    s.integer(3, juce::jlimit(1, 4096, limit));
+    std::vector<int64_t> ids;
+    while (s.step()) ids.push_back(s.integer(0));
+    return ids;
+}
+std::vector<int64_t> SampleRepository::sampleIdsToDescribe(int featureVersion,
+                                                           const juce::String& folder,
+                                                           const juce::String& structure) const
+{
+    std::lock_guard lock(db.mutex);
+    juce::String lower, upper;
+    if (folder.isNotEmpty())
+    {
+        const auto range = folderRange(folder);
+        lower = range.first;
+        upper = range.second;
+    }
+    // A sentinel that cannot equal a real structure keeps the second key harmless when the query
+    // has no confirmed shape.
+    const auto wanted = structure.isNotEmpty() ? structure.toLowerCase() : juce::String("\x01");
+    const auto sql = juce::String("SELECT s.id FROM samples s"
+                                  " LEFT JOIN sample_vectors v ON v.sample_id=s.id"
+                                  " LEFT JOIN smart_results sr ON sr.sample_id=s.id WHERE")
+        + searchableSampleSql
+        + " AND (v.sample_id IS NULL OR v.file_hash<>s.hash OR v.feature_version<>?)"
+          " ORDER BY"
+          " CASE WHEN s.path>=? AND s.path<? THEN 0 ELSE 1 END,"
+          " CASE WHEN lower(COALESCE(sr.structure,''))=? THEN 0 ELSE 1 END,"
+          " s.id";
+    detail::Statement s(db.handle, sql.toRawUTF8());
+    s.integer(1, featureVersion);
+    s.text(2, lower);
+    s.text(3, upper);
+    s.text(4, wanted);
+    std::vector<int64_t> ids;
+    ids.reserve(4096);
+    while (s.step()) ids.push_back(s.integer(0));
+    return ids;
+}
+int SampleRepository::countSearchableSamples() const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle,
+        (juce::String("SELECT COUNT(*) FROM samples s WHERE") + searchableSampleSql).toRawUTF8());
+    return s.step() ? (int) s.integer(0) : 0;
 }
 
 int64_t SampleRepository::createTag(const juce::String& name, uint32_t colour)

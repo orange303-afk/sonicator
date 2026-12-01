@@ -36,15 +36,24 @@ struct LibraryFilter
     juce::String keyMode;
     bool showIgnored = false; // reveal rows hidden by ignored_paths; a view toggle, not a filter
     juce::String duplicateHash; // show every member of this byte-identical group
+    // Find similar: an explicit, ordered result set shown in the main table. `similarView` is the
+    // mode, and it is on before the first ids arrive, so the table stays empty instead of falling
+    // back to the whole library. When `idOrder` is not empty only those rows are listed, closest
+    // first. `similarOrdered` says the order is the similarity order; a header click in the
+    // results clears it and reorders the same rows by that column.
+    std::vector<int64_t> idOrder;
+    bool similarView = false;
+    bool similarOrdered = false;
     LibrarySort sort = LibrarySort::Name;
     bool ascending = true;
+    bool isSimilarView() const { return similarView; }
     bool hasTextOrTagFilter() const
     {
         return text.isNotEmpty() || ! includeTags.empty() || ! excludeTags.empty()
             || starredOnly || hideDuplicates || hideEmpty || ignoreSymlinks
             || ! showLoops || ! showOneShots || ! types.empty()
             || bpmMin > 0.0 || bpmMax > 0.0 || keyTonic >= 0 || keyMode.isNotEmpty()
-            || duplicateHash.isNotEmpty();
+            || duplicateHash.isNotEmpty() || similarView;
     }
 };
 struct LibraryPage
