@@ -68,6 +68,14 @@ public:
     void close();
     bool isOpen() const noexcept { return openFlag; }
 
+    // Typing while the menu is open narrows it: only tags whose label starts with the text stay,
+    // as pills gathered around the pointer. Enter picks the closest pill (or the first match), a
+    // click picks as usual, Escape clears the text before it closes the menu, Backspace edits it.
+    void setFilterText(const juce::String& text);
+    juce::String filterText() const { return query; }
+    // Tag ids the menu currently shows, in ring order. Used by the tests.
+    std::vector<int64_t> visibleTagIds() const;
+
     // 0 disables the appearance transition for tests and manual plates.
     void setAnimationDuration(int milliseconds) { animationMs = juce::jmax(0, milliseconds); }
 
@@ -88,6 +96,10 @@ private:
     void dismiss();
     void hideNow();
     void updateTargets();
+    // Rebuilds the geometry for the current filter text: the whole menu when it is empty, the
+    // matches as one ring around the pointer otherwise.
+    void applyFilter();
+    void pick(int index);
     juce::Rectangle<float> renderedBounds(int index) const;
     // How many orbits the pointer has asked for, as a continuous value: 2 at rest, 3 once the
     // pointer reaches the outer orbit, and so on.
@@ -97,6 +109,10 @@ private:
     void captureBackdrop();
 
     RoundTagGeometry geometry;
+    // What open() was given, so clearing the filter restores the full menu exactly as it was.
+    RoundTagGeometry openedGeometry;
+    std::vector<RoundTagItem> allItems;
+    juce::String query, openedTitle, openedCaption;
     juce::String title, caption;
     std::vector<float> growth, target;
     // Orbits shown, continuous: 2 at rest. `reveal` follows `revealTarget` with the same easing

@@ -5062,6 +5062,11 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
         menu.addItem(7016, "Spectral analysis (" + juce::String(catalogued) + ")...",
                      catalogued > 0 && ! splitBusy && ! isBatchRunning()
                          && (spectralAnalysis == nullptr || ! spectralAnalysis->isRunning()));
+        menu.addItem(7017, "Full scan (index, metadata, spectrograms)",
+                     available && ! splitBusy && ! isBatchRunning()
+                         && ! (indexer && indexer->progress().running)
+                         && ! (smart && smart->progress().running)
+                         && ! (spectralAnalysis && spectralAnalysis->isRunning()));
         menu.addItem(7004, "AutoTag folder...", autoTagIdle && catalogued > 0);
     }
     menu.addSeparator();
@@ -5122,6 +5127,11 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
                 batchSelection.kind = batch::SourceSelection::Kind::folder;
                 batchSelection.folder = folderPath;
                 safe->openBatchProcessing(batchSelection);
+                return;
+            }
+            if (result == 7017)
+            {
+                safe->startFullScan(folderPath);
                 return;
             }
             if (result == 7016)
@@ -6751,6 +6761,7 @@ void MainComponent::timerCallback()
 {
     pollSpectralAnalysis();
     pollSimilarSearch();
+    pollFullScan();
     pollCloudBuild();
     if (cloudVisible && cloudPanel != nullptr && cloudBuilder != nullptr)
     {
@@ -8157,6 +8168,110 @@ std::optional<MatchSource> MainComponent::buildMatchSource(const juce::File& fil
     sourceSize = file.getSize();
     sourceModified = file.getLastModificationTime().toMilliseconds();
     return source;
+}
+
+bool MainComponent::fullScanRunning() const
+{
+    return fullScanStage != FullScanStage::idle;
+}
+
+bool MainComponent::startFullScan(const juce::String& folder)
+{
+    if (embeddedUi || indexer == nullptr || smart == nullptr || folder.isEmpty()) return false;
+    if (fullScanStage != FullScanStage::idle)
+    {
+        status.setText("A full scan is already running.", juce::dontSendNotification);
+        return false;
+    }
+    if (indexer->progress().running || smart->progress().running
+        || (spectralAnalysis != nullptr && spectralAnalysis->isRunning()))
+    {
+        status.setText("Wait for the running job to finish before a full scan.",
+                       juce::dontSendNotification);
+        return false;
+    }
+    fullScanFolder = folder;
+    fullScanStage = FullScanStage::indexing;
+    fullScanStageStarted = false;
+    if (! indexer->startSubtree(folder))
+    {
+        fullScanStage = FullScanStage::idle;
+        fullScanFolder.clear();
+        status.setText("Full scan could not start.", juce::dontSendNotification);
+        return false;
+    }
+    status.setText("Full scan: indexing " + folder, juce::dontSendNotification);
+    return true;
+}
+
+void MainComponent::pollFullScan()
+{
+    if (fullScanStage == FullScanStage::idle) return;
+    const auto running = [this]
+    {
+        switch (fullScanStage)
+        {
+            case FullScanStage::indexing: return indexer != nullptr && indexer->progress().running;
+            case FullScanStage::smart: return smart != nullptr && smart->progress().running;
+            case FullScanStage::spectra:
+                return spectralAnalysis != nullptr && spectralAnalysis->isRunning();
+            default: return false;
+        }
+    };
+    if (! fullScanStageStarted) fullScanStageStarted = true;
+    if (running()) return;
+
+    switch (fullScanStage)
+    {
+        case FullScanStage::indexing:
+        {
+            // A scan the user cancelled stops the chain instead of running the rest of it.
+            if (indexer != nullptr && indexer->progress().cancelled)
+            {
+                fullScanStage = FullScanStage::idle;
+                fullScanFolder.clear();
+                status.setText("Full scan stopped.", juce::dontSendNotification);
+                return;
+            }
+            fullScanStage = FullScanStage::smart;
+            fullScanStageStarted = false;
+            const bool started = smart != nullptr && smart->startFolder(fullScanFolder);
+            status.setText(started ? "Full scan: metadata for " + fullScanFolder
+                                   : "Full scan: metadata had nothing to do",
+                           juce::dontSendNotification);
+            break;
+        }
+        case FullScanStage::smart:
+        {
+            fullScanStage = FullScanStage::spectra;
+            fullScanStageStarted = false;
+            std::vector<juce::File> files;
+            if (readRepo != nullptr)
+                for (const auto& record : readRepo->pageInFolder(fullScanFolder, 100000))
+                {
+                    const juce::File file(record.filePath);
+                    if (file.existsAsFile()) files.push_back(file);
+                }
+            if (files.empty())
+            {
+                fullScanStage = FullScanStage::idle;
+                status.setText("Full scan finished: " + fullScanFolder, juce::dontSendNotification);
+                fullScanFolder.clear();
+                break;
+            }
+            startSpectralAnalysis(std::move(files));
+            status.setText("Full scan: spectrograms for " + fullScanFolder,
+                           juce::dontSendNotification);
+            break;
+        }
+        case FullScanStage::spectra:
+            fullScanStage = FullScanStage::idle;
+            status.setText("Full scan finished: " + fullScanFolder, juce::dontSendNotification);
+            fullScanFolder.clear();
+            break;
+        default:
+            break;
+    }
 }
 
 void MainComponent::startSpectralAnalysis(std::vector<juce::File> files)

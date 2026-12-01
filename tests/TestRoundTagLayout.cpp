@@ -274,3 +274,52 @@ TEST_CASE("A further orbit appears only as the pointer travels outward", "[tags]
     menu.mouseDown(mouseClick(menu, far));
     REQUIRE(picks == 1);
 }
+
+TEST_CASE("Typing in the round tag menu narrows it to labels that start with the text",
+          "[tags][round]")
+{
+    RoundTagMenu menu;
+    menu.setSize(800, 800);
+    std::vector<RoundTagItem> items;
+    const char* names[] { "Kick", "Kick 909", "Snare", "Keys", "Pad" };
+    for (int i = 0; i < 5; ++i)
+    {
+        RoundTagItem item;
+        item.tagId = i + 1;
+        item.label = names[i];
+        item.colour = juce::Colours::orange;
+        items.push_back(item);
+    }
+    menu.open(layoutRoundTagMenu({ 400, 400 }, menu.getLocalBounds(),
+                                 std::vector<std::vector<RoundTagItem>> { items }, testFont()),
+              "Tags", "5 tags");
+    REQUIRE(menu.visibleTagIds().size() == 5);
+
+    menu.setFilterText("ki");
+    CHECK(menu.visibleTagIds().size() == 2); // Kick, Kick 909
+
+    menu.setFilterText("kick 9");
+    const auto matches = menu.visibleTagIds();
+    REQUIRE(matches.size() == 1);
+    CHECK(matches.front() == 2);
+
+    int64_t picked = 0;
+    menu.onTagPicked = [&picked](int64_t id) { picked = id; };
+    CHECK(menu.keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
+    CHECK(picked == 2);
+
+    // Backspace edits the text, and clearing it restores the whole menu.
+    menu.setFilterText("s");
+    CHECK(menu.filterText() == "s");
+    CHECK(menu.keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey)));
+    CHECK(menu.filterText().isEmpty());
+    CHECK(menu.visibleTagIds().size() == 5);
+
+    // A prefix with no tag empties the ring without closing the menu.
+    menu.setFilterText("zz");
+    CHECK(menu.visibleTagIds().empty());
+    CHECK(menu.isOpen());
+    CHECK(menu.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(menu.visibleTagIds().size() == 5);
+    CHECK(menu.isOpen());
+}

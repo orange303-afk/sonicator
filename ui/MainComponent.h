@@ -178,6 +178,10 @@ public:
     // Find similar to a file that need not be catalogued: the reference of a drop or of
     // "Find similar to file...". False when the file cannot be used or the catalog is not open.
     bool findSimilarForFile(const juce::File&);
+    // Full scan of one folder: index, then metadata, then spectrograms, each stage after the last
+    // has stopped. False when another job is running or the scan could not start.
+    bool startFullScan(const juce::String& folder);
+    bool fullScanRunning() const;
     // The plugin scales its component tree, never JUCE's process-wide Desktop (the DAW).
     std::function<void(float)> onInterfaceScaleChanged;
     // Rebuilds the library and favorites trees off the message thread and installs the result.
@@ -265,6 +269,13 @@ private:
     // id list; the main table then shows exactly those rows, so results live in the window the
     // user already browses rather than in a second one. Declared after the repositories, so it is
     // destroyed before them.
+    // Full scan of one folder: index, then metadata, then spectrograms, each stage after the last
+    // has stopped. The stages are the existing services, so their own progress and cancel apply.
+    enum class FullScanStage { idle, indexing, smart, spectra };
+    FullScanStage fullScanStage = FullScanStage::idle;
+    juce::String fullScanFolder;
+    bool fullScanStageStarted = false;
+    void pollFullScan();
     std::unique_ptr<search::SimilarityService> similarSearch;
     // The whole-library description pass behind Find similar: started explicitly, resumable, and
     // stopped before the catalog it reads is replaced.

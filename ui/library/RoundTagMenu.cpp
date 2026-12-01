@@ -229,6 +229,18 @@ void RoundTagMenu::open(RoundTagGeometry nextGeometry, juce::String centreTitle,
     geometry = std::move(nextGeometry);
     title = std::move(centreTitle);
     caption = std::move(centreCaption);
+    openedGeometry = geometry;
+    openedTitle = title;
+    openedCaption = caption;
+    allItems.clear();
+    for (const auto& pill : geometry.pills)
+    {
+        const bool seen = std::any_of(allItems.begin(), allItems.end(),
+            [&pill](const RoundTagItem& item)
+            { return item.tagId == pill.item.tagId && item.action == pill.item.action; });
+        if (! seen) allItems.push_back(pill.item);
+    }
+    query.clear();
     growth.assign(geometry.pills.size(), 0.0f);
     target.assign(geometry.pills.size(), 0.0f);
     mouse = { -1.0e6f, -1.0e6f };
@@ -282,6 +294,87 @@ void RoundTagMenu::hideNow()
     if (auto* previous = previousFocus.getComponent())
         if (previous->isShowing()) previous->grabKeyboardFocus();
     previousFocus = nullptr;
+}
+
+void RoundTagMenu::setFilterText(const juce::String& text)
+{
+    if (! openFlag) return;
+    if (text == query) return;
+    query = text;
+    applyFilter();
+}
+
+std::vector<int64_t> RoundTagMenu::visibleTagIds() const
+{
+    std::vector<int64_t> ids;
+    ids.reserve(geometry.pills.size());
+    for (const auto& pill : geometry.pills)
+        if (! pill.item.action) ids.push_back(pill.item.tagId);
+    return ids;
+}
+
+void RoundTagMenu::applyFilter()
+{
+    if (query.isEmpty())
+    {
+        geometry = openedGeometry;
+        title = openedTitle;
+        caption = openedCaption;
+        reveal = (float) juce::jmin(2, juce::jmax(1, geometry.rings));
+        plates.clear();
+        if (! motion::reduced) captureBackdrop();
+    }
+    else
+    {
+        std::vector<RoundTagItem> matches;
+        for (const auto& item : allItems)
+            if (! item.action && item.label.startsWithIgnoreCase(query))
+                matches.push_back(item);
+        // The pointer is where the user is looking; the ring gathers around it. Typing often comes
+        // before any mouse move over the overlay, so the real pointer is asked for as well; the
+        // original anchor is the last resort.
+        const auto bounds = getLocalBounds();
+        auto anchor = openedGeometry.centre;
+        if (bounds.toFloat().contains(mouse)) anchor = mouse;
+        else
+        {
+            const auto pointer = getLocalPoint(nullptr, juce::Desktop::getMousePosition()).toFloat();
+            if (bounds.toFloat().contains(pointer)) anchor = pointer;
+        }
+        geometry = layoutRoundTagMenu(anchor.roundToInt(), bounds,
+                                      std::vector<std::vector<RoundTagItem>> { matches },
+                                      fonts::font(10.5f, fonts::Weight::medium));
+        title = query;
+        caption = matches.empty()
+            ? juce::String("no tag")
+            : juce::String((int) matches.size()) + (matches.size() == 1 ? " tag" : " tags");
+        // A plate is a snapshot of the window under the ring; the ring moves with every keystroke,
+        // so the flat shade carries the contrast while filtering instead of re-blurring each time.
+        plates.clear();
+        reveal = 1.0f;
+    }
+    growth.assign(geometry.pills.size(), 0.0f);
+    target.assign(geometry.pills.size(), 0.0f);
+    openProgress = 1.0f;
+    lastTick = 0.0;
+    if (! motion::reduced) startTimerHz(60);
+    updateTargets();
+    repaint();
+}
+
+void RoundTagMenu::pick(int index)
+{
+    if (index < 0 || index >= (int) geometry.pills.size()) return;
+    const auto item = geometry.pills[(size_t) index].item;
+    close();
+    if (item.action)
+    {
+        if (onAllTagsPicked) onAllTagsPicked();
+    }
+    else if (onTagPicked)
+    {
+        onTagPicked(item.tagId);
+    }
 }
 
 void RoundTagMenu::captureBackdrop()
@@ -493,7 +586,9 @@ void RoundTagMenu::timerCallback()
 
 void RoundTagMenu::paint(juce::Graphics& g)
 {
-    if (openProgress <= 0.0f || geometry.pills.empty()) return;
+    // A filtered menu can have no matching pill; the hub still shows the typed text and the veil
+    // still dims the window, so the user sees why nothing is listed.
+    if (openProgress <= 0.0f) return;
     const float visual = juce::jlimit(0.0f, 1.0f, openProgress);
     const float eased = easeOutCubic(visual);
     const int lastRing = juce::jmax(1, geometry.rings);
@@ -675,23 +770,41 @@ void RoundTagMenu::mouseDown(const juce::MouseEvent& event)
         dismiss();
         return;
     }
-    const auto item = geometry.pills[(size_t) picked].item;
-    close();
-    if (item.action)
-    {
-        if (onAllTagsPicked) onAllTagsPicked();
-    }
-    else if (onTagPicked)
-    {
-        onTagPicked(item.tagId);
-    }
+    pick(picked);
 }
 
 bool RoundTagMenu::keyPressed(const juce::KeyPress& key)
 {
     if (key == juce::KeyPress(juce::KeyPress::escapeKey))
     {
-        dismiss();
+        // The first Escape takes the typed text back; a second one leaves the menu.
+        if (query.isNotEmpty()) setFilterText({});
+        else dismiss();
+        return true;
+    }
+    if (key == juce::KeyPress(juce::KeyPress::backspaceKey))
+    {
+        if (query.isEmpty()) return false;
+        setFilterText(query.dropLastCharacters(1));
+        return true;
+    }
+    if (key == juce::KeyPress(juce::KeyPress::returnKey))
+    {
+        if (geometry.pills.empty()) return true;
+        // The pill under the pointer when there is one, otherwise the first match: with a filtered
+        // ring that is the pill at the right of the pointer.
+        int index = -1;
+        for (int i = 0; i < (int) geometry.pills.size(); ++i)
+            if (renderedBounds(i).contains(mouse)) { index = i; break; }
+        pick(index < 0 ? 0 : index);
+        return true;
+    }
+    const auto modifiers = key.getModifiers();
+    if (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown()) return false;
+    const auto character = key.getTextCharacter();
+    if (character >= 32 && character != 127)
+    {
+        setFilterText(query + juce::String::charToString(character));
         return true;
     }
     return false;

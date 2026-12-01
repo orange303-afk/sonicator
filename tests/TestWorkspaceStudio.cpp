@@ -870,3 +870,29 @@ TEST_CASE("A file without a tempo still shows the tempo field", "[ui][studio][bp
     REQUIRE(twice->isEnabled());
     REQUIRE(half->isEnabled());
 }
+
+TEST_CASE("Full scan indexes a folder, then analyzes metadata and builds spectrograms",
+          "[ui][folder][scan]")
+{
+    TestDirectory t;
+    const auto folder = t.dir.getChildFile("lib");
+    t.wave("lib/a.wav", 220.0);
+    t.wave("lib/b.wav", 330.0);
+    const auto cache = t.dir.getChildFile("spectra");
+    setSpectrumCacheFolderForTest(cache);
+    MainComponent app(t.dir.getChildFile("full-scan.sqlite"), false);
+    app.setSize(1100, 700);
+    app.resized();
+
+    REQUIRE(app.startFullScan(folder.getFullPathName()));
+    CHECK(app.fullScanRunning());
+    // The chain runs index -> metadata -> spectrograms and reports itself finished.
+    REQUIRE(pumpUntil([&app] { return ! app.fullScanRunning(); }, 180000));
+
+    auto* library = dynamic_cast<FileListPanel*>(findDescendantWithID(app, "library"));
+    REQUIRE(library != nullptr);
+    CHECK(library->getNumRows() == 2);
+    // One .sps per file: the last stage really ran, not just the scan.
+    CHECK(spectrumCacheFileCount(cache) == 2);
+    setSpectrumCacheFolderForTest({});
+}

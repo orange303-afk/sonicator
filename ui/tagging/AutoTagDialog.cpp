@@ -45,11 +45,27 @@ public:
         }
         if (column == 1)
         {
-            g.setColour(anyIncludedNew ? theme::accent : theme::muted);
-            g.drawText(anyNew ? (anyIncludedNew ? "x" : " ") : "-", area,
-                       juce::Justification::centredLeft);
+            // One square, and the mark inside it. The cross used to be text beside a centred
+            // square, which read as two separate controls.
+            auto box = juce::Rectangle<int>(14, 14).withCentre(
+                { area.getX() + 7, area.getCentreY() });
             g.setColour(theme::line);
-            g.drawRect(area.withSizeKeepingCentre(14, 14), 1);
+            g.drawRect(box, 1);
+            if (! anyNew)
+            {
+                // Every proposal for this file is already assigned: a dash, not a cross.
+                g.setColour(theme::muted);
+                g.fillRect(box.getX() + 4, box.getCentreY(), box.getWidth() - 8, 1);
+            }
+            else if (anyIncludedNew)
+            {
+                g.setColour(theme::accent);
+                const float inset = 3.5f;
+                g.drawLine((float) box.getX() + inset, (float) box.getY() + inset,
+                           (float) box.getRight() - inset, (float) box.getBottom() - inset, 1.5f);
+                g.drawLine((float) box.getRight() - inset, (float) box.getY() + inset,
+                           (float) box.getX() + inset, (float) box.getBottom() - inset, 1.5f);
+            }
         }
         else if (column == 2) g.drawText(group.fileName, area, juce::Justification::centredLeft, true);
         else if (column == 3)
