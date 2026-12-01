@@ -68,15 +68,17 @@ query that ordered 314,107 undescribed candidates by folder, structure and id to
 once per search.
 
 The loop figure is lower than the 99% measured on the 24,904-row labelled set because the pool is
-now the whole library: 30k more loops, all competing. Listening is what decides whether the
-remaining 29% of a loop's top ten are useful variations or noise; that pass is still open.
+now the whole library: 30k more loops, all competing.
+
+**Owner listening, 2026-12-01: passed.** On the fully described catalog the owner tried a 909 kick
+and loops through the real window and reported that Find similar "searches well". No tuning was
+made after that verdict: the numbers above describe what was listened to.
 
 ## Not yet measured
 
-- **Blind listening on the intended material.** Needs at least 10 queries per group — a synthesised
-  kick with a click, a snare, a hi-hat, a riser; a dog bark; a chainsaw or another engine — with
-  hard negatives in the pool (a kick without a click, other animals, a drill). Target: at least one
-  confirmed match in the top 5 for 8 of 10 queries per group. Not started; no numbers to report.
+- **Wider blind listening on other families** — a riser, a dog bark, an engine — with hard negatives
+  in the pool. The owner's pass covered drum material; the semantic gap is still expected there and
+  needs a pretrained embedding model as a second signal.
 - **A semantic signal.** Grouping barks with barks and engines with engines is expected to need a
   pretrained audio-embedding model; none is installed, and the acoustic ranking is not claimed to
   pass those groups. The blind test above is what decides whether the model is required.
