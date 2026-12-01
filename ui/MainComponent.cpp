@@ -23,6 +23,7 @@
 #include "core/extract/EmbeddedSamples.h"
 #include "core/extract/ExtractFollowUp.h"
 #include "core/scanner/FileScanner.h"
+#include "core/spectral/SpectrogramCache.h"
 #include "BinaryData.h"
 #include "core/database/PathRelocation.h"
 #include "ui/settings/RelocateFoldersPanel.h"
@@ -732,6 +733,9 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
 {
     theme::apply(appSettings.theme);
     motion::apply(appSettings.reduceMotion);
+    // Before any preview asks for a cached spectrum: the user may keep the cache off the system
+    // disk, and every reader resolves the folder through this one setting.
+    configureSpectrumCacheFolder(appSettings.spectraFolder);
     // A save interrupted between its two renames leaves the previous file beside its path; finish
     // or undo that before anything reads the library.
     if (const auto recovered = edit::recoverInterruptedReplacement(); recovered.isNotEmpty())
@@ -7435,6 +7439,19 @@ void MainComponent::applySettings(const AppSettings& next)
     if (cloudPanel != nullptr) cloudPanel->setMotionEnabled(! appSettings.reduceMotion);
     appSettings.spectralCache = next.spectralCache;
     preview.setSpectralCacheEnabled(appSettings.spectralCache);
+    // A different spectra folder applies at once to every reader that asks for the default. A
+    // running bulk analysis captured the old folder, so it is retired and the next one takes the
+    // new location; cached files already written are neither moved nor deleted.
+    if (appSettings.spectraFolder != next.spectraFolder)
+    {
+        appSettings.spectraFolder = next.spectraFolder;
+        configureSpectrumCacheFolder(appSettings.spectraFolder);
+        if (spectralAnalysis != nullptr)
+        {
+            spectralAnalysis->cancel();
+            spectralAnalysis.reset();
+        }
+    }
     if (! appSettings.roundTagMenu && roundTagMenu != nullptr)
         roundTagMenu->close();
     appSettings.searchHistoryOnClick = next.searchHistoryOnClick;
@@ -7465,6 +7482,7 @@ void MainComponent::applySettings(const AppSettings& next)
             saved.reduceMotion = appSettings.reduceMotion;
             saved.searchHistoryOnClick = appSettings.searchHistoryOnClick;
             saved.spectralCache = appSettings.spectralCache;
+            saved.spectraFolder = appSettings.spectraFolder;
         });
     }
     catch (const std::exception& e)

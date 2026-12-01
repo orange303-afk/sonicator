@@ -272,6 +272,19 @@ TEST_CASE("Extract defaults persist", "[settings][extract]")
     REQUIRE(loaded.extractOutputFolder == "/tmp/extract-out");
 }
 
+TEST_CASE("The spectra cache folder persists and defaults to empty", "[settings][spectra]")
+{
+    TestDirectory t; SettingsStore store(t.dir.getChildFile("settings.json"));
+    auto loaded = store.load();
+    REQUIRE(loaded.spectraFolder.isEmpty());
+    store.update([](AppSettings& s) { s.spectraFolder = "/tmp/spectra-cache"; });
+    loaded = store.load();
+    REQUIRE(loaded.spectraFolder == "/tmp/spectra-cache");
+    // Clearing the choice returns to the default location rather than keeping a stale path.
+    store.update([](AppSettings& s) { s.spectraFolder.clear(); });
+    REQUIRE(store.load().spectraFolder.isEmpty());
+}
+
 TEST_CASE("AppSettings contributeTrainingData persistence", "[settings]")
 {
     AppSettings s;

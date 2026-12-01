@@ -1105,7 +1105,11 @@ juce::Rectangle<float> WaveformDisplay::contentArea() const
 SpectrogramService& WaveformDisplay::spectrumService()
 {
     if (spectroService == nullptr)
-        spectroService = std::make_unique<SpectrogramService>(defaultSpectrumCacheFolder());
+    {
+        // No fixed folder: the service asks for the current one when it writes, so a location
+        // chosen in Settings applies without recreating the preview.
+        spectroService = std::make_unique<SpectrogramService>(juce::File());
+    }
     return *spectroService;
 }
 

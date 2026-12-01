@@ -169,9 +169,12 @@ void SpectrogramService::run()
         }
 
         if (! alive()) continue;
+        // An empty folder means "wherever the user keeps spectra now", so a location chosen in
+        // Settings applies to the next write without rebuilding this service.
+        const auto target = cacheFolder != juce::File() ? cacheFolder : defaultSpectrumCacheFolder();
         if (error.isEmpty() && grid.valid() && request.cacheOverview
-            && request.cacheSource.existsAsFile() && cacheFolder != juce::File())
-            writeSpectrumCache(request.cacheSource, grid, cacheFolder);
+            && request.cacheSource.existsAsFile() && target != juce::File())
+            writeSpectrumCache(request.cacheSource, grid, target);
         if (error.isNotEmpty())
             publish(Phase::failed, nullptr, request.key, error);
         else if (! grid.valid())

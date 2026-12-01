@@ -106,6 +106,10 @@ struct AppSettings
     // Whole-file spectrogram overviews are cached under Sonicator/spectra; the card opens on the
     // cached frame immediately. Off means every view is analysed on demand.
     bool spectralCache = true;
+    // Where new spectrum files are written. Empty means the default location. Bulk cache data can
+    // be gigabytes, so it belongs wherever the user keeps large files, not necessarily the system
+    // disk; existing entries are not moved when the choice changes, they are simply missed once.
+    juce::String spectraFolder;
     // Skips the Save / Normalize confirmation dialogs and replaces the original file directly.
     // Formats without a writer still get a copy.
     bool alwaysOverwriteOriginalFiles = false;

@@ -32,6 +32,14 @@ juce::File& testCacheFolder()
     static juce::File folder;
     return folder;
 }
+// The user's chosen location, resolved on every call so a component that keeps a reference to the
+// default folder follows a change without being rebuilt. A spectra cache is bulk data: it belongs
+// wherever the user keeps large files, not necessarily on the system disk.
+juce::File& configuredCacheFolder()
+{
+    static juce::File folder;
+    return folder;
+}
 } // namespace
 
 void setSpectrumCacheFolderForTest(const juce::File& folder)
@@ -39,9 +47,16 @@ void setSpectrumCacheFolderForTest(const juce::File& folder)
     testCacheFolder() = folder;
 }
 
+void configureSpectrumCacheFolder(const juce::String& path)
+{
+    const juce::File folder(path);
+    configuredCacheFolder() = path.isNotEmpty() && folder.isAbsolutePath() ? folder : juce::File();
+}
+
 juce::File defaultSpectrumCacheFolder()
 {
     if (testCacheFolder() != juce::File()) return testCacheFolder();
+    if (configuredCacheFolder() != juce::File()) return configuredCacheFolder();
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
         .getChildFile("Sonicator/spectra");
 }

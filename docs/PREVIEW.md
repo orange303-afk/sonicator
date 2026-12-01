@@ -85,6 +85,13 @@ Settings → Library has `Cache spectrograms`, the current size/count and `Clear
 the newest 2000 entries under 512 MB. Linear frequency mode is not cached (the store is a log grid)
 and is analysed on demand.
 
+The cache is bulk data, so its location is a setting: `Settings → Library → Spectra` shows the
+folder in use and offers `Folder...` and `Default`. A chosen folder is written to
+`AppSettings::spectraFolder` and applies at once to every reader — the preview's own service asks
+for the current location when it writes. Existing entries are not moved or deleted: a new folder
+is simply a cache miss, and the old files stay where they were until the user removes them. The
+default remains `Sonicator/spectra` in the application data folder.
+
 ### Selecting inside the spectrum
 
 The toolbar in the card's top-left corner switches the selection tool: **Time** (the ordinary

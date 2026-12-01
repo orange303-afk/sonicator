@@ -16,6 +16,11 @@ struct SpectralOverview
 };
 
 juce::File defaultSpectrumCacheFolder();
+// The user's chosen location for new spectrum files (`AppSettings::spectraFolder`). Empty or a
+// relative path restores the default. A different folder is simply a cache miss: existing entries
+// stay where they are and are recalculated once, never moved or deleted. Resolved on every call, so
+// a component that asked for the default earlier follows the change without being rebuilt.
+void configureSpectrumCacheFolder(const juce::String& path);
 // Tests point this at a temporary folder so a component that builds its own cache path can never
 // write into the owner's ~/Library/Sonicator/spectra. Empty resets.
 void setSpectrumCacheFolderForTest(const juce::File& folder);

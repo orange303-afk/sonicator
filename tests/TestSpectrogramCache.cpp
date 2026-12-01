@@ -14,6 +14,14 @@ struct CacheFolderScope
     ~CacheFolderScope() { setSpectrumCacheFolderForTest({}); }
 };
 
+// Restores the default even when an assertion throws, so a failure cannot leave the next test
+// writing into a folder this one is about to delete.
+struct ConfiguredFolderScope
+{
+    explicit ConfiguredFolderScope(const juce::String& path) { configureSpectrumCacheFolder(path); }
+    ~ConfiguredFolderScope() { configureSpectrumCacheFolder({}); }
+};
+
 SampleAudio tone(double hz = 440.0, double seconds = 0.5, int rate = 22050)
 {
     SampleAudio audio;
@@ -27,6 +35,35 @@ SampleAudio tone(double hz = 440.0, double seconds = 0.5, int rate = 22050)
     return audio;
 }
 } // namespace
+
+TEST_CASE("The spectra folder follows the user's choice and falls back to the default",
+          "[spectral][cache][settings]")
+{
+    TestDirectory t;
+    const auto chosen = t.dir.getChildFile("large-drive/spectra");
+    ConfiguredFolderScope scope(chosen.getFullPathName());
+    CHECK(defaultSpectrumCacheFolder() == chosen);
+
+    // A relative path is not a location: the default applies again.
+    configureSpectrumCacheFolder("relative/spectra");
+    CHECK(defaultSpectrumCacheFolder() != chosen);
+    configureSpectrumCacheFolder(chosen.getFullPathName());
+
+    // The chosen folder is where new entries actually land.
+    const auto file = t.wave("sine.wav", 440.0, 1, 22050);
+    SpectrogramParams params;
+    params.rows = 32;
+    params.columns = 128;
+    const auto grid = computeSpectrogram(tone(), params);
+    REQUIRE(grid.valid());
+    REQUIRE(writeSpectrumCache(file, grid));
+    CHECK(spectrumCacheFileCount(chosen) == 1);
+    CHECK(spectrumCacheBytes(chosen) > 0);
+    CHECK(readSpectrumCache(file, chosen).has_value());
+
+    configureSpectrumCacheFolder({});
+    CHECK(defaultSpectrumCacheFolder() != chosen);
+}
 
 TEST_CASE("A cached spectrogram round-trips its grid and PNG", "[spectral][cache]")
 {

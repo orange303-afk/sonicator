@@ -65,6 +65,9 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
              &workspaceHeading, &workspaceNote, &themeBox, &scaleBox, &languageBox, &moveDatabase,
              &spectrumCacheToggle, &clearSpectrumCache, &spectrumCacheNote })
         generalContent.addAndMakeVisible(c);
+    for (auto* c : std::array<juce::Component*, 4> {
+             &spectraKey, &spectraLabel, &chooseSpectraFolder, &defaultSpectraFolder })
+        generalContent.addAndMakeVisible(c);
     for (auto* c : std::array<juce::Component*, 8> {
              &openDatabase, &backupDatabase, &relocateDatabase, &contributeDataToggle,
              &contributionNote, &resetLayout, &overwriteDisposalLabel, &overwriteDisposalBox })
@@ -205,6 +208,27 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     spectrumCacheNote.setFont(noteFont());
     spectrumCacheNote.setJustificationType(juce::Justification::centredLeft);
     spectrumCacheNote.setColour(juce::Label::textColourId, theme::muted);
+    spectraKey.setText("Spectra", juce::dontSendNotification);
+    spectraKey.setFont(studio::controlFont());
+    spectraLabel.setFont(studio::captionFont());
+    spectraLabel.setJustificationType(juce::Justification::centredLeft);
+    spectraLabel.setBorderSize(juce::BorderSize<int>(0, 10, 0, 10));
+    spectraLabel.setMinimumHorizontalScale(0.8f);
+    spectraLabel.setComponentID("settingsSpectraFolder");
+    spectraLabel.setTooltip("Where new spectrogram cache files are written");
+    chooseSpectraFolder.setComponentID("settingsSpectraFolderChoose");
+    chooseSpectraFolder.setTooltip("Write the spectrogram cache to another folder, such as a "
+                                   "larger drive; existing files stay where they are");
+    chooseSpectraFolder.onClick = [this] { chooseSpectraLocation(); };
+    defaultSpectraFolder.setComponentID("settingsSpectraFolderDefault");
+    defaultSpectraFolder.setTooltip("Return to the default location in the application data folder");
+    defaultSpectraFolder.onClick = [this]
+    {
+        current.spectraFolder.clear();
+        configureSpectrumCacheFolder({});
+        refreshSpectrumCacheNote();
+        notifySettings();
+    };
     refreshSpectrumCacheNote();
     searchHeading.setText("SEARCH", juce::dontSendNotification);
     searchHeading.setFont(sectionFont());
@@ -543,20 +567,22 @@ void SettingsPanel::updateSectionVisibility()
 
     // Plugin mode hides the controls the host owns, not the whole General page.
     const bool showLibrary = !pluginMode;
-    for (auto* c : std::array<juce::Component*, 17> {
+    for (auto* c : std::array<juce::Component*, 21> {
              &libraryHeading, &databaseKey, &databaseLabel, &libraryNote,
              &databaseStatus, &moveDatabase, &openDatabase, &relocateDatabase, &backupDatabase,
              &contributeDataToggle, &contributionNote, &contributionStatus, &contributionPreview,
-             &contributionDelete, &spectrumCacheToggle, &clearSpectrumCache, &spectrumCacheNote })
+             &contributionDelete, &spectrumCacheToggle, &clearSpectrumCache, &spectrumCacheNote,
+             &spectraKey, &spectraLabel, &chooseSpectraFolder, &defaultSpectraFolder })
         if (!showLibrary) c->setVisible(false);
     if (showLibrary)
     {
         // Restore the ordinary state; the values are already owned by the controls.
-        for (auto* c : std::array<juce::Component*, 17> {
+        for (auto* c : std::array<juce::Component*, 21> {
                  &libraryHeading, &databaseKey, &databaseLabel, &libraryNote,
                  &databaseStatus, &moveDatabase, &openDatabase, &relocateDatabase, &backupDatabase,
                  &contributeDataToggle, &contributionNote, &contributionStatus, &contributionPreview,
-                 &contributionDelete, &spectrumCacheToggle, &clearSpectrumCache, &spectrumCacheNote })
+                 &contributionDelete, &spectrumCacheToggle, &clearSpectrumCache, &spectrumCacheNote,
+                 &spectraKey, &spectraLabel, &chooseSpectraFolder, &defaultSpectraFolder })
             c->setVisible(true);
         contributionStatus.setVisible(contributionStatus.getText().isNotEmpty());
     }
@@ -925,6 +951,15 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
             right.removeFromRight(studio::spacingTight);
             spectrumCacheToggle.setBounds(right);
         });
+        add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)
+        {
+            spectraKey.setBounds(area.removeFromLeft(labelColumn));
+            defaultSpectraFolder.setBounds(area.removeFromRight(84));
+            area.removeFromRight(studio::spacingTight);
+            chooseSpectraFolder.setBounds(area.removeFromRight(92));
+            area.removeFromRight(studio::spacingTight);
+            spectraLabel.setBounds(area.reduced(0, 3));
+        });
         note(spectrumCacheNote, studio::spacingUnit);
     }
 
@@ -1142,13 +1177,34 @@ bool SettingsPanel::keyPressed(const juce::KeyPress& key)
     return false;
 }
 
+void SettingsPanel::chooseSpectraLocation()
+{
+    chooser = std::make_unique<juce::FileChooser>("Where spectrogram cache files are stored",
+                                                  defaultSpectrumCacheFolder().getParentDirectory());
+    chooser->launchAsync(juce::FileBrowserComponent::openMode
+                             | juce::FileBrowserComponent::canSelectDirectories,
+        [safe = juce::Component::SafePointer<SettingsPanel>(this)](const juce::FileChooser& fc)
+        {
+            const auto folder = fc.getResult();
+            if (safe == nullptr || ! folder.isDirectory()) return;
+            safe->current.spectraFolder = folder.getFullPathName();
+            configureSpectrumCacheFolder(safe->current.spectraFolder);
+            safe->refreshSpectrumCacheNote();
+            safe->notifySettings();
+        });
+}
+
 void SettingsPanel::refreshSpectrumCacheNote()
 {
     const auto folder = defaultSpectrumCacheFolder();
+    spectraLabel.setText(folder.getFullPathName(), juce::dontSendNotification);
+    spectraLabel.setTooltip(folder.getFullPathName());
+    defaultSpectraFolder.setEnabled(current.spectraFolder.isNotEmpty());
     const auto megabytes = (double) spectrumCacheBytes(folder) / (1024.0 * 1024.0);
     spectrumCacheNote.setText("Spectral cache: " + juce::String(spectrumCacheFileCount(folder))
         + " file(s), " + juce::String(megabytes, 1) + " MB. A cached file opens instantly; "
-        "changing a file drops its entry.", juce::dontSendNotification);
+        "changing a file drops its entry. Choosing another folder starts a fresh cache there and "
+        "leaves the files already written where they are.", juce::dontSendNotification);
     if (getWidth() > 0) resized();
 }
 } // namespace sonicator

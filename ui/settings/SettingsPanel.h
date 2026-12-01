@@ -113,7 +113,10 @@ private:
     juce::ToggleButton alwaysOverwriteToggle { "Always overwrite original files" };
     juce::ToggleButton spectrumCacheToggle { "Cache spectrograms" };
     juce::TextButton clearSpectrumCache { "Clear cache" };
-    juce::Label spectrumCacheNote;
+    // The spectra cache is bulk data; its location is the user's choice, not the system disk's.
+    juce::Label spectraKey, spectraLabel, spectrumCacheNote;
+    juce::TextButton chooseSpectraFolder { "Folder..." }, defaultSpectraFolder { "Default" };
+    void chooseSpectraLocation();
     void refreshSpectrumCacheNote();
     juce::Label contributionNote;
     // What the last upload attempt did; filled by the application, empty until one runs.
