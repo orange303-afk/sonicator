@@ -50,7 +50,8 @@ void setSpectrumCacheFolderForTest(const juce::File& folder)
 void configureSpectrumCacheFolder(const juce::String& path)
 {
     const juce::File folder(path);
-    configuredCacheFolder() = path.isNotEmpty() && folder.isAbsolutePath() ? folder : juce::File();
+    configuredCacheFolder() = path.isNotEmpty() && juce::File::isAbsolutePath(path)
+                                  ? folder : juce::File();
 }
 
 juce::File defaultSpectrumCacheFolder()
