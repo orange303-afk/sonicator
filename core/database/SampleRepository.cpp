@@ -313,7 +313,18 @@ void appendStereoVisibility(FilterSql& target)
     target.where += " AND NOT EXISTS(SELECT 1 FROM stereo_pairs sp"
                     " WHERE sp.sample_id=samples.id AND sp.is_representative=0)";
 }
-FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredPath>& ignored)
+// Tag names are stored as typed, so a case-insensitive match has to fold them here: SQLite's lower()
+// only handles ASCII, and a Cyrillic or Greek tag would otherwise be invisible to a lowercase query.
+using TagIndex = std::vector<std::pair<juce::String, int64_t>>;
+TagIndex foldedTagIndex(const SampleRepository& repo, const juce::String& text)
+{
+    TagIndex index;
+    if (! text.containsIgnoreCase("tag:")) return index;
+    for (const auto& tag : repo.tags()) index.emplace_back(foldForSearch(tag.name), tag.id);
+    return index;
+}
+FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredPath>& ignored,
+                         const TagIndex& tagIndex = {})
 {
     FilterSql sql;
     auto addText = [&](const juce::String& text, juce::String value)
@@ -472,6 +483,93 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
                 sql.params.emplace_back((int64_t) term.tonic);
                 if (term.mode.isNotEmpty()) sql.params.emplace_back(term.mode);
                 if (term.kind == SearchKind::KeyOrText) sql.params.emplace_back(like(term.text));
+                break;
+            }
+            case SearchKind::TagOnly:
+            {
+                std::set<int64_t> matched;
+                for (const auto& name : term.values)
+                {
+                    const auto needle = foldForSearch(name);
+                    if (needle.isEmpty()) continue;
+                    for (const auto& [tagName, tagId] : tagIndex)
+                        if (tagName.contains(needle)) matched.insert(tagId);
+                }
+                // No tag of that name exists: the positive term excludes everything, and the negated
+                // one has nothing to exclude. Saying so here keeps the query honest either way.
+                if (matched.empty())
+                {
+                    if (! term.negated) sql.where += " AND 0";
+                    break;
+                }
+                juce::String ids;
+                for (auto id : matched) ids += (ids.isEmpty() ? "" : ",") + juce::String(id);
+                const auto condition = "EXISTS(SELECT 1 FROM sample_tags st WHERE st.sample_id=samples.id"
+                                       " AND st.tag_id IN (" + ids + "))";
+                sql.where += term.negated ? " AND NOT " + condition : " AND " + condition;
+                break;
+            }
+            case SearchKind::NameOnly:
+                // The first line of search_key is the folded file name; folding happens in C++, so
+                // Cyrillic and Greek names match a lowercase query the way they do in a plain word.
+                if (term.negated)
+                    addText(" AND substr(samples.search_key,1,instr(samples.search_key,char(10))-1)"
+                            " NOT LIKE ? ESCAPE '\\'", like(term.text));
+                else
+                    addText(" AND substr(samples.search_key,1,instr(samples.search_key,char(10))-1)"
+                            " LIKE ? ESCAPE '\\'", like(term.text));
+                break;
+            case SearchKind::AnyOf:
+            {
+                juce::String condition;
+                for (size_t i = 0; i < term.values.size(); ++i)
+                {
+                    if (condition.isNotEmpty()) condition += " OR ";
+                    condition += "samples.search_key LIKE ? ESCAPE '\\'";
+                }
+                if (condition.isEmpty()) break;
+                if (term.negated)
+                    sql.where += " AND NOT (" + condition + ")";
+                else
+                    sql.where += " AND (" + condition + ")";
+                for (const auto& value : term.values) sql.params.emplace_back(like(value));
+                break;
+            }
+            case SearchKind::Starred:
+            {
+                const bool wantsStar = term.text == "1";
+                if (wantsStar == term.negated) sql.where += " AND samples.starred=0";
+                else sql.where += " AND samples.starred=1";
+                break;
+            }
+            case SearchKind::Compare:
+            {
+                // The effective BPM column already carries a manual override, so a range agrees
+                // with the BPM column and its sort.
+                juce::String column;
+                if (term.numberField == "bpm") column = "samples.eff_bpm";
+                else if (term.numberField == "duration") column = "samples.duration";
+                else if (term.numberField == "size") column = "samples.size";
+                else if (term.numberField == "rate") column = "samples.rate";
+                else if (term.numberField == "channels") column = "samples.channels";
+                if (column.isEmpty()) break;
+                juce::String condition = column + " IS NOT NULL";
+                std::vector<double> bounds;
+                if (term.hasMinimum)
+                {
+                    condition += " AND " + column + " >= ?";
+                    bounds.push_back(term.minimum);
+                }
+                if (term.hasMaximum)
+                {
+                    condition += " AND " + column + " <= ?";
+                    bounds.push_back(term.maximum);
+                }
+                if (term.negated)
+                    sql.where += " AND NOT (" + condition + ")";
+                else
+                    sql.where += " AND (" + condition + ")";
+                for (auto bound : bounds) sql.params.emplace_back(bound);
                 break;
             }
             case SearchKind::NoteOnly:
@@ -1670,8 +1768,10 @@ std::vector<SampleRecord> SampleRepository::pageInFolder(const juce::String& fol
 }
 LibraryPage SampleRepository::query(const LibraryFilter& filter, int limit, int offset) const
 {
+    // Read before the lock: tags() takes it itself, and a tag term needs the folded names.
+    const auto tagIndex = foldedTagIndex(*this, filter.text);
     std::lock_guard lock(db.mutex);
-    const auto parts = buildFilterSql(filter, ignoredPathsLocked());
+    const auto parts = buildFilterSql(filter, ignoredPathsLocked(), tagIndex);
     LibraryPage result;
     {
         auto sql = "SELECT COUNT(*) FROM samples" + parts.where;
@@ -1691,8 +1791,9 @@ LibraryPage SampleRepository::query(const LibraryFilter& filter, int limit, int 
 }
 std::vector<int64_t> SampleRepository::queryIds(const LibraryFilter& filter) const
 {
+    const auto tagIndex = foldedTagIndex(*this, filter.text);
     std::lock_guard lock(db.mutex);
-    const auto parts = buildFilterSql(filter, ignoredPathsLocked());
+    const auto parts = buildFilterSql(filter, ignoredPathsLocked(), tagIndex);
     auto sql = "SELECT samples.id FROM samples" + parts.where
         + " ORDER BY " + orderClause(filter);
     detail::Statement s(db.handle, sql.toRawUTF8()); bindFilter(s, parts);
@@ -1702,8 +1803,9 @@ std::vector<int64_t> SampleRepository::queryIds(const LibraryFilter& filter) con
 }
 juce::String SampleRepository::explainQueryIds(const LibraryFilter& filter) const
 {
+    const auto tagIndex = foldedTagIndex(*this, filter.text);
     std::lock_guard lock(db.mutex);
-    const auto parts = buildFilterSql(filter, ignoredPathsLocked());
+    const auto parts = buildFilterSql(filter, ignoredPathsLocked(), tagIndex);
     auto sql = "EXPLAIN QUERY PLAN SELECT samples.id FROM samples" + parts.where
         + " ORDER BY " + orderClause(filter);
     detail::Statement s(db.handle, sql.toRawUTF8()); bindFilter(s, parts);

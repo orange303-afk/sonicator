@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "core/database/SampleRepository.h"
 #include "core/database/SearchSyntax.h"
+#include "ui/library/SearchSyntaxCard.h"
 #include "TestHelpers.h"
 using namespace sonicator;
 namespace {
@@ -166,4 +167,167 @@ TEST_CASE("Exact word in quotes and negations filter database queries", "[search
 
     // Negated format:
     REQUIRE(count(repo, "-ext:wav") == 0);
+}
+
+TEST_CASE("Search terms read tags, names, stars, ranges and alternation", "[search][syntax][advanced]")
+{
+    auto terms = parseSearchTerms(
+        "tag:909,rim -tag:loop name:kick star:yes bpm:120-130 bpm:>128 dur:<2 dur:500ms "
+        "size:>10mb rate:44.1khz ch:1 kick|snare -snare|clap");
+    REQUIRE(terms.size() == 13);
+
+    REQUIRE(terms[0].kind == SearchKind::TagOnly);
+    REQUIRE(terms[0].values.size() == 2);
+    REQUIRE(terms[0].values[0] == "909");
+    REQUIRE(terms[0].values[1] == "rim");
+    REQUIRE_FALSE(terms[0].negated);
+
+    REQUIRE(terms[1].kind == SearchKind::TagOnly);
+    REQUIRE(terms[1].negated);
+    REQUIRE(terms[1].text == "loop");
+
+    REQUIRE(terms[2].kind == SearchKind::NameOnly);
+    REQUIRE(terms[2].text == "kick");
+
+    REQUIRE(terms[3].kind == SearchKind::Starred);
+    REQUIRE(terms[3].text == "1");
+
+    REQUIRE(terms[4].kind == SearchKind::Compare);
+    REQUIRE(terms[4].numberField == "bpm");
+    REQUIRE(terms[4].hasMinimum);
+    REQUIRE(terms[4].hasMaximum);
+    REQUIRE(terms[4].minimum == 120.0);
+    REQUIRE(terms[4].maximum == 130.0);
+
+    // An open comparison leaves one end unset.
+    REQUIRE(terms[5].kind == SearchKind::Compare);
+    REQUIRE(terms[5].hasMinimum);
+    REQUIRE_FALSE(terms[5].hasMaximum);
+    REQUIRE(terms[5].minimum == 128.0);
+
+    REQUIRE(terms[6].numberField == "duration");
+    REQUIRE_FALSE(terms[6].hasMinimum);
+    REQUIRE(terms[6].maximum == 2.0);
+
+    // A unit suffix is read the way it is quoted: 500 ms is half a second.
+    REQUIRE(terms[7].numberField == "duration");
+    REQUIRE(terms[7].minimum == 0.5);
+    REQUIRE(terms[7].maximum == 0.5);
+
+    // A bare size is megabytes, so it agrees with the ">10mb" spelling of the same query.
+    REQUIRE(terms[8].numberField == "size");
+    REQUIRE(terms[8].minimum == 10.0 * 1024.0 * 1024.0);
+
+    REQUIRE(terms[9].numberField == "rate");
+    REQUIRE(terms[9].minimum == 44100.0);
+
+    REQUIRE(terms[10].numberField == "channels");
+    REQUIRE(terms[10].minimum == 1.0);
+    REQUIRE(terms[10].maximum == 1.0);
+
+    REQUIRE(terms[11].kind == SearchKind::AnyOf);
+    REQUIRE(terms[11].values.size() == 2);
+    REQUIRE(terms[11].values[0] == "kick");
+    REQUIRE(terms[11].values[1] == "snare");
+    REQUIRE_FALSE(terms[11].negated);
+
+    REQUIRE(terms[12].kind == SearchKind::AnyOf);
+    REQUIRE(terms[12].negated);
+
+    // A numeric prefix with an unreadable value is a plain word, so it matches nothing rather than
+    // everything; a single word with a bar is not an alternation.
+    const auto broken = parseSearchTerms("bpm:fast kick|");
+    REQUIRE(broken.size() == 2);
+    REQUIRE(broken[0].kind == SearchKind::Text);
+    REQUIRE(broken[0].text == "bpm:fast");
+    REQUIRE(broken[1].kind == SearchKind::Text);
+    REQUIRE(broken[1].text == "kick|");
+}
+
+TEST_CASE("Tag, name, star and numeric terms filter the catalog", "[search][database][advanced]")
+{
+    TestDirectory t; Database db(t.dir.getChildFile("search-terms.sqlite"));
+    SampleRepository repo(db); repo.createTables();
+    auto add = [&repo](const juce::String& name, const juce::String& path,
+                       int64_t size, double duration)
+    {
+        SampleRecord r;
+        r.filePath = path; r.fileName = name; r.format = "WAV"; r.fileHash = path;
+        r.fileSize = size; r.duration = duration; r.sampleRate = 44100.0; r.numChannels = 2;
+        return repo.upsert(r);
+    };
+    const auto nine = add("BD_909_kick.wav", "/lib/BD_909_kick.wav",
+                          2 * 1024 * 1024, 0.4);
+    const auto eight = add("BD_808_kick.wav", "/lib/BD_808_kick.wav",
+                           12 * 1024 * 1024, 1.6);
+    const auto snare = add("snare_909.wav", "/lib/kickfolder/snare_909.wav", 200 * 1024, 0.2);
+    const auto kickTag = repo.createTag("Kick", 0xffe05a5a);
+    const auto nineTag = repo.createTag("909", 0xff4f8fd0);
+    const auto loopTag = repo.createTag("Loop", 0xff8fd06a);
+    repo.assignTag({ nine, eight }, kickTag);
+    repo.assignTag({ nine }, nineTag);
+    repo.assignTag({ snare }, loopTag);
+    // Tag names are folded in C++, not by SQLite's ASCII-only lower(), so a Cyrillic tag is found
+    // by a lowercase query. juce::String(const char*) reads bytes as ASCII, so the literal goes
+    // through fromUTF8 or every byte becomes a character of its own.
+    const auto cyrillic = repo.createTag(
+        juce::String::fromUTF8("\xD0\x91\xD0\xB8\xD1\x82\xD1\x8B"), 0xff7a6aea);
+    repo.assignTag({ snare }, cyrillic);
+    repo.setStarred({ nine }, true);
+    SmartOverride tempo; tempo.numericValue = 124.0;
+    repo.setSmartOverride(nine, SmartField::Bpm, tempo);
+
+    REQUIRE(count(repo, "tag:kick") == 2);
+    REQUIRE(count(repo, "-tag:kick") == 1);
+    REQUIRE(count(repo, "tag:909") == 1);
+    REQUIRE(count(repo, "tag:909,loop") == 2);
+    const auto cyrQuery = "tag:" + juce::String::fromUTF8("\xD0\xB1\xD0\xB8\xD1\x82");
+    REQUIRE(count(repo, cyrQuery) == 1);
+    REQUIRE(count(repo, "-" + cyrQuery) == 2);
+
+    // name: reads the file name only; the bare word also reads the folder path.
+    REQUIRE(count(repo, "kickfolder") == 1);
+    REQUIRE(count(repo, "name:kickfolder") == 0);
+    REQUIRE(count(repo, "name:snare") == 1);
+
+    REQUIRE(count(repo, "star:yes") == 1);
+    REQUIRE(count(repo, "star:no") == 2);
+
+    // The effective BPM carries the manual value, the same column the BPM sort reads.
+    REQUIRE(count(repo, "bpm:124") == 1);
+    REQUIRE(count(repo, "bpm:120-130") == 1);
+    REQUIRE(count(repo, "bpm:>128") == 0);
+    REQUIRE(count(repo, "bpm:<90") == 0);
+
+    REQUIRE(count(repo, "dur:<1") == 2);
+    REQUIRE(count(repo, "dur:1.5-2") == 1);
+    REQUIRE(count(repo, "size:>5mb") == 1);
+    REQUIRE(count(repo, "size:<1mb") == 1);
+    REQUIRE(count(repo, "rate:44.1khz") == 3);
+    REQUIRE(count(repo, "ch:2") == 3);
+
+    REQUIRE(count(repo, "909|808") == 3);
+    REQUIRE(count(repo, "kick|snare") == 3);
+    // The bar is not an alternation inside a prefixed field: it stays a plain word.
+    REQUIRE(count(repo, "tag:kick|loop") == 0);
+}
+
+TEST_CASE("The syntax card lists only forms the parser reads", "[search][syntax][ui]")
+{
+    // The card is the reference a person rests the pointer on, so every printed row has to be a real
+    // query. A row that stopped being one would be a hint promising a syntax the field does not have.
+    REQUIRE(SearchSyntaxCard::rows().size() >= 12);
+    for (const auto& row : SearchSyntaxCard::rows())
+    {
+        const auto terms = parseSearchTerms(row.token);
+        INFO("card row: " << row.token << " - " << row.meaning);
+        REQUIRE(terms.size() == 1);
+        if (terms[0].negated)
+        {
+            // "-909" is an ordinary word with a minus in front: exclusion, not a field.
+            CHECK(terms[0].kind == SearchKind::Text);
+            continue;
+        }
+        CHECK(terms[0].kind != SearchKind::Text);
+    }
 }

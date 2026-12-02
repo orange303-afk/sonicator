@@ -15,7 +15,12 @@ enum class SearchKind
     KeyOrText,        // bare key/note token ("Amin", "C4"): smart key or text
     KeyOnly,          // key:Am
     GenreOnly,        // genre:house (manual or automatic genre, substring)
-    NoteOnly          // note:C4: sampler root note, excluding defaults
+    NoteOnly,         // note:C4: sampler root note, excluding defaults
+    TagOnly,          // tag:kick: a tag whose name contains the value
+    NameOnly,         // name:kick: the file name only, without the path
+    AnyOf,            // kick|snare: any one of several plain words
+    Compare,          // bpm:120-130, dur:<2, size:>10mb: a numeric field and a range
+    Starred           // star:yes / star:no: the favourites flag
 };
 struct SearchTerm
 {
@@ -27,6 +32,11 @@ struct SearchTerm
     int midi = -1;            // MIDI note for NoteOnly
     juce::String mode;        // major/minor when the user named one
     juce::StringArray values; // formats or masks when the term carries several alternatives
+    // Compare terms carry the column they read ("bpm", "duration", "size", "rate", "channels")
+    // and an inclusive range; an open end leaves one flag false.
+    juce::String numberField;
+    bool hasMinimum = false, hasMaximum = false;
+    double minimum = 0, maximum = 0;
 };
 // Splits a query into terms. Plain words keep the existing "all tokens must match" behaviour.
 std::vector<SearchTerm> parseSearchTerms(const juce::String& query);

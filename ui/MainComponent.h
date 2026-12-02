@@ -45,6 +45,7 @@
 namespace sonicator {
 class SplitDialog;
 class RoundTagMenu;
+class SearchSyntaxCard;
 namespace batch { class BatchProcessingDialog; }
 class ExtractDialog;
 class SettingsPanel;
@@ -251,6 +252,10 @@ private:
     juce::uint32 spectralStatusMs = 0;
     void startSpectralAnalysis(std::vector<juce::File> files);
     void pollSpectralAnalysis();
+    // The syntax reference that rests under the search field while the pointer is on its magnifier.
+    std::unique_ptr<SearchSyntaxCard> searchSyntaxHelp;
+    void showSearchSyntaxHelp();
+    void hideSearchSyntaxHelp();
     // The round tag menu overlay and the screen anchor its "All tags…" fallback opens at.
     std::unique_ptr<RoundTagMenu> roundTagMenu;
     juce::Point<int> roundTagAnchorScreen;

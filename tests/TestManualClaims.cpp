@@ -57,11 +57,20 @@ TEST_CASE("Manual search examples parse and match a real catalog", "[manual][sea
     SmartOverride genre;
     genre.textValue = "house";
     repo.setSmartOverride(kick, SmartField::Genre, genre);
+    SmartOverride tempo;
+    tempo.numericValue = 120.0;
+    repo.setSmartOverride(kick, SmartField::Bpm, tempo);
+    const auto tag = repo.createTag("Kick", 0xffe05a5a);
+    repo.assignTag({ kick }, tag);
+    repo.setStarred({ kick }, true);
 
     struct Example { const char* query; size_t minimum; };
     const Example examples[] {
         { "kick", 1 }, { "ext:wav", 8 }, { "type:kick", 1 },
-        { "key:Am", 1 }, { "note:C4", 1 }, { "genre:house", 1 }, { "\"bass drum\"", 1 }
+        { "key:Am", 1 }, { "note:C4", 1 }, { "genre:house", 1 }, { "\"bass drum\"", 1 },
+        { "tag:kick", 1 }, { "star:yes", 1 }, { "name:kick", 1 }, { "kick|snare", 2 },
+        { "kick -909", 1 }, { "tag:kick,snare", 1 },
+        { "bpm:100-140", 1 }, { "rate:>20khz", 8 }, { "ch:1", 8 }, { "dur:<2", 8 }
     };
     for (const auto& example : examples)
     {

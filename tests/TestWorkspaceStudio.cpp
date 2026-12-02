@@ -5,6 +5,7 @@
 #include "ui/analysis/KeyBpmBlock.h"
 #include "ui/library/FileListPanel.h"
 #include "ui/library/SearchField.h"
+#include "ui/library/SearchSyntaxCard.h"
 #include "ui/preview/PreviewPanel.h"
 #include "ui/split/SplitDialog.h"
 #include "ui/extract/ExtractDialog.h"
@@ -466,6 +467,51 @@ TEST_CASE("A batch selection sizes the analysis card to its content", "[ui][stud
         column = column->getParentComponent();
     REQUIRE(column != nullptr);
     REQUIRE(card->getHeight() == juce::jmax(column->getHeight(), card->preferredHeight(card->getWidth())));
+}
+
+TEST_CASE("Resting the pointer on the magnifier lists the search syntax", "[ui][studio][search]")
+{
+    TestDirectory t;
+    MainComponent app(t.dir.getChildFile("syntax.sqlite"), false);
+    app.setSize(980, 620);
+    app.resized();
+    auto* search = dynamic_cast<SearchField*>(app.findChildWithID("search"));
+    auto* help = dynamic_cast<SearchSyntaxCard*>(app.findChildWithID("searchSyntaxHelp"));
+    REQUIRE(search != nullptr);
+    REQUIRE(help != nullptr);
+    REQUIRE_FALSE(help->isVisible());
+    // Only the leading icon is a resting place; the text area types.
+    REQUIRE(SearchField::overMagnifier({ 4, 10 }));
+    REQUIRE_FALSE(SearchField::overMagnifier({ 40, 10 }));
+    REQUIRE(SearchSyntaxCard::rows().size() >= 10);
+    REQUIRE(help->preferredHeight(560) > 120);
+
+    auto move = [&](juce::Component& target, juce::Point<float> position)
+    {
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), position,
+                                juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &target, &target,
+                                now, position, now, 0, false);
+    };
+    search->mouseMove(move(*search, { 5.0f, 16.0f }));
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(700);
+    REQUIRE(help->isVisible());
+    // The card hangs under the field it explains and never covers it.
+    REQUIRE(help->getY() >= search->getBottom());
+    REQUIRE(help->getX() == search->getX());
+
+    // Typing takes it away: the card would sit over the rows the query is narrowing. The text-change
+    // callback is a posted command message, so the card goes on the next message-loop turn.
+    search->setText("kick", true);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+    REQUIRE_FALSE(help->isVisible());
+
+    // And a second pause brings it back, so the hint is never a one-shot.
+    search->mouseMove(move(*search, { 5.0f, 16.0f }));
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(700);
+    REQUIRE(help->isVisible());
+    search->mouseExit(move(*search, { 5.0f, 16.0f }));
+    REQUIRE_FALSE(help->isVisible());
 }
 
 TEST_CASE("The search field keeps its placeholder hint", "[ui][studio]")

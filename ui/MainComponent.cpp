@@ -46,6 +46,7 @@
 #include "core/indexing/CatalogFileSync.h"
 #include "core/edit/AudioEditWriter.h"
 #include "ui/library/RoundTagMenu.h"
+#include "ui/library/SearchSyntaxCard.h"
 #include "ui/library/TagsMenuPill.h"
 #include <thread>
 namespace sonicator {
@@ -753,6 +754,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     roundTagMenu->setComponentID("roundTagMenu");
     addChildComponent(*roundTagMenu);
     roundTagMenu->setAlwaysOnTop(true);
+    searchSyntaxHelp = std::make_unique<SearchSyntaxCard>();
+    addChildComponent(*searchSyntaxHelp);
     logoWordmark = juce::ImageFileFormat::loadFrom(BinaryData::logosilver_png, BinaryData::logosilver_pngSize);
     for (auto* c : std::array<juce::Component*,38>{&preview,&library,&search,&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,
          &pause,&cancel,&settings,&tagFilter,&starredButton,&typeFilter,&hideEmpty,&showLoops,&showOneShots,&ignoreSymlinks,&clearFilters,&editTags,&previousPage,&nextPage,&pageSizeBox,&heading,&subtitle,
@@ -799,7 +802,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     countLabel.setFont(fonts::font(12));
     tagsLabel.setText("TAGS",juce::dontSendNotification);
     tagsLabel.setFont(fonts::font(11)); tagsLabel.setColour(juce::Label::textColourId,theme::muted);
-    search.setTextToShowWhenEmpty("Search: *.rx2, ext:wav, type:pad, key:Am, C4",theme::muted);
+    search.setTextToShowWhenEmpty("Search: kick -909, tag:909, type:pad, ext:wav",theme::muted);
     search.setJustification(juce::Justification::centredLeft);
     // A click types; the history has its own control next to Clear unless the preference asks for
     // the earlier click-to-open behaviour.
@@ -818,9 +821,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         filter.text = pendingSearch.trim(); pageOffset = 0; reloadLibrary();
         recordSearchHistory(filter.text);
     };
-    search.onFocusLost = [this] { recordSearchHistory(search.getText().trim()); };
     search.setTooltip(appSettings.searchHistoryOnClick
-        ? "Click for the last 10 searches; Escape dismisses history"
+        ? "Click for the last 10 searches; hover the magnifier for syntax"
         : "Click to type; the clock button opens the last 10 searches");
     search.onHistoryRequest = [this] { showSearchHistory(); };
     search.onEscapeKey = [this]
@@ -829,6 +831,15 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         pageOffset = 0; reloadLibrary();
     };
     search.onClear = search.onEscapeKey;
+    // The magnifier is the field's rest area: pausing on it explains the syntax, and any use of the
+    // field takes the card away again.
+    search.onSyntaxHelp = [this] { showSearchSyntaxHelp(); };
+    search.onSyntaxHelpHide = [this] { hideSearchSyntaxHelp(); };
+    search.onFocusLost = [this]
+    {
+        recordSearchHistory(search.getText().trim());
+        hideSearchSyntaxHelp();
+    };
     search.setComponentID("search");
     selectedTags.setComponentID("selectedTags");
     preview.setComponentID("preview");
@@ -1573,6 +1584,26 @@ void MainComponent::showSearchHistory()
             safe->searchLibrary(history[result - 1]);
             if (safe->isShowing()) safe->search.grabKeyboardFocus();
         });
+}
+void MainComponent::showSearchSyntaxHelp()
+{
+    // A popup over the field would hide the very text being explained, and the history menu opens on
+    // the same control, so one of them wins: the menu closes the card.
+    if (searchSyntaxHelp == nullptr) return;
+    if (auto* active = juce::Component::getCurrentlyModalComponent(); active != nullptr) return;
+    const auto bounds = search.getBounds();
+    const int width = juce::jmax(320, juce::jmin(bounds.getWidth(), 560));
+    searchSyntaxHelp->setBounds(bounds.getX(), bounds.getBottom() + studio::spacingTight,
+                                width, searchSyntaxHelp->preferredHeight(width));
+    searchSyntaxHelp->setVisible(true);
+    searchSyntaxHelp->toFront(false);
+    search.setSyntaxHelpVisible(true);
+}
+void MainComponent::hideSearchSyntaxHelp()
+{
+    if (searchSyntaxHelp == nullptr) return;
+    searchSyntaxHelp->setVisible(false);
+    search.setSyntaxHelpVisible(false);
 }
 void MainComponent::persistPreviewSettings()
 {
@@ -7127,7 +7158,7 @@ void MainComponent::lookAndFeelChanged()
     status.setColour(juce::Label::textColourId,theme::muted);
     tagsLabel.setColour(juce::Label::textColourId,theme::muted);
     stageLabel.setColour(juce::Label::textColourId,theme::muted);
-    search.setTextToShowWhenEmpty("Search: *.rx2, ext:wav, type:pad, key:Am, C4",theme::muted);
+    search.setTextToShowWhenEmpty("Search: kick -909, tag:909, type:pad, ext:wav",theme::muted);
     search.setJustification(juce::Justification::centredLeft);
     search.setIndents(10, 0);
     repaint();
@@ -7468,7 +7499,7 @@ void MainComponent::applySettings(const AppSettings& next)
     appSettings.searchHistoryOnClick = next.searchHistoryOnClick;
     search.setHistoryOnClick(appSettings.searchHistoryOnClick);
     search.setTooltip(appSettings.searchHistoryOnClick
-        ? "Click for the last 10 searches; Escape dismisses history"
+        ? "Click for the last 10 searches; hover the magnifier for syntax"
         : "Click to type; the clock button opens the last 10 searches");
     preview.setAlwaysOverwriteOriginalFiles(appSettings.alwaysOverwriteOriginalFiles);
     preview.setOverwriteDisposal(appSettings.overwriteOriginalDisposal);
@@ -7915,6 +7946,9 @@ void MainComponent::resized()
         roundTagMenu->setBounds(getLocalBounds());
         roundTagMenu->close();
     }
+    // The card is anchored to the field, so a new layout starts it over rather than leaving it at
+    // coordinates that no longer mean anything.
+    hideSearchSyntaxHelp();
     if (embeddedSettingsHost != nullptr)
         embeddedSettingsHost->setBounds(getLocalBounds());
     if (embeddedDialogHost != nullptr)
@@ -8243,6 +8277,15 @@ void MainComponent::pollFullScan()
         }
         case FullScanStage::smart:
         {
+            // Cancelling the metadata stage stops the chain too, exactly as cancelling the index
+            // does: the person asked for the job to stop, not for the next one to start.
+            if (smart != nullptr && smart->progress().cancelled)
+            {
+                fullScanStage = FullScanStage::idle;
+                fullScanFolder.clear();
+                status.setText("Full scan stopped.", juce::dontSendNotification);
+                return;
+            }
             fullScanStage = FullScanStage::spectra;
             fullScanStageStarted = false;
             std::vector<juce::File> files;
