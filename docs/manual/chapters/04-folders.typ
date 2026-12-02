@@ -97,6 +97,10 @@ The folder menu carries the actions that make sense for a subtree:
 
 - *Open in Finder* / *Open in Explorer* opens the real folder.
 - *Scan folder* scans only that subtree: new, changed and failed files; unchanged files are skipped.
+- *Full scan (index, metadata, spectrograms)* prepares a folder for browsing in one chain: it scans
+  the subtree, then runs smart metadata, then writes the spectrogram cache. Each stage starts only
+  after the previous one stops, each keeps its own progress and its own *Cancel*, and cancelling a
+  stage abandons the rest of the chain instead of starting the next one.
 - *Analyze smart metadata* re-runs the metadata pipeline for catalogued files below the folder
   without hashing or importing anything.
 - *Tag folder…* assigns one tag to the catalogued files below the folder, optionally including subfolders,

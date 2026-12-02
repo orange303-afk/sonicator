@@ -1,7 +1,7 @@
 #import "../style.typ": *
 
 #chapter(8, "AutoTag",
-  lead: [AutoTag proposes sound-type tags from file names and stored metadata, then waits for you to review every proposal. It is a rule engine, not a classifier.],
+  lead: [AutoTag proposes a sound-type tag from file names and stored metadata, adds up to three tags it has learned, and then waits for you to review every proposal.],
   inthis: (
     [What AutoTag may propose],
     [The evidence it accepts and the evidence it refuses],
@@ -12,9 +12,16 @@
 
 #section("What it proposes")
 
-AutoTag proposes only sound and instrument types that already exist as tags in the catalog. It reads
-whole filename tokens and stored metadata; it never listens to the audio and never downloads
-anything.
+AutoTag proposes a sound or instrument type that already exists as a tag in the catalog. It reads
+whole filename tokens, stored metadata and, when those say nothing, the sound itself; it never
+downloads anything. Alongside that type proposal it may add up to three tags learned from your own
+confirmed tags, or from the shared model built from contributed labels. A learned tag is offered only
+when its calibrated confidence clears the model's threshold, when it fits the measured sound, and
+when the tag exists in this catalog; a tag you removed from a file is not proposed to it again.
+
+The rule engine behind the type proposal is not machine learning, and the two parts say which they
+are in the reason column: `filename token "snare"`, `manual Type override "kick"` or `learned from
+your own confirmed tags`. Nothing is written until *Apply selected*.
 
 #data-table(
   header: ("Class", "Exact filename tokens (examples)"),
@@ -52,6 +59,10 @@ AutoTag accepts, in this order:
 - a valid stored Type candidate with a known source (WAV/AIFF metadata, ASD, RX2 and so on);
 - an acoustic classification when nothing more specific exists.
 
+Learned tags are a second list, not a replacement: after the file's type proposal, up to three tag
+proposals come from your own confirmed tags or from the shared model, at most one per tag, and only
+above the calibrated threshold. They carry their own reason and are never a substitute for the Type.
+
 Stored filename-derived smart types are ignored because AutoTag parses the same name with its own
 instrument table, which is richer: a file `Tom_01.wav` whose Type came from its name still becomes
 Tom. A folder or pack name is context only: it never establishes a type and cannot veto a type
@@ -65,7 +76,6 @@ the Type unknown also skips the type proposal. Existing tags are never removed.
 Every proposal carries the rule and a readable reason, for example `filename token "snare"`,
 `manual Type override "kick"` or `resolved smart type "kick" from wav_smpl`. There are no
 confidence percentages.
-
 #shot("/docs/manual/assets/autotag.png", [Figure 8.1 — The review dialog. Every proposal shows the file, the proposed tag, the reason and its state; selecting a row auditions that file. The folder column is omitted here for width, but the real dialog shows it.], )
 
 #section("Reviewing and applying")
@@ -76,7 +86,9 @@ with no evidence and errors.
 
 One row is one file. The *Tags* cell holds every proposed tag as a pill. Alt-click a pill to drop it
 from this apply (it dims; Alt-click again restores it), or use the *Use* box to include or exclude
-every tag of that file at once. Click a pill or the `+` to open the round tag menu for that file:
+every tag of that file at once: the mark sits inside one square — a cross when some new proposal is
+included, an empty square when every new one is excluded, and a dash when every proposal for that
+file is already assigned. Click a pill or the `+` to open the round tag menu for that file:
 picking a tag adds a proposal for it, picking a checked tag drops it, and *All tags…* opens the full
 list. Everything here only edits the pending set; nothing is written until *Apply selected*.
 Selecting a row auditions that file in the preview.
@@ -89,7 +101,8 @@ batch stays committed if a later batch fails.
 #section("Limits")
 
 - AutoTag never proposes Loop, one-shot, BPM, key, mood, genre or structure.
-- It is not machine learning: the rules are fixed and visible in the reason column.
+- The type proposal is a rule engine whose rules are fixed and visible in the reason column; the
+  learned tag proposals are not, and they name their source there instead.
 - A scope over the budget stops with an explicit message instead of truncating: at most 1 000 000
   ids, 50 000 proposals and 500 assignments per transaction.
 - Applied reasons are not stored; they are shown before applying.

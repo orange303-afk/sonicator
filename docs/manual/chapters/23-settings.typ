@@ -43,6 +43,13 @@ The *Library* block shows the current database path and four actions:
 - *Backup database* writes a consistent SQLite copy to `Sonicator/backups/` beside the database. The
   live file and its WAL are never copied as raw files.
 
+Below them, *Cache spectrograms* keeps a whole-file picture per file so the Preview card opens
+instantly, and *Clear cache* deletes every cached entry. *Spectra* names the folder those files are
+written to, with *Folder...* to choose another drive and *Default* to return; the line under it
+reports how many files and megabytes the cache holds. The cache is accelerator data, not catalog
+data: choosing another folder moves nothing, never deletes an entry, and only new spectrograms land
+in the new place.
+
 #warning[
   There is no automatic backup rotation. A very large catalog can pause the window while the copy runs,
   because the backup goes through SQLite on the UI thread. Make a backup before a big relocation or a

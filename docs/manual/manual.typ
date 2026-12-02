@@ -6,12 +6,12 @@
   keywords: ("sample browser", "SONICATOR", "user manual"),
 )
 
-#let version = "0.4.0"
-#let build-date = "November 2026"
+#let version = "0.5.0"
+#let build-date = "December 2026"
 
 #show: book
 
-#cover(version: version, commit: "November 2026")
+#cover(version: version, commit: "December 2026")
 
 #page(footer: none, numbering: none)[
   #set text(size: 9.5pt)

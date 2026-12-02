@@ -56,6 +56,10 @@ them; keep going for the fourth. A pick assigns the tag; when every selected fil
 the pick removes it. A folder pick goes through the usual confirmation and background batches and
 only assigns.
 
+Typing while the ring is open filters it: only tags whose name starts with the typed text stay, laid
+out as one ring around the pointer. Enter picks the closest tag or the first match, Backspace edits
+the text, and Escape clears the text before it closes the ring.
+
 The order is personal: every explicit assignment counts, AutoTag and Reset do not. A tag used once
 today stands before a tag used ten times three months ago, and a tag you never used waits at the
 end, alphabetically.
