@@ -255,6 +255,9 @@ PreviewPanel::PreviewPanel(AudioEngine& audio,const juce::File& cacheFolder,cons
     loop.onClick = [this]
     {
         applyTransportLooping();
+        // Turning Loop off must take the drag warning away at once: waiting for the next timer tick
+        // left "Отключите луп" on screen after the loop it asked about was already gone.
+        refreshSelectionStatus();
         if (onSettingsChanged) onSettingsChanged();
     };
     skipSilence.onClick = [this]
