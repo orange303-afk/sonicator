@@ -235,6 +235,31 @@ Two Windows Installer lessons from this run are recorded in
 [RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md): feature-state conditions skip on repair, and
 formatted strings consume braces, so the guard is cmd's `if exist`.
 
+### 0.5.0 release runs (2026-12-02)
+
+- **CI 46934477955**, `4ecd511`, all five jobs **SUCCESS**: macOS Debug, macOS Release, Windows
+  Debug, macOS plugin (universal) and Linux Release. Two macOS Debug failures had to be fixed first,
+  both in the suite rather than the build: the syntax-card hover test pumped one long dispatch call
+  that did not deliver a 420 ms timer on the headless runner (it now pumps in 10 ms slices, like the
+  round tag menu test), and the loop-export warning test exposed a real panel bug — the warning was
+  cleared by the timer, so turning Loop off left it on screen until the next tick; `loop.onClick`
+  now refreshes the status in the same message. A third run raised the cloud lens budget off Windows
+  from 25 to 32 ms after the Xvfb container measured 25.3 ms, still far below the 65 ms regression
+  the gate exists for.
+- **Release installers 46934493392**, attempt 2, `4ecd511`, all four jobs **SUCCESS**. The first
+  attempt failed only at the pluginval download (`curl: (6) Could not resolve host: github.com`);
+  the package had already built and passed its checks, and `rerun-failed-jobs` rebuilt that job
+  without touching the other three artifacts.
+- Artifacts downloaded and checked: 9 `.sha256` lines verified across the four platform artifacts
+  (universal PKG, Catalina PKG, MSI, Linux `.deb` + AppImage, three source archives). Assembled
+  release assets: universal PKG 150 073 786 B, Catalina PKG 54 038 258 B, MSI 27 927 408 B, `.deb`
+  18 266 268 B, AppImage 21 690 872 B, manual 4 592 733 B.
+- Tag `v0.5.0` at `4ecd511`; GitHub release `SONICATOR 0.5.0` published with exactly those six
+  assets. Gumroad: the six files were uploaded, the content page replaced (exactly six embeds, no
+  0.4.0 leftovers) and the description gained a *Version 0.5.0* block with the release link.
+- Not covered by these runs: real DAW acceptance, Windows shell/icon checks and the clean-Mac
+  install of the universal package — all still manual (see the lists above).
+
 ## Safety
 
 No local installation over the owner's app/plugins, live catalog modification, export cleanup,
