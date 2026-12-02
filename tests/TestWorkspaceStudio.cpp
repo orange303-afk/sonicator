@@ -494,8 +494,9 @@ TEST_CASE("Resting the pointer on the magnifier lists the search syntax", "[ui][
                                 now, position, now, 0, false);
     };
     search->mouseMove(move(*search, { 5.0f, 16.0f }));
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(700);
-    REQUIRE(help->isVisible());
+    // A 420 ms hover delay, pumped in short slices: one long dispatch call did not deliver the timer
+    // on a headless macOS runner, while the 10 ms slices this helper uses everywhere else do.
+    REQUIRE(pumpUntil([&] { return help->isVisible(); }, 4000));
     // The card hangs under the field it explains and never covers it.
     REQUIRE(help->getY() >= search->getBottom());
     REQUIRE(help->getX() == search->getX());
@@ -503,13 +504,11 @@ TEST_CASE("Resting the pointer on the magnifier lists the search syntax", "[ui][
     // Typing takes it away: the card would sit over the rows the query is narrowing. The text-change
     // callback is a posted command message, so the card goes on the next message-loop turn.
     search->setText("kick", true);
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
-    REQUIRE_FALSE(help->isVisible());
+    REQUIRE(pumpUntil([&] { return ! help->isVisible(); }, 2000));
 
     // And a second pause brings it back, so the hint is never a one-shot.
     search->mouseMove(move(*search, { 5.0f, 16.0f }));
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(700);
-    REQUIRE(help->isVisible());
+    REQUIRE(pumpUntil([&] { return help->isVisible(); }, 4000));
     search->mouseExit(move(*search, { 5.0f, 16.0f }));
     REQUIRE_FALSE(help->isVisible());
 }

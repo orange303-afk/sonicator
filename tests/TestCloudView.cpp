@@ -327,11 +327,13 @@ TEST_CASE("The hover lens repaint stays inside a frame budget", "[cloud][view][p
     std::printf("35k lens paint: %.2f ms cpu\n", cpu.back());
     // A hover frame must redraw the lens neighbourhood, not the whole map. Redrawing every point
     // measured 65 ms here and was what made the 52k-point map crawl; the patch measures ~19 ms in
-    // Debug. The Windows ceiling leaves room for the software rasteriser of a shared CI runner.
+    // Debug. The Windows ceiling leaves room for the software rasteriser of a shared CI runner. The
+    // Linux installer job runs the suite inside an Xvfb container, where this draw measured 25.3 ms
+    // against the old 25 ms ceiling; 32 ms still catches the 65 ms regression it exists for.
     #if defined (_WIN32)
     const double lensBudget = 60.0;
     #else
-    const double lensBudget = 25.0;
+    const double lensBudget = 32.0;
     #endif
     REQUIRE(cpu.back() < lensBudget);
 }
