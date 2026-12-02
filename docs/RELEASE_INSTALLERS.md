@@ -352,3 +352,13 @@ gumroad products update <product-id> --description "$(cat gumroad-block-<version
 
 The description is one `Version <version>` block plus the release link; update the block, not the
 whole page. The product content holds exactly one version's six files: replace, never accumulate.
+
+Two things the 0.5.0 run learned. `--file` **adds** a `fileEmbed` to the page rather than replacing
+one, so fetch the product's file list before the upload, diff it afterwards, and rebuild the page
+from the six new ids — `sonicator-manual.pdf` repeats across versions, so matching by name picks an
+old entry. And in Windows PowerShell `Get-Content -Raw` returns a string wrapped with provider note
+properties (`PSPath`, `ReadCount`…), which `ConvertTo-Json` serialises as an object: read the release
+notes with `[System.IO.File]::ReadAllText` before building the release payload, or GitHub answers
+`422 … is not a string` with a 460 KB body. A `rerun-failed-jobs` call on the installer run rebuilds
+only the failed job and keeps the other three artifacts, which is the cheap fix for a runner that
+loses DNS at the pluginval download.
