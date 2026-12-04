@@ -35,6 +35,8 @@ public:
         std::map<int64_t, int> duplicates;
         std::map<int64_t, SmartDisplay> smart;
         std::map<int64_t, juce::String> stereoPairs;
+        // Sound Design: sample id -> display label of its UCS category. Absent when none.
+        std::map<int64_t, juce::String> ucs;
     };
     using RowLoader = std::function<LoadedRows(const std::vector<int64_t>&)>;
     // `ownerOrdered` says the rows already arrive in the requested order from the catalog query.
@@ -46,6 +48,9 @@ public:
     void setDuplicateCounts(std::map<int64_t, int>);
     void setSmartDisplays(std::map<int64_t, SmartDisplay>);
     void setStereoPairs(std::map<int64_t, juce::String> partnerPaths);
+    // UCS category labels for the CATEGORY column. The module owns whether the column is shown.
+    void setUcsCategoryLabels(std::map<int64_t, juce::String>);
+    void setCategoryColumnVisible(bool);
     void setIgnoredPaths(std::vector<IgnoredPath>);
     void setStarredInPlace(const std::vector<int64_t>& ids, bool starred);
     // A left click on the star column asks the owner to toggle this row's favorite state.
@@ -121,6 +126,7 @@ private:
     std::map<int64_t, int> duplicateCounts;
     std::map<int64_t, SmartDisplay> smartDisplays;
     std::map<int64_t, juce::String> stereoPartners;
+    std::map<int64_t, juce::String> ucsLabels;
     std::vector<IgnoredPath> ignoredPaths;
     juce::String search;
     int sortColumn = 1;

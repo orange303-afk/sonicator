@@ -145,6 +145,23 @@ public:
     void showTypeFilterMenu();
     void clearTypeFilter();
     void updateTypeFilterChip();
+    // Sound Design (UCS categories). The module owns the column, the chip and the row command;
+    // switching it off hides them and drops the active category filter, never the stored values.
+    bool soundDesignEnabled() const;
+    void applySoundDesignVisibility();
+    void showCategoryFilterMenu();
+    void clearCategoryFilter();
+    void updateCategoryFilterChip();
+    // Sound Design import: a file name that carries a UCS CatID in its first field is read, but
+    // only into a row no person has classified (or deliberately cleared).
+    struct UcsImportPlan
+    {
+        std::vector<SampleRepository::UcsPair> pairs;
+        int fromName = 0, manualKept = 0, noCatId = 0;
+    };
+    UcsImportPlan planUcsImport(const std::vector<SampleRecord>& records) const;
+    void importUcsFromNames(const std::vector<SampleRecord>& records);
+    void importUcsFromFolder(const juce::String& folder);
     void persistStructureFilters();
     void ensureSelectedFolderVisible();
     bool isFolderVisible(const juce::String& path) const;
@@ -219,6 +236,9 @@ private:
     int favoritePanelHeight = 200;
     juce::String selectedFolder;
     LibraryFilter filter;
+    // Whether the Sound Design column and chip are on screen; tracked so a settings change re-reads
+    // the list only when the module actually crossed over.
+    bool soundDesignVisible = false;
     std::vector<Tag> allTags;
     int totalCatalogCount = 0;
     int64_t selectedSampleId = 0;
@@ -230,6 +250,8 @@ private:
                  clearFilters { "Clear filters" };
     juce::TextButton editTags { "Edit tags..." };
     studio::Chip typeFilter { "Type" };
+    // Sound Design only: hidden while the module is off.
+    studio::Chip categoryFilter { "Category" };
     studio::CheckChip hideEmpty { "Hide empty" };
     studio::CheckChip showLoops { "Show loops" };
     studio::CheckChip showOneShots { "Show one-shots" };

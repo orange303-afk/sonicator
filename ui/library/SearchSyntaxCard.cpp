@@ -17,6 +17,7 @@ const std::vector<SearchSyntaxCard::Row> reference {
     { "key:Am", "key" },
     { "note:C4", "sampler root note" },
     { "genre:house", "genre" },
+    { "category:footsteps", "UCS category, subcategory or CatID" },
     { "ext:wav", "format; *.rx2 is a name mask" },
     { "bpm:120-130", "tempo; >128, <90" },
     { "dur:<2", "length in seconds" },

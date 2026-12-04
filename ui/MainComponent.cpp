@@ -37,6 +37,9 @@
 #include "core/smart/GenreContextExtractor.h"
 #include "core/Version.h"
 #include "core/updates/UpdateCheck.h"
+#include "core/modules/ModuleRegistry.h"
+#include "core/ucs/UcsCatalog.h"
+#include "core/ucs/UcsModel.h"
 #include "core/ml/AdaptiveClassifier.h"
 #include <algorithm>
 #include <cmath>
@@ -86,6 +89,13 @@ void loadShippedGlobalPrototypes()
                                                   BinaryData::learning_model_jsonSize);
     if (! classifier.loadLearningModel(learning))
         juce::Logger::writeToLog("Learning model was not loaded; local overrides and shared tags stay off");
+    // Sound Design: the acoustic half of category inference. A refused artifact leaves the text
+    // half working, which is the honest fallback.
+    const auto ucsModel = juce::String::fromUTF8(BinaryData::ucs_model_json,
+                                                 BinaryData::ucs_model_jsonSize);
+    juce::String ucsError;
+    if (! ucs::AudioModel::get().load(ucsModel, &ucsError))
+        juce::Logger::writeToLog("UCS model was not loaded: " + ucsError);
 }
 bool isDiscImageFormat(const juce::String& format)
 {
@@ -757,8 +767,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     searchSyntaxHelp = std::make_unique<SearchSyntaxCard>();
     addChildComponent(*searchSyntaxHelp);
     logoWordmark = juce::ImageFileFormat::loadFrom(BinaryData::logosilver_png, BinaryData::logosilver_pngSize);
-    for (auto* c : std::array<juce::Component*,38>{&preview,&library,&search,&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,
-         &pause,&cancel,&settings,&tagFilter,&starredButton,&typeFilter,&hideEmpty,&showLoops,&showOneShots,&ignoreSymlinks,&clearFilters,&editTags,&previousPage,&nextPage,&pageSizeBox,&heading,&subtitle,
+    for (auto* c : std::array<juce::Component*,39>{&preview,&library,&search,&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,
+         &pause,&cancel,&settings,&tagFilter,&starredButton,&typeFilter,&categoryFilter,&hideEmpty,&showLoops,&showOneShots,&ignoreSymlinks,&clearFilters,&editTags,&previousPage,&nextPage,&pageSizeBox,&heading,&subtitle,
          &libraryHeading,&rootsLabel,&status,&activityDot,&countLabel,&analysisHeading,&analysisCard,&keyBpm,&tagsLabel,
          &selectedTags,&analysisViewport,&stageLabel,&selectionStatus})
         if (c != nullptr) addAndMakeVisible(c);
@@ -944,6 +954,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             case 11: filter.sort = LibrarySort::Bpm; break;
             case 12: filter.sort = LibrarySort::Key; break;
             case 13: filter.sort = LibrarySort::Genre; break;
+            case 16: filter.sort = LibrarySort::Category; break;
             default: filter.sort = LibrarySort::Name; break;
         }
         filter.ascending = ascending; pageOffset = 0; reloadLibrary();
@@ -1248,6 +1259,12 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
                           "other filters");
     typeFilter.onClick = [this] { showTypeFilterMenu(); };
     updateTypeFilterChip();
+    categoryFilter.setComponentID("categoryFilter");
+    categoryFilter.setTooltip("Show one UCS category, such as FOLEY / Footsteps. Part of the Sound "
+                              "Design module; combines with tags, search and the other filters");
+    categoryFilter.onClick = [this] { showCategoryFilterMenu(); };
+    updateCategoryFilterChip();
+    applySoundDesignVisibility();
     clearFilters.onClick = [this]
     {
         search.clear(); pendingSearch.clear();
@@ -1255,10 +1272,12 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         filter.matchAnyTag = false; filter.starredOnly = false;
         filter.hideDuplicates = false; filter.hideEmpty = false; filter.duplicateHash.clear();
         filter.types.clear();
+        filter.categories.clear();
         filter.showLoops = true; filter.showOneShots = true;
         showLoops.setToggleState(true, juce::dontSendNotification);
         showOneShots.setToggleState(true, juce::dontSendNotification);
         updateTypeFilterChip();
+        updateCategoryFilterChip();
         persistHideEmpty();
         persistStructureFilters();
         clearSimilarMode();
@@ -1290,8 +1309,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     preview.onAction = [this] { if (isShowing()) library.focusForNavigation(); };
     preview.onSettingsChanged = [this] { persistPreviewSettings(); };
     preview.applyPersistedSettings(appSettings);
-    for (auto* button : std::array<juce::Button*,18>{&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,&pause,&cancel,&settings,
-          &tagFilter,&starredButton,&typeFilter,&hideEmpty,&showLoops,&showOneShots,&clearFilters,&editTags,&previousPage,&nextPage})
+    for (auto* button : std::array<juce::Button*,19>{&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,&pause,&cancel,&settings,
+          &tagFilter,&starredButton,&typeFilter,&categoryFilter,&hideEmpty,&showLoops,&showOneShots,&clearFilters,&editTags,&previousPage,&nextPage})
     {
         button->setWantsKeyboardFocus(false); button->setMouseClickGrabsKeyboardFocus(false);
         if (button == &addFolder || button == &settings) continue; // Modal dialogs must retain their own focus.
@@ -1323,6 +1342,10 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
                 writeRepo->refreshDuplicates();
         }
         readDb = std::make_unique<Database>(dbPath); readRepo = std::make_unique<SampleRepository>(*readDb);
+        // The module can only show its column on a catalog this build has upgraded: the columns are
+        // additive, so a catalog written by an older build (or opened by the plug-in before the
+        // application ran) does not have them yet.
+        applySoundDesignVisibility();
         AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(*readRepo);
         loadShippedGlobalPrototypes();
         folderIndexRunner = std::make_unique<FolderIndexRunner>(*readRepo);
@@ -1348,6 +1371,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             appSettings.abletonPacksAdded=saved.abletonPacksAdded;
         }
         smart = std::make_unique<SmartAnalysisService>(*writeRepo);
+        smart->setCategoryInference(appSettings.soundDesignEnabled);
         tagging = std::make_unique<TaggingService>(*writeRepo);
         tagging->onTagsChanged = [safe = juce::Component::SafePointer<MainComponent>(this)](std::vector<int64_t> ids)
         {
@@ -1357,6 +1381,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             });
         };
         autoTag = std::make_unique<AutoTagService>(*writeRepo);
+        autoTag->setCategoryTagging(appSettings.soundDesignEnabled);
         splitter = std::make_unique<SplitService>();
         extractor = std::make_unique<ExtractService>();
         normalizer = std::make_unique<NormalizeService>();
@@ -1931,6 +1956,216 @@ void MainComponent::showTypeFilterMenu()
             safe->reloadLibrary();
         });
 }
+bool MainComponent::soundDesignEnabled() const
+{
+    // The columns are additive and are created by the application's own catalog open. A catalog
+    // written by an older build, or opened read-only by the plug-in before the application ran,
+    // has no such columns, and a sort or filter would fail on it: the module stays hidden there.
+    if (readRepo == nullptr) return false;
+    return modules::isEnabled(appSettings, modules::soundDesignId) && readRepo->hasUcsColumns();
+}
+void MainComponent::applySoundDesignVisibility()
+{
+    const bool on = soundDesignEnabled();
+    const bool changed = on != soundDesignVisible;
+    soundDesignVisible = on;
+    // The stored categories stay in the catalog either way: switching the module off hides the
+    // column, the chip and the row command and drops the active category filter so the table does
+    // not keep narrowing by a control the user can no longer see. Every other condition stays.
+    if (! on) filter.categories.clear();
+    library.setCategoryColumnVisible(on);
+    categoryFilter.setVisible(on);
+    updateCategoryFilterChip();
+    if (! changed) return;
+    resized();
+    // Turning it on fills the column from the catalog; turning it off drops the labels with the
+    // filter. Either way the list is re-read once, through a query that matches what is on screen.
+    // During construction the indexer does not exist yet; the first real load then already runs
+    // with the module state in place.
+    if (readRepo != nullptr && indexer != nullptr)
+    {
+        pageOffset = 0;
+        reloadLibrary();
+    }
+}
+void MainComponent::updateCategoryFilterChip()
+{
+    juce::String text("Category");
+    if (! filter.categories.empty())
+    {
+        const auto& catalog = ucs::Catalog::get();
+        // One category reads as its own name; a resolved set (a whole category or a search) counts.
+        text = filter.categories.size() == 1 ? "Category: " + catalog.label(filter.categories.front())
+                                             : "Category: " + juce::String((int) filter.categories.size());
+        if (text.length() > 34) text = text.substring(0, 33) + juce::String::fromUTF8("\xe2\x80\xa6");
+    }
+    categoryFilter.setButtonText(text);
+    categoryFilter.setToggleState(! filter.categories.empty(), juce::dontSendNotification);
+    resized();
+}
+void MainComponent::clearCategoryFilter()
+{
+    if (filter.categories.empty()) return;
+    filter.categories.clear();
+    updateCategoryFilterChip();
+    pageOffset = 0;
+    reloadLibrary();
+}
+void MainComponent::showCategoryFilterMenu()
+{
+    const auto& catalog = ucs::Catalog::get();
+    const auto categories = catalog.categories();
+    // The menu follows the published list: a category opens its subcategories, so a 715-entry
+    // vocabulary stays two clicks deep instead of one endless scroll.
+    juce::PopupMenu menu, categoryMenu;
+    menu.setLookAndFeel(&look);
+    menu.addItem(1, "All categories", true, filter.categories.empty());
+    for (int i = 0; i < categories.size(); ++i)
+    {
+        juce::PopupMenu subMenu;
+        const auto entries = catalog.inCategory(categories[i]);
+        // The first item selects every subcategory of the category; the rest narrow to one.
+        subMenu.addItem(10000 + i * 100, "All " + categories[i].toLowerCase(),
+                        true, filter.categories.size() == (size_t) entries.size()
+                            && std::all_of(filter.categories.begin(), filter.categories.end(),
+                                [&entries](const juce::String& id)
+                                {
+                                    return std::any_of(entries.begin(), entries.end(),
+                                        [&id](const ucs::Entry& e) { return e.catId == id; });
+                                }));
+        subMenu.addSeparator();
+        for (int j = 0; j < (int) entries.size(); ++j)
+        {
+            const auto& entry = entries[(size_t) j];
+            auto label = entry.subCategory.toLowerCase().replace("_", " ");
+            label = label.substring(0, 1).toUpperCase() + label.substring(1);
+            const bool active = filter.categories.size() == 1
+                             && filter.categories.front() == entry.catId;
+            subMenu.addItem(10000 + i * 100 + 1 + j, label, true, active);
+        }
+        categoryMenu.addSubMenu(categories[i], subMenu);
+    }
+    menu.addSeparator();
+    menu.addSubMenu("Browse categories", categoryMenu, ! categories.isEmpty());
+    juce::Component::SafePointer<MainComponent> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&categoryFilter),
+        [safe, categories](int result)
+        {
+            if (safe == nullptr || result <= 0) return;
+            if (result == 1) { safe->clearCategoryFilter(); return; }
+            if (result < 10000) return;
+            const int categoryIndex = (result - 10000) / 100;
+            const int subIndex = (result - 10000) % 100;
+            if (categoryIndex < 0 || categoryIndex >= categories.size()) return;
+            const auto entries = ucs::Catalog::get().inCategory(categories[(size_t) categoryIndex]);
+            if (subIndex == 0)
+            {
+                juce::StringArray ids;
+                for (const auto& entry : entries) ids.add(entry.catId);
+                safe->filter.categories.assign(ids.begin(), ids.end());
+            }
+            else
+            {
+                const int index = subIndex - 1;
+                if (index < 0 || index >= (int) entries.size()) return;
+                safe->filter.categories = { entries[(size_t) index].catId };
+            }
+            safe->updateCategoryFilterChip();
+            safe->pageOffset = 0;
+            safe->reloadLibrary();
+        });
+}
+MainComponent::UcsImportPlan MainComponent::planUcsImport(const std::vector<SampleRecord>& records) const
+{
+    UcsImportPlan plan;
+    if (readRepo == nullptr || records.empty()) return plan;
+    std::vector<int64_t> ids;
+    ids.reserve(records.size());
+    for (const auto& record : records) ids.push_back(record.id);
+    std::map<int64_t, int> sources;
+    std::map<int64_t, juce::String> current;
+    try
+    {
+        sources = readRepo->ucsSources(ids);
+        current = readRepo->ucsCategories(ids);
+    }
+    catch (const std::exception&) { return plan; }
+    for (const auto& record : records)
+    {
+        const auto sourceIt = sources.find(record.id);
+        const int source = sourceIt == sources.end() ? 0 : sourceIt->second;
+        // A person's assignment and a deliberate clear both outrank the file name, now and later.
+        if (source == (int) SampleRepository::UcsSource::manual
+            || source == (int) SampleRepository::UcsSource::manualClear)
+        {
+            ++plan.manualKept;
+            continue;
+        }
+        const auto catId = ucs::Catalog::catIdFromFileName(record.fileName);
+        if (catId.isEmpty()) { ++plan.noCatId; continue; }
+        const auto currentIt = current.find(record.id);
+        if (currentIt != current.end() && currentIt->second == catId) continue; // already imported
+        plan.pairs.push_back({ record.id, catId });
+        ++plan.fromName;
+    }
+    return plan;
+}
+void MainComponent::importUcsFromNames(const std::vector<SampleRecord>& records)
+{
+    if (! soundDesignEnabled() || writeRepo == nullptr) return;
+    const auto plan = planUcsImport(records);
+    juce::String message;
+    message << "The UCS CatID in a file name is read from its first field, and only when the "
+            << "category table knows it.\n\n"
+            << "Files whose name gives a category: " << plan.fromName << "\n"
+            << "Left alone, assigned by hand: " << plan.manualKept << "\n"
+            << "No UCS name: " << plan.noCatId << "\n\n"
+            << "Original files and their names are not changed. Repeating this is safe.";
+    if (plan.pairs.empty())
+    {
+        status.setText(plan.manualKept > 0 ? "Every matching file is already classified by hand"
+                                           : "No file name carries a known UCS category",
+                       juce::dontSendNotification);
+        return;
+    }
+    dialogs::showAlert(*this, "Import UCS categories", message,
+        { { "Import", 1 }, { "Cancel", 0 } },
+        [safe = juce::Component::SafePointer<MainComponent>(this), pairs = plan.pairs,
+         catalogPath = dbPath](int choice)
+        {
+            if (safe == nullptr || choice != 1 || safe->dbPath != catalogPath
+                || safe->writeRepo == nullptr)
+                return;
+            try
+            {
+                const auto outcome = safe->writeRepo->setUcsCategoryPairs(
+                    pairs, SampleRepository::UcsSource::fileName);
+                safe->reloadLibrary();
+                safe->status.setText("Imported a UCS category into " + juce::String(outcome.changed)
+                                         + " sample(s), " + juce::String(outcome.skipped)
+                                         + " left as they were",
+                                     juce::dontSendNotification);
+            }
+            catch (const std::exception& e)
+            {
+                safe->status.setText("Import failed: " + juce::String::fromUTF8(e.what()),
+                                     juce::dontSendNotification);
+            }
+        });
+}
+void MainComponent::importUcsFromFolder(const juce::String& folder)
+{
+    if (! soundDesignEnabled() || readRepo == nullptr) return;
+    std::vector<SampleRecord> records;
+    try { records = readRepo->pageInFolder(folder, 1000000); }
+    catch (const std::exception& e)
+    {
+        status.setText("Cannot read the folder: " + juce::String::fromUTF8(e.what()),
+                       juce::dontSendNotification);
+        return;
+    }
+    importUcsFromNames(records);
+}
 bool MainComponent::isFolderVisible(const juce::String& path) const
 {
     if (readRepo == nullptr) return false;
@@ -2326,6 +2561,9 @@ void MainComponent::reloadLibrary()
                     loaded.duplicates = readRepo->duplicateCounts(pageIds);
                     loaded.smart = readRepo->smartDisplays(pageIds);
                     loaded.stereoPairs = readRepo->stereoPairPartners(pageIds);
+                    if (soundDesignEnabled())
+                        for (const auto& [sampleId, catId] : readRepo->ucsCategories(pageIds))
+                            loaded.ucs[sampleId] = ucs::Catalog::get().label(catId);
                 }
                 return loaded;
             });
@@ -2351,6 +2589,14 @@ void MainComponent::reloadLibrary()
             library.setDuplicateCounts(readRepo->duplicateCounts(ids));
             library.setSmartDisplays(readRepo->smartDisplays(ids));
             library.setStereoPairs(readRepo->stereoPairPartners(ids));
+            if (soundDesignEnabled())
+            {
+                std::map<int64_t, juce::String> labels;
+                for (const auto& [sampleId, catId] : readRepo->ucsCategories(ids))
+                    labels[sampleId] = ucs::Catalog::get().label(catId);
+                library.setUcsCategoryLabels(std::move(labels));
+            }
+            else library.setUcsCategoryLabels({});
             juce::String text = juce::String(catalogCount) + (filter.hasTextOrTagFilter() ? " matching" : " samples")
                 + "  |  " + juce::String(shown) + " on page " + juce::String(pageOffset/pageSize+1);
             if (filter.matchAnyTag && ! filter.includeTags.empty()) text += "  |  any tag";
@@ -2393,6 +2639,7 @@ void MainComponent::beginSimilarMode(const juce::String& queryName)
     filter.hideDuplicates = false;
     filter.duplicateHash.clear();
     filter.types.clear();
+    filter.categories.clear();
     filter.showLoops = true;
     filter.showOneShots = true;
     filter.bpmMin = filter.bpmMax = 0.0;
@@ -2401,6 +2648,7 @@ void MainComponent::beginSimilarMode(const juce::String& queryName)
     showLoops.setToggleState(true, juce::dontSendNotification);
     showOneShots.setToggleState(true, juce::dontSendNotification);
     updateTypeFilterChip();
+    updateCategoryFilterChip();
     filter.similarView = true;
     filter.similarOrdered = true;
     filter.idOrder.clear();
@@ -5114,6 +5362,8 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
                    catalogued > 0 && writeRepo != nullptr && normalizeJobIdle() && ! isNormalizeRunning());
     menu.addItem(7005, "Reset tags...", ! embeddedUi && catalogued > 0 && autoTagIdle
                                             && autoTagDialog == nullptr);
+    if (soundDesignEnabled() && ! embeddedUi)
+        menu.addItem(7018, "Import UCS categories from file names...", catalogued > 0 && ! splitBusy);
     const bool removable = available || readRepo->roots().contains(path);
     if (removable)
     {
@@ -5163,6 +5413,11 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
             if (result == 7017)
             {
                 safe->startFullScan(folderPath);
+                return;
+            }
+            if (result == 7018)
+            {
+                safe->importUcsFromFolder(folderPath);
                 return;
             }
             if (result == 7016)
@@ -6180,6 +6435,52 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
     genreMenu.addItem(26192, "+ Custom genre...");
     menu.addSubMenu("Genre", genreMenu);
 
+    // Sound Design: the UCS category, one per sample. The menu mirrors the published vocabulary,
+    // so a 715-entry list stays two clicks deep. Hidden while the module is off.
+    struct CategoryChoice { juce::String catId; };
+    if (soundDesignEnabled())
+    {
+        const auto& catalog = ucs::Catalog::get();
+        auto assigned = readRepo->ucsCategories(ids);
+        juce::String commonCategory;
+        bool haveCommonCategory = false, uniformCategory = true, anyCategory = false;
+        for (auto id : ids)
+        {
+            const auto found = assigned.find(id);
+            const auto value = found == assigned.end() ? juce::String() : found->second;
+            anyCategory = anyCategory || value.isNotEmpty();
+            if (! haveCommonCategory) { commonCategory = value; haveCommonCategory = true; }
+            else if (value != commonCategory) uniformCategory = false;
+        }
+        juce::PopupMenu categoryMenu;
+        categoryMenu.addItem(58190, "Clear category", anyCategory);
+        categoryMenu.addSeparator();
+        const auto categoryNames = catalog.categories();
+        for (int i = 0; i < categoryNames.size(); ++i)
+        {
+            const auto entries = catalog.inCategory(categoryNames[(size_t) i]);
+            juce::PopupMenu sub;
+            for (int j = 0; j < (int) entries.size(); ++j)
+            {
+                const auto& entry = entries[(size_t) j];
+                auto label = entry.subCategory.toLowerCase().replace("_", " ");
+                label = label.substring(0, 1).toUpperCase() + label.substring(1);
+                const bool checked = uniformCategory && commonCategory == entry.catId;
+                sub.addItem(50000 + i * 100 + j, label, true, checked);
+            }
+            categoryMenu.addSubMenu(categoryNames[(size_t) i], sub);
+        }
+        menu.addSubMenu("Category", categoryMenu);
+        // The import reads a CatID the file name already carries; it renames nothing and leaves
+        // every row a person classified or cleared untouched.
+        int namedRows = 0;
+        for (const auto& record : selection)
+            if (ucs::Catalog::catIdFromFileName(record.fileName).isNotEmpty()) ++namedRows;
+        menu.addItem(58191, namedRows > 0
+            ? "Import category from file names (" + juce::String(namedRows) + ")..."
+            : juce::String("Import category from file names..."), namedRows > 0);
+    }
+
     menu.addItem(9001, allStarred ? "Unstar" : "Star", true, false, starMenuImage());
     // Analysis and AutoTag decode audio and write the catalog in batches; a plugin leaves both to
     // the application, like scanning and file processing.
@@ -6324,6 +6625,40 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                 if (result == 25003)
                 {
                     safe->clearBpmForRows(ids);
+                    return;
+                }
+                if (result == 58191)
+                {
+                    safe->importUcsFromNames(files);
+                    return;
+                }
+                if (result == 58190 || (result >= 50000 && result < 50000 + 100 * 82))
+                {
+                    if (safe->writeRepo == nullptr) return;
+                    juce::String catId;
+                    if (result != 58190)
+                    {
+                        const auto names = ucs::Catalog::get().categories();
+                        const int categoryIndex = (result - 50000) / 100;
+                        const int subIndex = (result - 50000) % 100;
+                        if (categoryIndex < 0 || categoryIndex >= names.size()) return;
+                        const auto entries =
+                            ucs::Catalog::get().inCategory(names[(size_t) categoryIndex]);
+                        if (subIndex < 0 || subIndex >= (int) entries.size()) return;
+                        catId = entries[(size_t) subIndex].catId;
+                    }
+                    // A category write is a person's decision: it always wins, and clearing it
+                    // records a manual clear so a later UCS file-name import cannot undo it.
+                    const auto outcome = safe->writeRepo->setUcsCategory(
+                        ids, catId, result == 58190 ? SampleRepository::UcsSource::manualClear
+                                                    : SampleRepository::UcsSource::manual);
+                    safe->reloadLibrary();
+                    safe->status.setText(
+                        result == 58190
+                            ? "Category cleared for " + juce::String(outcome.changed) + " sample(s)"
+                            : "Category set to " + ucs::Catalog::get().label(catId) + " for "
+                                  + juce::String(outcome.changed) + " sample(s)",
+                        juce::dontSendNotification);
                     return;
                 }
                 if (result >= genreMenuFirstId)
@@ -7476,6 +7811,11 @@ void MainComponent::applySettings(const AppSettings& next)
     appSettings.alwaysOverwriteOriginalFiles = next.alwaysOverwriteOriginalFiles;
     appSettings.overwriteOriginalDisposal = next.overwriteOriginalDisposal;
     appSettings.roundTagMenu = next.roundTagMenu;
+    appSettings.soundDesignEnabled = next.soundDesignEnabled;
+    // A running or next analysis reads the switch at the moment it publishes: turning the module
+    // off stops categories being written without stopping the job that writes metadata.
+    if (smart != nullptr) smart->setCategoryInference(appSettings.soundDesignEnabled);
+    if (autoTag != nullptr) autoTag->setCategoryTagging(appSettings.soundDesignEnabled);
     appSettings.reduceMotion = next.reduceMotion;
     motion::apply(appSettings.reduceMotion);
     if (cloudPanel != nullptr) cloudPanel->setMotionEnabled(! appSettings.reduceMotion);
@@ -7496,6 +7836,7 @@ void MainComponent::applySettings(const AppSettings& next)
     }
     if (! appSettings.roundTagMenu && roundTagMenu != nullptr)
         roundTagMenu->close();
+    applySoundDesignVisibility();
     appSettings.searchHistoryOnClick = next.searchHistoryOnClick;
     search.setHistoryOnClick(appSettings.searchHistoryOnClick);
     search.setTooltip(appSettings.searchHistoryOnClick
@@ -7521,6 +7862,7 @@ void MainComponent::applySettings(const AppSettings& next)
             saved.alwaysOverwriteOriginalFiles = appSettings.alwaysOverwriteOriginalFiles;
             saved.overwriteOriginalDisposal = appSettings.overwriteOriginalDisposal;
             saved.roundTagMenu = appSettings.roundTagMenu;
+            saved.soundDesignEnabled = appSettings.soundDesignEnabled;
             saved.reduceMotion = appSettings.reduceMotion;
             saved.searchHistoryOnClick = appSettings.searchHistoryOnClick;
             saved.spectralCache = appSettings.spectralCache;
@@ -7851,6 +8193,7 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     }
     indexer = std::make_unique<IndexingService>(*writeRepo);
     smart = std::make_unique<SmartAnalysisService>(*writeRepo);
+        smart->setCategoryInference(appSettings.soundDesignEnabled);
     tagging = std::make_unique<TaggingService>(*writeRepo);
     tagging->onTagsChanged = [safe = juce::Component::SafePointer<MainComponent>(this)](std::vector<int64_t> ids)
     {
@@ -7860,6 +8203,7 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         });
     };
     autoTag = std::make_unique<AutoTagService>(*writeRepo);
+        autoTag->setCategoryTagging(appSettings.soundDesignEnabled);
     splitter = std::make_unique<SplitService>();
     taggingWasRunning = false;
     autoTagPreparing = false;
@@ -8059,6 +8403,7 @@ void MainComponent::resized()
     const int linkNeeds = chipNeeds(ignoreSymlinks, 24);
     const int contentNeeds = chipNeeds(tagFilter, 0) + chipNeeds(starredButton, 0)
                            + chipNeeds(typeFilter, 0)
+                           + (categoryFilter.isVisible() ? chipNeeds(categoryFilter, 0) : 0)
                            + (similarChip.isVisible() ? chipNeeds(similarChip, 24) : 0);
     const int visibilityNeeds = chipNeeds(hideEmpty, 24) + chipNeeds(showLoops, 24)
                               + chipNeeds(showOneShots, 24);
@@ -8083,6 +8428,7 @@ void MainComponent::resized()
     placeChip(contentRow, tagFilter, 0);
     placeChip(contentRow, starredButton, 0);
     placeChip(contentRow, typeFilter, 0);
+    if (categoryFilter.isVisible()) placeChip(contentRow, categoryFilter, 0);
     if (oneRow)
     {
         placeChip(contentRow, hideEmpty, 24);

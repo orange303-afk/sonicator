@@ -90,6 +90,15 @@ private:
     ShortcutProfile profile;
     std::function<std::unique_ptr<juce::Component>()> audioFactory;
     bool audioPageBuilt = false;
+    // Modules page: one row per module this build knows. The id is the switch key; a toggle writes
+    // AppSettings through notifySettings, so the application applies the change at once.
+    struct ModuleControl
+    {
+        juce::String id;
+        std::unique_ptr<juce::ToggleButton> toggle;
+        std::unique_ptr<studio::Paragraph> summary;
+    };
+    std::vector<ModuleControl> moduleControls;
 
     juce::Label title, appearance, themeLabel, scaleLabel, reduceMotionNote, languageHeading,
                  languageLabel,

@@ -9,6 +9,7 @@
 #include "core/Version.h"
 #include "core/diagnostics/Diagnostics.h"
 #include "core/smart/AcousticClassifierService.h"
+#include "core/modules/ModuleRegistry.h"
 #include "ui/shell/ThemedDialogs.h"
 #include <algorithm>
 #include <cmath>
@@ -432,14 +433,35 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     pluginsHeading.setText("PLUGINS", juce::dontSendNotification);
     pluginsHeading.setFont(sectionFont());
     pluginsHeading.setColour(juce::Label::textColourId, theme::muted);
-    pluginsNote.setText("User components arrive in a later stage. This page will install, enable, update "
-                        "and remove them. Nothing is installed today and no third-party code runs.",
+    pluginsNote.setText("Modules extend Sonicator itself: new classifications, commands and "
+                        "formats. They ship with the application or, in a later stage, arrive as "
+                        "packages you install and remove here. Nothing installed runs today.",
                         juce::dontSendNotification);
     pluginsNote.setFont(noteFont());
     pluginsNote.setJustificationType(juce::Justification::topLeft);
     pluginsNote.setColour(juce::Label::textColourId, theme::muted);
     pluginsContent.addAndMakeVisible(pluginsHeading);
     pluginsContent.addAndMakeVisible(pluginsNote);
+    for (const auto& module : modules::builtInModules())
+    {
+        ModuleControl control;
+        control.id = module.id;
+        control.toggle = std::make_unique<juce::ToggleButton>(module.name);
+        control.toggle->setComponentID("settingsModule-" + module.id);
+        control.toggle->setToggleState(modules::isEnabled(current, module.id),
+                                       juce::dontSendNotification);
+        const auto moduleId = module.id;
+        control.toggle->onClick = [this, moduleId, toggle = control.toggle.get()]
+        {
+            modules::setEnabled(current, moduleId, toggle->getToggleState());
+            notifySettings();
+        };
+        control.summary = std::make_unique<studio::Paragraph>();
+        control.summary->setText(module.summary, noteFont(), theme::muted);
+        pluginsContent.addAndMakeVisible(*control.toggle);
+        pluginsContent.addAndMakeVisible(*control.summary);
+        moduleControls.push_back(std::move(control));
+    }
     addChildComponent(pluginsContent);
     addChildComponent(audioContent);
 
@@ -1164,7 +1186,15 @@ void SettingsPanel::resized()
     auto pluginsBody = pluginsContent.getLocalBounds();
     pluginsHeading.setBounds(pluginsBody.removeFromTop(16));
     pluginsBody.removeFromTop(studio::spacingWide);
-    pluginsNote.setBounds(pluginsBody.removeFromTop(80));
+    pluginsNote.setBounds(pluginsBody.removeFromTop(56));
+    pluginsBody.removeFromTop(studio::spacing);
+    for (auto& control : moduleControls)
+    {
+        control.toggle->setBounds(pluginsBody.removeFromTop(26));
+        const int summaryHeight = control.summary->heightForWidth(pluginsBody.getWidth());
+        control.summary->setBounds(pluginsBody.removeFromTop(summaryHeight));
+        pluginsBody.removeFromTop(studio::spacing);
+    }
 }
 
 bool SettingsPanel::keyPressed(const juce::KeyPress& key)
