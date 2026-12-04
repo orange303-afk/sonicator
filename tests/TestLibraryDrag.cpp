@@ -146,6 +146,39 @@ TEST_CASE("A scrollbar press keeps the selection and never arms a row drag", "[d
     REQUIRE(list.getSelectedRowCount() == 2);
 }
 
+TEST_CASE("A header press resizes a column and never arms a row drag", "[drag][library][header]")
+{
+    TestDirectory t; auto a = t.wave("a.wav"), b = t.wave("b.wav");
+    SampleRecord ra, rb; ra.id = 1; ra.filePath = a.getFullPathName(); ra.fileName = "a.wav";
+    rb.id = 2; rb.filePath = b.getFullPathName(); rb.fileName = "b.wav";
+    FileListPanel list; list.setBounds(0, 0, 800, 400); list.resized();
+    list.setSamples({ ra, rb });
+    list.createComponentSnapshot(list.getLocalBounds());
+    auto& table = FileListPanelTestAccess::table(list);
+    auto& header = table.getHeader();
+    REQUIRE(header.getHeight() > 0);
+    list.selectRows({ 0 });
+    bool dragged = false, message = false, external = false;
+    list.onMatchedDrag = [&](const std::vector<SampleRecord>&, juce::Component*) { dragged = true; return true; };
+    list.onDragMessage = [&](juce::String) { message = true; };
+    list.setExternalDragHandler([&](const juce::StringArray&, bool, juce::Component*) { external = true; return true; });
+    const auto now = juce::Time::getCurrentTime();
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    // JUCE reports a header gesture with the header as the event component; a column divider sits
+    // in the header's own band, above the first row.
+    const juce::Point<float> press(120.0f, (float) header.getHeight() * 0.5f);
+    juce::MouseEvent down(source, press, juce::ModifierKeys(), 1.0f, 0, 0, 0, 0,
+                          &header, &header, now, press, now, 1, false);
+    FileListPanelTestAccess::press(list, down);
+    juce::MouseEvent moved(source, press + juce::Point<float>(20.0f, 0.0f), juce::ModifierKeys(),
+                           1.0f, 0, 0, 0, 0, &header, &header, now, press, now, 1, true);
+    FileListPanelTestAccess::drag(list, moved);
+    REQUIRE_FALSE(dragged);
+    REQUIRE_FALSE(message);
+    REQUIRE_FALSE(external);
+    REQUIRE(list.isRowSelected(0));
+}
+
 TEST_CASE("The scrollbar lane is 14 px and its thumb is 8 px wide", "[ui][library][scrollbar]")
 {
     SonicatorLookAndFeel lookAndFeel;

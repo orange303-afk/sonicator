@@ -156,6 +156,9 @@ FileListPanel::FileListPanel()
     h.addColumn("BPM",11,54,40,110);
     h.addColumn("KEY",12,74,50,160);
     h.addColumn("GENRE",13,84,60,180);
+    // Sound Design: the UCS category a person assigned. Hidden until the module is switched on.
+    h.addColumn("CATEGORY",16,118,64,220);
+    h.setColumnVisible(16, false);
     h.addColumn("FORMAT",2,66,48,120);
     h.addColumn("LENGTH",3,78,56,140);
     // The file itself: how big it is and when it was created on disk.
@@ -268,6 +271,16 @@ bool FileListPanel::isScrollBarPoint(juce::Point<int> pos) const
 void FileListPanel::handlePress(const juce::MouseEvent& e)
 {
     const auto pos = e.getEventRelativeTo(&table).getPosition();
+    // The header owns its own gesture: a press there is a sort or a column resize, never the start
+    // of a row drag. Without this, dragging a column divider armed the selected row and a release
+    // over the window ran the external-file drop, which starts Find similar.
+    if (pos.y < table.getHeader().getHeight())
+    {
+        dragArmed = false;
+        dragStarted = false;
+        pressedRow = -1;
+        return;
+    }
     // A press on the scrollbar belongs to the scrollbar: keep the selection and do not arm a drag.
     if (isScrollBarPoint(pos))
     {
@@ -400,6 +413,7 @@ void FileListPanel::loadVirtualBlock(int row)
     for (auto& [id, count] : loaded.duplicates) duplicateCounts[id] = count;
     for (auto& [id, display] : loaded.smart) smartDisplays[id] = std::move(display);
     for (auto& [id, partner] : loaded.stereoPairs) stereoPartners[id] = std::move(partner);
+    for (auto& [id, label] : loaded.ucs) ucsLabels[id] = std::move(label);
     evictVirtualRows(row);
 }
 void FileListPanel::evictVirtualRows(int centreRow)
@@ -421,6 +435,9 @@ void FileListPanel::evictVirtualRows(int centreRow)
     for (auto it = stereoPartners.begin(); it != stereoPartners.end();)
         if (virtualRows.find(it->first) == virtualRows.end()) it = stereoPartners.erase(it);
         else ++it;
+    for (auto it = ucsLabels.begin(); it != ucsLabels.end();)
+        if (virtualRows.find(it->first) == virtualRows.end()) it = ucsLabels.erase(it);
+        else ++it;
 }
 void FileListPanel::setVirtualSamples(std::vector<int64_t> orderedIds, RowLoader loader)
 {
@@ -437,6 +454,7 @@ void FileListPanel::setVirtualSamples(std::vector<int64_t> orderedIds, RowLoader
     virtualRows.clear();
     all.clear(); visible.clear(); search.clear();
     rowTags.clear(); duplicateCounts.clear(); smartDisplays.clear(); stereoPartners.clear();
+    ucsLabels.clear();
     rowLoader = std::move(loader);
     table.deselectAllRows();
     table.updateContent();
@@ -468,6 +486,7 @@ void FileListPanel::setSamples(std::vector<SampleRecord> records, bool alreadyOr
     virtualMode = false; virtualIds.clear(); virtualRows.clear(); rowLoader = nullptr;
     ownerOrdered = alreadyOrdered;
     rowTags.clear(); duplicateCounts.clear(); smartDisplays.clear(); stereoPartners.clear();
+    ucsLabels.clear();
     all = std::move(records); rebuild();
     if (selectedIds.empty()) return;
     int restoredLead = -1;
@@ -499,6 +518,17 @@ void FileListPanel::setStereoPairs(std::map<int64_t, juce::String> partnerPaths)
 {
     stereoPartners = std::move(partnerPaths);
     table.repaint();
+}
+void FileListPanel::setUcsCategoryLabels(std::map<int64_t, juce::String> labels)
+{
+    ucsLabels = std::move(labels);
+    table.repaint();
+}
+void FileListPanel::setCategoryColumnVisible(bool visible)
+{
+    table.getHeader().setColumnVisible(16, visible);
+    // A hidden column still costs width in a stretch-to-fit header until it is laid out again.
+    resized();
 }
 void FileListPanel::setIgnoredPaths(std::vector<IgnoredPath> paths)
 {
@@ -647,6 +677,16 @@ void FileListPanel::paintCell(juce::Graphics& g,int row,int col,int w,int h,bool
         g.setColour(value == "--" ? theme::muted.withAlpha(0.5f) : theme::muted);
         g.setFont(fonts::font(12));
         g.drawText(value, 8, 0, w - 12, h, juce::Justification::centredLeft, true);
+        return;
+    }
+    if (col == 16)
+    {
+        const auto found = ucsLabels.find(r.id);
+        const bool known = found != ucsLabels.end() && found->second.isNotEmpty();
+        g.setColour(known ? theme::muted : theme::muted.withAlpha(0.4f));
+        g.setFont(fonts::font(12));
+        g.drawText(known ? found->second : juce::String("--"), 8, 0, w - 12, h,
+                   juce::Justification::centredLeft, true);
         return;
     }
     if (col == 7)
