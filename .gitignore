@@ -10,3 +10,7 @@ __pycache__/
 
 # Release staging and installer output, never committed.
 /dist*/
+
+# Local tool state and proxy logs, never committed.
+/.opencode/
+/gpt2giga.log
