@@ -171,6 +171,7 @@ AppSettings SettingsStore::load() const
     settings.searchHistoryOnClick = readBool("searchHistoryOnClick", settings.searchHistoryOnClick);
     settings.ignoreSymlinks = readBool("ignoreSymlinks", settings.ignoreSymlinks);
     settings.roundTagMenu = readBool("roundTagMenu", settings.roundTagMenu);
+    settings.soundDesignEnabled = readBool("soundDesignEnabled", settings.soundDesignEnabled);
     settings.reduceMotion = readBool("reduceMotion", settings.reduceMotion);
     settings.reasonPacksAdded = readBool("reasonPacksAdded", settings.reasonPacksAdded);
     settings.abletonPacksAdded = readBool("abletonPacksAdded", settings.abletonPacksAdded);
@@ -272,6 +273,7 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("searchHistoryOnClick", settings.searchHistoryOnClick);
     object->setProperty("ignoreSymlinks", settings.ignoreSymlinks);
     object->setProperty("roundTagMenu", settings.roundTagMenu);
+    object->setProperty("soundDesignEnabled", settings.soundDesignEnabled);
     object->setProperty("reduceMotion", settings.reduceMotion);
     object->setProperty("reasonPacksAdded", settings.reasonPacksAdded);
     object->setProperty("abletonPacksAdded", settings.abletonPacksAdded);

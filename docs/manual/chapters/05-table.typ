@@ -22,6 +22,7 @@
     ("BPM", "Effective tempo. `--` means not analyzed, `?` means analyzed but unknown, `*` means a manual value."),
     ("Key", "Effective musical key: tonic and mode, or only a tonic when no mode is known."),
     ("Genre", "Manual or automatic genre. A manual value is preferred; the Analysis panel names the source."),
+    ("Category", "The UCS category, such as `FOLEY / Feet`. Only while the Sound Design module is on (chapter 23)."),
     ("Format", "Container extension, lower case."),
     ("Length", "Duration measured from the audio."),
     ("Size", "The file on disk: bytes, then KB or MB with one decimal."),

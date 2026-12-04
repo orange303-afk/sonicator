@@ -204,6 +204,8 @@ TEST_CASE("Sorting uses the effective-value indexes", "[sort][schema][database]"
     REQUIRE(planFor(LibrarySort::Size, true).contains("samples_size"));
     REQUIRE(planFor(LibrarySort::Created, true).contains("samples_created"));
     REQUIRE(planFor(LibrarySort::Status, true).contains("samples_status"));
+    // The Sound Design category column sorts through its own index, empty values last.
+    REQUIRE(planFor(LibrarySort::Category, true).contains("samples_ucs"));
     // Descending reverses every index term, so "unknown last" (an ASC flag) keeps the index for
     // the scan but the value terms need a short temporary B-tree. This is the accepted shape:
     // it stays far cheaper than the old correlated-subquery sort and never changes the order.

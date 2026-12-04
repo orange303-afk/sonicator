@@ -70,6 +70,7 @@ These prefixes ask smart metadata, not the file name:
     ("`key:Am`", "Effective key A minor. `key:A` matches any A key regardless of mode."),
     ("`note:C4`", "A resolved sampler root note of C4, not the defaults many banks write."),
     ("`genre:house`", "The effective genre contains `house`. A manual genre wins over an automatic one."),
+    ("`category:footsteps`", "A UCS category, subcategory or CatID, such as `FEETHmn`. Part of the Sound Design module."),
     ("`type:pad genre:ambient`", "Both conditions at once."),
   ),
 )

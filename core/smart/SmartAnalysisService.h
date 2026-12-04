@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include "core/ucs/UcsInference.h"
 #include <set>
 namespace sonicator {
 enum class SmartStage { Idle, Scanning, Verifying, Extracting, Publishing, Complete, Cancelled, Failed };
@@ -24,8 +25,15 @@ struct SmartCollection
     std::vector<SmartCandidate> candidates;
     std::vector<SmartExtraction> extractions;
     juce::String error;
+    // Sound Design: what the file name and folder say about the UCS category. Computed for every
+    // collection, applied only while the module is on.
+    ucs::Suggestion category;
 };
 
+// Sound Design: true when a confident, non-musical category makes an automatically guessed musical
+// Type noise (a door slam classified as Lead). Explicit container metadata and a person's override
+// are never dismissed, and a MUSICAL category keeps its Type. Pure; the service and tests share it.
+bool categoryDismissesType(const ucs::Suggestion& category, const juce::String& typeSource);
 // Background metadata extraction. It never touches measured Phase 1 features and never runs on
 // the audio thread. Cancelling keeps every completed sample and the last completed generation.
 class SmartAnalysisService final : private juce::Thread
@@ -47,6 +55,10 @@ public:
     void setPaused(bool);
     SmartProgress progress() const;
     bool waitUntilFinished(int timeoutMs) { return waitForThreadToExit(timeoutMs); }
+    // Sound Design: while on, a completed analysis writes the category the path implies and may
+    // drop a musical Type the name only guessed at. Off leaves both untouched.
+    void setCategoryInference(bool enabled) { categoryInference = enabled; }
+    bool categoryInferenceEnabled() const { return categoryInference; }
     // Synchronous; worker and tests only. UI code must use requestSample() so file I/O and
     // parsing never run on the message thread.
     bool refreshSample(int64_t sampleId);
@@ -61,6 +73,7 @@ private:
     mutable std::mutex stateMutex;
     SmartProgress state;
     std::atomic<bool> cancelled { false };
+    std::atomic<bool> categoryInference { false };
     std::mutex pauseMutex;
     std::condition_variable pauseCondition;
     bool paused = false;

@@ -269,4 +269,60 @@ TEST_CASE("AutoTag proposes learned prototype tag when adaptive classifier match
 
     AcousticClassifierService::getSharedAdaptiveClassifier().clear();
 }
+TEST_CASE("Sound Design proposes the category tag instead of an instrument tag", "[autotag][ucs]")
+{
+    AutoFixture f;
+    const auto footsteps = f.add("Footsteps/Concrete/walk_03.wav");
+    const auto impact = f.add("Impacts/Impact - Deep Down.wav");
+    const auto drum = f.add("Drums/kick 120.wav");
+    AutoTagService service(*f.repo);
+    service.setCategoryTagging(true);
+    REQUIRE(service.startSelected({ footsteps, impact, drum }));
+    REQUIRE(service.waitUntilFinished(20000));
+    AutoTagResult result;
+    REQUIRE(service.takeResult(result));
+
+    int footstepRow = 0, designedRow = 0, kickRow = 0;
+    for (const auto& proposal : result.proposals)
+    {
+        if (proposal.sampleId == footsteps)
+        {
+            REQUIRE(proposal.canonicalType == "Footsteps");
+            REQUIRE(proposal.rule == AutoTagRule::Category);
+            REQUIRE(proposal.tagId == 0); // no such tag yet: applying creates it
+            ++footstepRow;
+        }
+        if (proposal.sampleId == impact)
+        {
+            REQUIRE(proposal.canonicalType == "Designed");
+            REQUIRE(proposal.rule == AutoTagRule::Category);
+            ++designedRow;
+        }
+        if (proposal.sampleId == drum)
+        {
+            // A file with no category keeps the instrument rule, so music is not relabelled.
+            REQUIRE(proposal.canonicalType == "Kick");
+            ++kickRow;
+        }
+    }
+    REQUIRE(footstepRow == 1);
+    REQUIRE(designedRow == 1);
+    REQUIRE(kickRow == 1);
+
+    REQUIRE(service.startApply(result.proposals));
+    REQUIRE(service.waitUntilFinished(20000));
+    const auto outcome = service.applyResult();
+    REQUIRE(outcome.errors == 0);
+    const auto footingTag = f.tag("Footsteps");
+    const auto designedTag = f.tag("Designed");
+    REQUIRE(footingTag > 0);
+    REQUIRE(designedTag > 0);
+    REQUIRE(f.tagged(footsteps, footingTag) == 1);
+    REQUIRE(f.tagged(impact, designedTag) == 1);
+    // The instrument tag the category replaced is not assigned to the sound-design rows.
+    const auto leadTag = f.tag("Lead");
+    REQUIRE(leadTag > 0); // a built-in tag, seeded with the catalog
+    REQUIRE(f.tagged(footsteps, leadTag) == 0);
+    REQUIRE(f.tagged(impact, leadTag) == 0);
+}
 

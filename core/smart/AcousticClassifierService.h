@@ -34,6 +34,10 @@ public:
         const std::vector<SmartCandidate>& existingCandidates = {}
     );
 
+    // The 84 schema-2 feature values for a decoded buffer, shared by the type classifier and the
+    // Sound Design acoustic head so one decode is described once.
+    static std::vector<float> featureVector(const juce::AudioBuffer<float>& buffer, double sampleRate);
+
 #if SONICATOR_ENABLE_ONNX
     static OnnxAudioClassifier& getSharedClassifier();
 #endif

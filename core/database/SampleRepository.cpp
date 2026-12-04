@@ -3,6 +3,7 @@
 #include "CatalogSchema.h"
 #include "SearchSyntax.h"
 #include "core/audio/StereoPair.h"
+#include "core/ucs/UcsCatalog.h"
 #include "core/smart/KeyNames.h"
 #include "core/smart/SmartResolver.h"
 #include "core/smart/GenreContextExtractor.h"
@@ -270,6 +271,10 @@ juce::String orderBy(LibrarySort sort, bool ascending)
         case LibrarySort::Genre:
             return juce::String("(samples.eff_genre IS NULL) ASC, samples.eff_genre COLLATE NOCASE ")
                  + (ascending ? "ASC" : "DESC") + ", samples.id ASC";
+        // An empty category sorts with the unknown values, last in both directions.
+        case LibrarySort::Category:
+            return juce::String("(samples.ucs_category='') ASC, samples.ucs_category COLLATE NOCASE ")
+                 + (ascending ? "ASC" : "DESC") + ", samples.id ASC";
         case LibrarySort::Bpm:
             return juce::String("(samples.eff_bpm IS NULL) ASC, samples.eff_bpm ")
                  + (ascending ? "ASC" : "DESC") + ", samples.id ASC";
@@ -485,6 +490,27 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
                 if (term.kind == SearchKind::KeyOrText) sql.params.emplace_back(like(term.text));
                 break;
             }
+            case SearchKind::UcsCategory:
+            {
+                // `category:` names a CatID, a category ("foley") or a subcategory ("footsteps").
+                // The vocabulary is embedded, so resolution is a pure lookup and the SQL only sees
+                // the resulting CatIDs.
+                const auto matched = ucs::Catalog::get().resolve(term.text);
+                if (matched.isEmpty())
+                {
+                    if (! term.negated) sql.where += " AND 0";
+                    break;
+                }
+                juce::String condition = "samples.ucs_category IN (";
+                for (int i = 0; i < matched.size(); ++i)
+                {
+                    condition += i == 0 ? "?" : ",?";
+                    sql.params.emplace_back(matched[i]);
+                }
+                condition += ")";
+                sql.where += term.negated ? " AND NOT " + condition : " AND " + condition;
+                break;
+            }
             case SearchKind::TagOnly:
             {
                 std::set<int64_t> matched;
@@ -626,6 +652,17 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
         sql.where += " AND NOT EXISTS(SELECT 1 FROM duplicates d WHERE d.sample_id=samples.id AND d.is_representative=0)";
     // Type and program structure are whole-catalog filters, so they are applied here rather than
     // on a page: a page that arrives already filtered cannot disagree with the row count.
+    if (! filter.categories.empty())
+    {
+        juce::String placeholders;
+        for (size_t i = 0; i < filter.categories.size(); ++i)
+        {
+            if (i != 0) placeholders += ",";
+            placeholders += "?";
+            sql.params.emplace_back(filter.categories[i]);
+        }
+        sql.where += " AND samples.ucs_category IN (" + placeholders + ")";
+    }
     if (! filter.types.empty())
     {
         juce::String placeholders;
@@ -1170,6 +1207,17 @@ void SampleRepository::createTables()
         // Additive and readable by older builds: a row is a symbolic link. The catalog version is
         // not raised, so a 0.1.x build can still open the same catalog (it ignores the column).
         ensureColumn(db.handle, "samples", "is_link", "INTEGER NOT NULL DEFAULT 0");
+        // Sound Design: the UCS CatID a person assigned (source 1) or that a UCS file name carried
+        // (source 2); source 3 is a deliberate manual clear, which a later import must not undo.
+        // Additive and readable by older builds like is_link: the shared SELECT list is unchanged,
+        // so the catalog version is not raised and an older plug-in keeps opening the same file.
+        ensureColumn(db.handle, "samples", "ucs_category", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn(db.handle, "samples", "ucs_source", "INTEGER NOT NULL DEFAULT 0");
+        detail::exec(db.handle,
+            "CREATE INDEX IF NOT EXISTS samples_ucs ON samples((ucs_category=''),"
+            " ucs_category COLLATE NOCASE, id);"
+            "CREATE INDEX IF NOT EXISTS samples_ucs_value ON samples(ucs_category COLLATE NOCASE)"
+            " WHERE ucs_category <> '';");
         // Schema 21: the file's own creation time, shown as the CREATED column. The catalog version
         // moves with the column because the shared SELECT list reads it: a build that predates the
         // column opens an older catalog through the version check, not through a failed query.
@@ -2924,7 +2972,169 @@ int SampleRepository::countTaggedSamples(const std::vector<int64_t>& sampleIds) 
     }
     return count;
 }
-void SampleRepository::recordRecentTag(int64_t tagId)
+SampleRepository::UcsWriteOutcome SampleRepository::setUcsCategory(
+    const std::vector<int64_t>& sampleIds, const juce::String& catId, UcsSource source,
+    const std::function<bool()>& isCancelled)
+{
+    UcsWriteOutcome outcome;
+    if (sampleIds.empty()) return outcome;
+    if (source != UcsSource::manual && source != UcsSource::fileName
+        && source != UcsSource::manualClear && source != UcsSource::inferred)
+        return outcome;
+    // An import fills only what no person wrote: a manual category and a manual clear both stay.
+    // An inference also steps back from a CatID the file name already stated.
+    const bool importOnly = source == UcsSource::fileName;
+    const bool automaticOnly = source == UcsSource::inferred;
+    const auto value = source == UcsSource::manualClear ? juce::String() : catId.trim();
+    std::lock_guard lock(db.mutex);
+    detail::exec(db.handle, "BEGIN IMMEDIATE;");
+    try
+    {
+        detail::Statement update(db.handle, importOnly
+            ? "UPDATE samples SET ucs_category=?, ucs_source=? WHERE id=? AND ucs_source IN (0,2,4)"
+            : automaticOnly
+            ? "UPDATE samples SET ucs_category=?, ucs_source=? WHERE id=? AND ucs_source IN (0,4)"
+            : "UPDATE samples SET ucs_category=?, ucs_source=? WHERE id=?");
+        for (auto id : sampleIds)
+        {
+            if (isCancelled && isCancelled())
+            {
+                detail::exec(db.handle, "ROLLBACK;");
+                outcome.cancelled = true;
+                return outcome;
+            }
+            update.reset();
+            update.text(1, value);
+            update.integer(2, (int64_t) source);
+            update.integer(3, id);
+            update.step();
+            if (sqlite3_changes(db.handle) > 0) ++outcome.changed;
+            else ++outcome.skipped;
+        }
+        detail::exec(db.handle, "COMMIT;");
+        return outcome;
+    }
+    catch (...)
+    {
+        try { detail::exec(db.handle, "ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+SampleRepository::UcsWriteOutcome SampleRepository::setUcsCategoryPairs(
+    const std::vector<UcsPair>& pairs, UcsSource source, const std::function<bool()>& isCancelled)
+{
+    UcsWriteOutcome outcome;
+    if (pairs.empty()) return outcome;
+    if (source != UcsSource::manual && source != UcsSource::fileName
+        && source != UcsSource::inferred)
+        return outcome;
+    const bool importOnly = source == UcsSource::fileName;
+    const bool automaticOnly = source == UcsSource::inferred;
+    std::lock_guard lock(db.mutex);
+    detail::exec(db.handle, "BEGIN IMMEDIATE;");
+    try
+    {
+        detail::Statement update(db.handle, importOnly
+            ? "UPDATE samples SET ucs_category=?, ucs_source=? WHERE id=? AND ucs_source IN (0,2,4)"
+            : automaticOnly
+            ? "UPDATE samples SET ucs_category=?, ucs_source=? WHERE id=? AND ucs_source IN (0,4)"
+            : "UPDATE samples SET ucs_category=?, ucs_source=? WHERE id=?");
+        for (const auto& pair : pairs)
+        {
+            if (isCancelled && isCancelled())
+            {
+                detail::exec(db.handle, "ROLLBACK;");
+                outcome.cancelled = true;
+                return outcome;
+            }
+            const auto value = pair.catId.trim();
+            if (value.isEmpty()) { ++outcome.skipped; continue; }
+            update.reset();
+            update.text(1, value);
+            update.integer(2, (int64_t) source);
+            update.integer(3, pair.sampleId);
+            update.step();
+            if (sqlite3_changes(db.handle) > 0) ++outcome.changed;
+            else ++outcome.skipped;
+        }
+        detail::exec(db.handle, "COMMIT;");
+        return outcome;
+    }
+    catch (...)
+    {
+        try { detail::exec(db.handle, "ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+}
+std::map<int64_t, juce::String> SampleRepository::ucsCategories(const std::vector<int64_t>& sampleIds) const
+{
+    std::map<int64_t, juce::String> out;
+    if (sampleIds.empty()) return out;
+    std::lock_guard lock(db.mutex);
+    auto ids = sampleIds;
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    constexpr size_t chunkSize = 400;
+    for (size_t start = 0; start < ids.size(); start += chunkSize)
+    {
+        const size_t end = std::min(ids.size(), start + chunkSize);
+        juce::String placeholders;
+        for (size_t i = start; i < end; ++i) placeholders += (i == start ? "?" : ",?");
+        detail::Statement s(db.handle,
+            ("SELECT id,ucs_category FROM samples WHERE id IN (" + placeholders + ")").toRawUTF8());
+        int index = 1;
+        for (size_t i = start; i < end; ++i) s.integer(index++, ids[i]);
+        while (s.step())
+        {
+            const auto value = s.text(1);
+            if (value.isNotEmpty()) out[s.integer(0)] = value;
+        }
+    }
+    return out;
+}
+std::map<int64_t, int> SampleRepository::ucsSources(const std::vector<int64_t>& sampleIds) const
+{
+    std::map<int64_t, int> out;
+    if (sampleIds.empty()) return out;
+    std::lock_guard lock(db.mutex);
+    auto ids = sampleIds;
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    constexpr size_t chunkSize = 400;
+    for (size_t start = 0; start < ids.size(); start += chunkSize)
+    {
+        const size_t end = std::min(ids.size(), start + chunkSize);
+        juce::String placeholders;
+        for (size_t i = start; i < end; ++i) placeholders += (i == start ? "?" : ",?");
+        detail::Statement s(db.handle,
+            ("SELECT id,ucs_source FROM samples WHERE id IN (" + placeholders + ")").toRawUTF8());
+        int index = 1;
+        for (size_t i = start; i < end; ++i) s.integer(index++, ids[i]);
+        while (s.step()) out[s.integer(0)] = (int) s.integer(1);
+    }
+    return out;
+}
+juce::String SampleRepository::ucsCategory(int64_t sampleId) const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle, "SELECT ucs_category FROM samples WHERE id=?");
+    s.integer(1, sampleId);
+    return s.step() ? s.text(0) : juce::String();
+}
+int SampleRepository::ucsSource(int64_t sampleId) const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle, "SELECT ucs_source FROM samples WHERE id=?");
+    s.integer(1, sampleId);
+    return s.step() ? (int) s.integer(0) : 0;
+}
+bool SampleRepository::hasUcsColumns() const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement info(db.handle, "PRAGMA table_info(samples)");
+    while (info.step()) if (info.text(1) == "ucs_category") return true;
+    return false;
+}void SampleRepository::recordRecentTag(int64_t tagId)
 {
     if (tagId <= 0) return;
     std::lock_guard lock(db.mutex);

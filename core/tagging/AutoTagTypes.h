@@ -6,9 +6,9 @@
 namespace sonicator {
 // Bump when a token, compound rule or evidence rule changes. A proposal prepared by an older
 // rule set must not be applied without preparing it again.
-inline constexpr int autoTagRulesVersion = 3;
+inline constexpr int autoTagRulesVersion = 4;
 
-enum class AutoTagRule { None, FilenameToken, FilenameCompound, MetadataType, SmartType, ManualType, Gear, Genre, Structure, Folder, Review };
+enum class AutoTagRule { None, FilenameToken, FilenameCompound, MetadataType, SmartType, ManualType, Gear, Genre, Structure, Folder, Review, Category };
 juce::String autoTagRuleKey(AutoTagRule);
 
 struct AutoTagProposal
@@ -42,6 +42,10 @@ struct AutoTagInput
     std::optional<SmartResult> result;
     std::optional<SmartOverride> typeOverride; // nullopt means no manual override
     bool inputCurrent = true;                  // file size/mtime still match the stored record
+    // Sound Design: the UCS category of this file, when the module is on. A non-musical category
+    // is proposed as a tag of its own instead of an instrument tag.
+    juce::String ucsCategory;
+    bool soundDesignEnabled = false;
 };
 
 struct AutoTagOptions

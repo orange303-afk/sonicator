@@ -1,7 +1,25 @@
 #include "AutoTagRules.h"
+#include "core/ucs/UcsCatalog.h"
 #include <algorithm>
 namespace sonicator {
 namespace {
+juce::String categoryTagName(const juce::String& category)
+{
+    juce::StringArray words;
+    words.addTokens(category.toLowerCase(), " ", "");
+    for (auto& word : words)
+    {
+        if (word.isEmpty()) continue;
+        word = word.substring(0, 1).toUpperCase() + word.substring(1);
+    }
+    return words.joinIntoString(" ");
+}
+int64_t tagIdFor(const AutoTagOptions& options, const juce::String& name)
+{
+    for (const auto& [tagName, id] : options.tagIds)
+        if (tagName.equalsIgnoreCase(name)) return id;
+    return 0;
+}
 struct Alias { const char* type; const char* tokens; };
 // Exact tokens only. "bd"/"sd"/"hh" are safe here because the tokenizer never matches a
 // substring, unlike the broader smart-analysis heuristics.
@@ -184,6 +202,7 @@ juce::String autoTagRuleKey(AutoTagRule rule)
         case AutoTagRule::Structure: return "structure";
         case AutoTagRule::Folder: return "folder";
         case AutoTagRule::Review: return "review";
+        case AutoTagRule::Category: return "category";
         case AutoTagRule::None: break;
     }
     return "none";
@@ -500,6 +519,30 @@ AutoTagDecision AutoTagRules::evaluate(const AutoTagInput& in, const AutoTagOpti
             ++depth;
         }
     };
+
+    // Sound Design: a non-musical UCS category is the classification of a sound-design file, so it
+    // is proposed as its own tag (Weapons, Footsteps, Robots…) instead of an instrument tag the
+    // sound only resembles. The category tag is created on apply when the catalog has none.
+    if (in.soundDesignEnabled && in.ucsCategory.isNotEmpty())
+    {
+        const auto entry = ucs::Catalog::get().find(in.ucsCategory);
+        if (entry && ! entry->category.equalsIgnoreCase("MUSICAL"))
+        {
+            AutoTagDecision decision;
+            AutoTagProposal proposal;
+            proposal.sampleId = in.sampleId;
+            proposal.filePath = in.filePath;
+            proposal.fileName = juce::File(in.filePath).getFileName();
+            proposal.canonicalType = categoryTagName(entry->category);
+            proposal.tagId = tagIdFor(options, proposal.canonicalType);
+            proposal.rule = AutoTagRule::Category;
+            proposal.reason = "category " + entry->category + " / " + entry->subCategory;
+            proposal.source = "ucs";
+            decision.proposals.push_back(proposal);
+            appendExtraTags(decision);
+            return decision;
+        }
+    }
 
     if (! evidenceClasses.empty())
     {

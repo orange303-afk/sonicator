@@ -43,6 +43,10 @@ https://boosty.to/ilyaorange
   phrases, `-term` exclusions, `kick|snare` alternatives, numeric ranges (`bpm:120-130`, `dur:<2`,
   `size:>10mb`, `rate:44.1khz`, `ch:2`) and a ten-item search history. Rest the pointer on the
   magnifier for the reference card.
+- **Speaks sound design when asked.** The Sound Design module (off by default, Settings → Plugins)
+  adds Universal Category System categories — FOLEY, FOOTSTEPS, WEAPONS, AMB and the rest — as a
+  `CATEGORY` column, a category filter and `category:` search. Assign one from the row menu or read it
+  from a UCS file name such as `FEETHmn_Footsteps-Concrete_01.wav`.
 - **Finds by sound.** *Find similar...* ranks the whole catalog by acoustic closeness and shows the
   results in the main table behind a `Similar: <file>` chip; a file dropped on the window works as a
   reference without being catalogued. *Describe library for similar search...* prepares the whole

@@ -181,6 +181,12 @@ then `smart_results.structure`) and are deliberately independent of tempo: a loo
 passes and an analysed phrase passes neither. Both on adds no clause, so unclassified files stay
 visible; one on keeps only that category; both off keeps only the rows that are neither.
 
+`filter.categories` narrows the same way through `samples.ucs_category` (a UCS CatID), and a
+`category:` term resolves its name through the embedded `core/ucs/UcsCatalog` into CatIDs before the
+SQL runs. Those two columns are additive, so a catalog written by an older build has no such
+columns; `SampleRepository::hasUcsColumns` lets the Sound Design module stay hidden there instead of
+sorting by a column that is not present. See `docs/SOUND_DESIGN.md`.
+
 ## Catalog paths and separators
 
 Every catalog comparison is a string comparison, so a stored path uses the platform separator: the

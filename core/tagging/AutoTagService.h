@@ -43,6 +43,11 @@ public:
     bool takeResult(AutoTagResult&);
     AutoTagApplyResult applyResult() const;
     bool waitUntilFinished(int timeoutMs) { return waitForThreadToExit(timeoutMs); }
+    // Sound Design: while on, a file with a non-musical UCS category gets that category's tag
+    // instead of an instrument tag. The category comes from the catalog or, when the metadata pass
+    // has not run yet, from the name and path.
+    void setCategoryTagging(bool enabled) { categoryTagging = enabled; }
+    bool categoryTaggingEnabled() const { return categoryTagging; }
     // Called on the worker after each checked sample, so progress can be shown and a test can
     // stop preparation deterministically.
     std::function<void(const AutoTagProgress&)> onSample;
@@ -64,6 +69,7 @@ private:
     bool hasPrepared = false;
     AutoTagApplyResult applied;
     std::atomic<bool> cancelled { false };
+    std::atomic<bool> categoryTagging { false };
     bool begin(Job, const juce::String& message);
     void prepare();
     void apply();

@@ -51,6 +51,15 @@ AdaptiveClassifier& AcousticClassifierService::getSharedAdaptiveClassifier()
     return classifier;
 }
 
+std::vector<float> AcousticClassifierService::featureVector(const juce::AudioBuffer<float>& buffer,
+                                                            double sampleRate)
+{
+    if (buffer.getNumSamples() <= 0 || sampleRate <= 0.0) return {};
+    const auto vector = FeatureExtractorV2::extract(buffer, sampleRate);
+    if (vector.ok()) return vector.values;
+    return AdaptiveClassifier::extractFeatures(buffer, sampleRate);
+}
+
 std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
     const juce::AudioBuffer<float>& buffer,
     double sampleRate,

@@ -2,6 +2,7 @@
 #include "core/smart/AcousticClassifierService.h"
 #include "core/dsp/AnalysisAudio.h"
 #include "core/dsp/FeatureExtractorV2.h"
+#include "core/ucs/UcsInference.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -177,6 +178,10 @@ void AutoTagService::prepare()
         return;
     }
     const auto options = optionsFromRepository(repo);
+    // One query for the whole scope; a file whose metadata pass has not run yet still offers a
+    // category from its name and folder, so AutoTag works right after the module is switched on.
+    std::map<int64_t, juce::String> categories;
+    if (categoryTagging) categories = repo.ucsCategories(ids);
     AutoTagResult result;
     result.scope = folderScope ? folder : juce::String("selected files");
     for (auto id : ids)
@@ -205,6 +210,14 @@ void AutoTagService::prepare()
             input.filePath = record->filePath;
             input.candidates = repo.smartCandidates(id);
             input.result = repo.smartResult(id);
+            input.soundDesignEnabled = categoryTagging;
+            if (categoryTagging)
+            {
+                const auto stored = categories.find(id);
+                input.ucsCategory = stored != categories.end() ? stored->second : juce::String();
+                if (input.ucsCategory.isEmpty())
+                    input.ucsCategory = ucs::inferCategory(record->filePath).catId;
+            }
             const auto overrides = repo.smartOverrides(id);
             if (const auto found = overrides.find(SmartField::Type); found != overrides.end())
                 input.typeOverride = found->second;

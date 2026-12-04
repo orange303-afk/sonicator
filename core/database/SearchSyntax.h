@@ -17,6 +17,7 @@ enum class SearchKind
     GenreOnly,        // genre:house (manual or automatic genre, substring)
     NoteOnly,         // note:C4: sampler root note, excluding defaults
     TagOnly,          // tag:kick: a tag whose name contains the value
+    UcsCategory,      // category:foley: a UCS category, subcategory or CatID
     NameOnly,         // name:kick: the file name only, without the path
     AnyOf,            // kick|snare: any one of several plain words
     Compare,          // bpm:120-130, dur:<2, size:>10mb: a numeric field and a range

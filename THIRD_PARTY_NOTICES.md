@@ -107,6 +107,13 @@ used as references; they are not redistributed.
 All audio fixtures in `tests/fixtures/` are generated tones created for this project. The application
 icon and wordmark in `resources/branding/` are original artwork by the project author.
 
+## Category vocabulary
+
+The Sound Design module ships the Universal Category System v8.2.1 category table
+(`resources/ucs/ucs_v8.2.1.tsv`, generated into `core/ucs/UcsTable.inc`): 715 CatIDs across 82
+categories, published as a public-domain initiative at <https://universalcategorysystem.com>. Only the
+category, subcategory, CatID and short-form columns are included; explanations and synonyms are not.
+
 ## Training data
 
 The shipped global model is built from public audio datasets and from contributed records. Every

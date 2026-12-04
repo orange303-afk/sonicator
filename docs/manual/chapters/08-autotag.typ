@@ -23,6 +23,12 @@ The rule engine behind the type proposal is not machine learning, and the two pa
 are in the reason column: `filename token "snare"`, `manual Type override "kick"` or `learned from
 your own confirmed tags`. Nothing is written until *Apply selected*.
 
+When the Sound Design module is on and the file has a non-musical UCS category, the category is the
+classification: AutoTag proposes its tag — `Weapons`, `Footsteps`, `Robots`, `Designed` — instead of
+an instrument tag, with a reason that starts with `category`. A tag the catalog does not have yet is
+created with a colour when the reviewed proposals are applied. A file with no category, or one in
+the MUSICAL category, keeps the instrument behaviour.
+
 #data-table(
   header: ("Class", "Exact filename tokens (examples)"),
   widths: (1fr, 3.2fr),

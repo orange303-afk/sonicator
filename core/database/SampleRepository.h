@@ -400,6 +400,31 @@ public:
     void setContributionWatermark(int64_t);
     juce::StringArray builtinTagNames() const;
 
+    // Sound Design (UCS categories). A sample carries at most one CatID; the source says who wrote
+    // it. `manualClear` is a deliberate removal by a person: it stays as the source so a later
+    // file-name import cannot silently restore the value. Manual assignments always win; an import
+    // only fills rows whose source is `none`, `fileName` or `inferred`, and the automatic inference
+    // never replaces a CatID read from a UCS file name.
+    enum class UcsSource { none = 0, manual = 1, fileName = 2, manualClear = 3, inferred = 4 };
+    struct UcsWriteOutcome { int changed = 0, skipped = 0; bool cancelled = false; };
+    // One transaction, safe on a worker. `catId` is a CatID from the UCS table; an empty value with
+    // `manual` records a manual clear. Rows that are not in the catalog are skipped, never errors.
+    UcsWriteOutcome setUcsCategory(const std::vector<int64_t>& sampleIds, const juce::String& catId,
+                                   UcsSource source, const std::function<bool()>& isCancelled = {});
+    struct UcsPair { int64_t sampleId = 0; juce::String catId; };
+    // A file-name import reads a different CatID per row, so the plan arrives as pairs. The same
+    // precedence rule applies: a row a person assigned or deliberately cleared is never touched.
+    UcsWriteOutcome setUcsCategoryPairs(const std::vector<UcsPair>& pairs, UcsSource source,
+                                        const std::function<bool()>& isCancelled = {});
+    std::map<int64_t, juce::String> ucsCategories(const std::vector<int64_t>& sampleIds) const;
+    std::map<int64_t, int> ucsSources(const std::vector<int64_t>& sampleIds) const;
+    juce::String ucsCategory(int64_t sampleId) const;
+    int ucsSource(int64_t sampleId) const;
+    // True when this catalog carries the Sound Design columns. They are additive and only the
+    // application's catalog open creates them, so a plug-in that opens a catalog written by an
+    // older build must not sort or filter by a column that is not there yet.
+    bool hasUcsColumns() const;
+
     // Identity of the catalog this repository writes to. A background job captures it at start
     // and refuses to publish into a different catalog.
     juce::String catalogPath() const { return db.file().getFullPathName(); }

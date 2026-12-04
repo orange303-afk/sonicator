@@ -10,6 +10,8 @@
 #include "TonalCandidates.h"
 #include "WavMetadata.h"
 #include "core/dsp/AnalysisAudio.h"
+#include "core/ucs/UcsCatalog.h"
+#include "core/ucs/UcsModel.h"
 #include <algorithm>
 namespace sonicator {
 namespace {
@@ -259,9 +261,22 @@ bool SmartAnalysisService::takeQueued(int64_t& sampleId)
     queued.erase(sampleId);
     return true;
 }
+bool categoryDismissesType(const ucs::Suggestion& category, const juce::String& typeSource)
+{
+    if (! category.strong || category.catId.isEmpty()) return false;
+    const auto entry = ucs::Catalog::get().find(category.catId);
+    if (! entry || entry->category.equalsIgnoreCase("MUSICAL")) return false;
+    return typeSource == "user_adaptive" || typeSource == "global_adaptive"
+           || typeSource == "global_model" || typeSource == "dsp_acoustic"
+           || typeSource == "dsp" || typeSource == "ml_classifier"
+           || typeSource == "filename" || typeSource == "folder" || typeSource == "path";
+}
 SmartCollection SmartAnalysisService::collect(const SampleRecord& record, CancelCheck cancel)
 {
     SmartCollection out;
+    // Cheap and pure: the name and path are already read, and the module decides whether the value
+    // is ever written.
+    out.category = ucs::inferCategory(record.filePath);
     auto runExtractor = [&](const juce::String& source, auto&& extractor)
     {
         SmartExtraction extraction;
@@ -393,6 +408,11 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
 
         bool anyRan = false, anyError = false;
         juce::String dspError;
+
+        if (ucs::AudioModel::get().loaded())
+            out.category = ucs::inferCategory(
+                record.filePath,
+                AcousticClassifierService::featureVector(audio.buffer, audio.sampleRate));
 
         auto acousticCandidates = AcousticClassifierService::analyzeBuffer(
             audio.buffer, audio.sampleRate, file, out.candidates);
@@ -532,6 +552,18 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
         repo.markSmartError(sampleId, "extract-error", collection.error);
         return false;
     }
+    // A confident UCS category is evidence about the family of sound a file belongs to. A musical
+    // Type the name or an adaptive classifier only guessed at is then noise: a door slam is not a
+    // Lead. Explicit container metadata (a WAV smpl type, an RX2 category) is never dropped here,
+    // and neither is a person's override, which the resolver applies after this.
+    if (categoryInference && collection.category.strong && collection.category.catId.isNotEmpty())
+    {
+        std::erase_if(collection.candidates, [&](const SmartCandidate& candidate)
+        {
+            return candidate.field == SmartField::Type
+                   && categoryDismissesType(collection.category, candidate.source);
+        });
+    }
     SmartPublication publication;
     publication.sampleId = sampleId;
     publication.expectedRevision = revision;
@@ -555,6 +587,17 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
         }
         repo.markSmartError(sampleId, outcome.reason, "publication refused");
         return false;
+    }
+    // The category is written after the metadata publication, and the repository keeps a person's
+    // assignment or clear: this pass can only fill rows that are empty or were inferred earlier.
+    if (categoryInference && collection.category.catId.isNotEmpty())
+    {
+        try
+        {
+            repo.setUcsCategoryPairs({ { sampleId, collection.category.catId } },
+                                     SampleRepository::UcsSource::inferred);
+        }
+        catch (...) {}
     }
     return true;
 }

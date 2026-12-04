@@ -12,7 +12,7 @@ struct Tag
     int sampleCount = 0;
 };
 enum class LibrarySort { Name, Format, Duration, Rate, Channels, Status, Type, Bpm, Key, Genre,
-                         Size, Created };
+                         Size, Created, Category };
 struct LibraryFilter
 {
     juce::String text;
@@ -34,6 +34,9 @@ struct LibraryFilter
     // empty mode mean "every key".
     int keyTonic = -1;
     juce::String keyMode;
+    // Sound Design: UCS CatIDs, empty meaning every category. The Sound Design module fills this
+    // from its chip; a `category:` search term narrows the same column from the search field.
+    std::vector<juce::String> categories;
     bool showIgnored = false; // reveal rows hidden by ignored_paths; a view toggle, not a filter
     juce::String duplicateHash; // show every member of this byte-identical group
     // Find similar: an explicit, ordered result set shown in the main table. `similarView` is the
@@ -53,6 +56,7 @@ struct LibraryFilter
             || starredOnly || hideDuplicates || hideEmpty || ignoreSymlinks
             || ! showLoops || ! showOneShots || ! types.empty()
             || bpmMin > 0.0 || bpmMax > 0.0 || keyTonic >= 0 || keyMode.isNotEmpty()
+            || ! categories.empty()
             || duplicateHash.isNotEmpty() || similarView;
     }
 };

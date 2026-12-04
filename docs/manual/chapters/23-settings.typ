@@ -87,10 +87,25 @@ single divider restores only that panel.
 This page selects the output device and, for MIDI Preview, the input devices. The application opens no
 microphone input. The plug-in has no device page at all: the host owns the device.
 
-#section("Hotkeys and Plugins")
+#section("Plugins")
 
-*Hotkeys* is the command browser described in chapter 24. *Plugins* is a placeholder for user
-components and has no effect in this build. Neither page changes what the library contains.
+*Plugins* lists the modules this build ships and switches them on or off. A module adds a capability
+to the application itself: a classification, a command or a readable format. Nothing is installed from
+outside in this build, and no third-party code runs.
+
+*Sound Design categories* is the first module and is off by default. Switched on, it adds a
+*CATEGORY* column, a *Category* filter and the `category:` search term, and uses the Universal
+Category System vocabulary (FOLEY, FOOTSTEPS, WEAPONS, AMB and so on). Assign a category from a
+sample's context menu, *Category → subcategory*; *Clear category* removes it. A UCS file name such
+as `FEETHmn_Footsteps-Concrete_01.wav` can be read with *Import category from file names* in the
+same menu or in a folder's menu: only a CatID the vocabulary knows is accepted, and a category you
+assigned by hand is never replaced by an import. Switching the module off hides those controls and
+drops the active category filter; the categories you assigned stay in the catalog and return when it
+is switched on again.
+
+#section("Hotkeys")
+
+*Hotkeys* is the command browser described in chapter 24.
 
 #section("Update check")
 
