@@ -263,7 +263,7 @@ bool SmartAnalysisService::takeQueued(int64_t& sampleId)
 }
 bool categoryDismissesType(const ucs::Suggestion& category, const juce::String& typeSource)
 {
-    if (! category.strong || category.catId.isEmpty()) return false;
+    if (category.catId.isEmpty()) return false;
     const auto entry = ucs::Catalog::get().find(category.catId);
     if (! entry || entry->category.equalsIgnoreCase("MUSICAL")) return false;
     return typeSource == "user_adaptive" || typeSource == "global_adaptive"
@@ -552,17 +552,33 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
         repo.markSmartError(sampleId, "extract-error", collection.error);
         return false;
     }
-    // A confident UCS category is evidence about the family of sound a file belongs to. A musical
-    // Type the name or an adaptive classifier only guessed at is then noise: a door slam is not a
-    // Lead. Explicit container metadata (a WAV smpl type, an RX2 category) is never dropped here,
-    // and neither is a person's override, which the resolver applies after this.
-    if (categoryInference && collection.category.strong && collection.category.catId.isNotEmpty())
+    // A UCS category is evidence about the family of sound a file belongs to. With the Sound Design
+    // module on, such a file is an effect, not an instrument that resembles one: a door slam keeps
+    // its category and is typed FX. The old automatic guesses (name, adaptive, acoustic) are
+    // removed; explicit container metadata keeps its type through the resolver's priority, and a
+    // person's override is applied afterwards.
+    if (categoryInference && collection.category.catId.isNotEmpty())
     {
-        std::erase_if(collection.candidates, [&](const SmartCandidate& candidate)
+        const auto entry = ucs::Catalog::get().find(collection.category.catId);
+        if (entry && ! entry->category.equalsIgnoreCase("MUSICAL"))
         {
-            return candidate.field == SmartField::Type
-                   && categoryDismissesType(collection.category, candidate.source);
-        });
+            std::erase_if(collection.candidates, [&](const SmartCandidate& candidate)
+            {
+                return candidate.field == SmartField::Type
+                       && categoryDismissesType(collection.category, candidate.source);
+            });
+            SmartCandidate fx;
+            fx.field = SmartField::Type;
+            fx.source = "ucs";
+            fx.textValue = "FX";
+            fx.detail = "category " + entry->category;
+            fx.status = CandidateStatus::Valid;
+            fx.extractorId = "ucs";
+            fx.extractorVersion = smartExtractorsVersion;
+            fx.rawValue = fx.textValue;
+            fx.limitation = "sound design category " + entry->category;
+            collection.candidates.push_back(std::move(fx));
+        }
     }
     SmartPublication publication;
     publication.sampleId = sampleId;

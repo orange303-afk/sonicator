@@ -491,6 +491,7 @@ juce::String smartSourceGroup(const juce::String& source)
 {
     if (source == "user_adaptive" || source == "global_adaptive" || source == "global_model") return "adaptive";
     if (source == "filename" || source == "folder" || source == "path") return "name";
+    if (source == "ucs") return "category";
     if (source == "asd_warp") return "sidecar";
     if (source == "dsp" || source == "dsp_acoustic" || source == "ml_classifier") return "dsp";
     if (source == "override") return "override";

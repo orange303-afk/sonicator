@@ -216,10 +216,10 @@ TEST_CASE("An ambiguous name stays unclassified instead of guessing", "[ucs][inf
     REQUIRE(ucs::inferCategory("D:/lib").catId.isEmpty());
     REQUIRE(ucs::inferCategory("").catId.isEmpty());
 }
-TEST_CASE("Only a strong, non-musical category dismisses an automatic Type", "[ucs][inference]")
+TEST_CASE("A non-musical category dismisses an automatic Type", "[ucs][inference]")
 {
-    ucs::Suggestion weak; weak.catId = "METLMisc"; weak.strong = false;
-    REQUIRE_FALSE(categoryDismissesType(weak, "user_adaptive"));
+    ucs::Suggestion category; category.catId = "METLMisc"; category.strong = false;
+    REQUIRE(categoryDismissesType(category, "user_adaptive"));
     ucs::Suggestion strong; strong.catId = "DSGNImpt"; strong.strong = true;
     REQUIRE(categoryDismissesType(strong, "user_adaptive"));
     REQUIRE(categoryDismissesType(strong, "filename"));
@@ -270,6 +270,14 @@ TEST_CASE("Smart metadata writes the inferred category only while the module is 
     REQUIRE(service.refreshSample(id));
     REQUIRE(repo.ucsCategory(id) == "FEETHmn");
     REQUIRE(repo.ucsSource(id) == (int) SampleRepository::UcsSource::inferred);
+    // A sound-design file is an effect, not an instrument: the Type reads FX and says where from.
+    const auto result = repo.smartResult(id);
+    REQUIRE(result.has_value());
+    if (result.has_value())
+    {
+        REQUIRE(result->type == "FX");
+        REQUIRE(result->typeSource == "ucs");
+    }
 }
 TEST_CASE("The sound fills a name the words cannot place", "[ucs][model][inference]")
 {

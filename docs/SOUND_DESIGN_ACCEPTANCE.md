@@ -11,7 +11,7 @@ Design: `docs/superpowers/specs/2026-12-03-plugins-and-sound-design-design.md`, 
 | `SonicatorTests "[ucs]"` (vocabulary, resolve, name reader, assignment, filter, sort index, import precedence, module default, column visibility, Settings row, inference from name/folder/alias, ambiguity, the dismissal rule, `inferred` precedence, the model artifact, the Smart-metadata path) | pass |
 | `SonicatorTests "[sort]"` (the CATEGORY sort uses `samples_ucs`) | pass |
 | `SonicatorTests "[ui]"`, `"[settings]"`, `"[search]"` | pass |
-| Whole suite (1457 cases, Release) | pass, 9 platform skips |
+| Whole suite (1458 cases, Release) | pass, 9 platform skips |
 | Debug build of the application, the VST3 and Reasonicator | pass |
 
 No macOS build or manual listening was done for this stage.
@@ -48,10 +48,10 @@ No macOS build or manual listening was done for this stage.
     category that matches their folder, and a file whose name says `walk`, `horse`, `braam`,
     `impact`, `spell` or `whoosh` gains that subcategory. A category folder with no subcategory
     clue reads `… / Misc`. Files with unrelated names stay empty instead of guessing.
-12. **The wrong musical Type goes away.** Files that were classified `Lead`, `Pad` or `Drum Loop` by
-    the adaptive classifier and now carry a confident non-musical category show an empty Type; a
-    Type read from container metadata or set by hand is kept, and a file the inference places in
-    MUSICAL keeps its musical Type.
+12. **The wrong musical Type is replaced by FX.** Files that were classified `Lead`, `Pad` or
+    `Drum Loop` by the adaptive classifier and now carry a non-musical category read `FX` in the
+    Type column; a Type read from container metadata or set by hand is kept, and a file the
+    inference places in MUSICAL keeps its musical Type.
 13. **The sound fills a neutral name.** A file whose name and folder say nothing (a `_generated`
     name) may still gain a category from the acoustic model when the sound is one the model was
     measured on (voices, animals, weather, water, alarms, bells, explosions, motors). The reason is

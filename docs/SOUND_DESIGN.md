@@ -81,10 +81,11 @@ Text inference is cheap and runs with the metadata pass; the sound is read from 
 already decodes, so it costs one feature extraction and no extra file read. Nothing is written while
 the module is off.
 
-A confident, non-musical category also **dismisses an automatic musical Type**: a door slam the
-adaptive classifier called Lead keeps its category and loses the guessed Type. Container metadata
-(a WAV `smpl` type, an RX2 category) and a person's override are never dismissed, and a MUSICAL
-category leaves the Type alone.
+A file with a non-musical category is **typed FX**: a door slam keeps its category and stops
+looking like a Lead or a Pad. The automatic musical guesses (name, adaptive classifier, acoustic
+rules) are removed and an `FX` Type from the category takes their place; container metadata (a WAV
+`smpl` type, an RX2 category) still wins through the resolver's priority, and a person's override is
+applied afterwards. A MUSICAL category leaves the instrument Type alone.
 
 **AutoTag follows the category.** With the module on, a file whose UCS category is non-musical gets
 that category's tag — `Weapons`, `Footsteps`, `Robots`, `Designed` — instead of an instrument tag the
