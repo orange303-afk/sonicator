@@ -13,6 +13,7 @@
 #include "ui/shell/Theme.h"
 #include "core/batch/BatchSources.h"
 #include "core/database/Database.h"
+#include "core/database/CollectionFilter.h"
 #include "core/database/SampleRepository.h"
 #include "core/dsp/BasicAnalyzer.h"
 #include "core/settings/AppSettings.h"
@@ -235,6 +236,14 @@ Seeded seedLibrary(const juce::File& root, TestDirectory& writer)
     setSmart("Vox_Chop_Ah.wav", SmartField::Type, "Vocal");
     setSmart("FX_Riser_02.wav", SmartField::Bpm, "128", 128);
     setSmart("FX_Riser_02.wav", SmartField::Structure, "one-shot");
+
+    // A saved collection for the sidebar plate and the workspace screenshot. The filter matches the
+    // kicks around 120 BPM, exactly the kind of shortcut a collection is for.
+    LibraryFilter kicks;
+    kicks.types = { "Kick" };
+    kicks.bpmMin = 110.0;
+    kicks.bpmMax = 130.0;
+    repo.createSavedCollection("Kick 120", serializeCollectionFilter(kicks));
     return s;
 }
 } // namespace manual
@@ -269,6 +278,14 @@ TEST_CASE("Manual plates render from the real components", "[.manual-shots]")
 
     // Plate 1: the workspace map, rendered at 2x for a landscape page.
     manual::capture(app, 2, "workspace.png");
+
+    // The saved-query section above Favorites, with its header and Save chip.
+    if (auto* list = findDescendantWithID(app, "collectionsList"))
+    {
+        auto area = app.getLocalArea(list, list->getLocalBounds()).expanded(6);
+        area.setTop(juce::jmax(0, area.getY() - 26));
+        manual::captureArea(app, area, 2, "collections.png");
+    }
 
     // Plate 2: the folder tree, open on a real subfolder.
     if (auto* tree = dynamic_cast<FolderTree*>(findDescendantWithID(app, "folderTree")))

@@ -6,7 +6,7 @@
   keywords: ("sample browser", "SONICATOR", "user manual"),
 )
 
-#let version = "0.5.0"
+#let version = "0.6.0"
 #let build-date = "December 2026"
 
 #show: book
@@ -48,7 +48,7 @@
     ],
     [
       *Built* \
-      #build-date · Typst · Manrope · application main at 44aeeab
+      #build-date · Typst · Manrope · application #version
     ],
   )
   #v(14pt)

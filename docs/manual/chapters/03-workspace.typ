@@ -5,7 +5,7 @@
   inthis: (
     [The header and the search field],
     [The library toolbar and its filters],
-    [The folder tree and Favorites],
+    [The folder tree, Collections and Favorites],
     [The table, the Analysis card and the preview band],
     [List and Cloud, and resizing the panels],
   ),
@@ -60,6 +60,19 @@ node.
 another catalog is open; it is a shortcut across catalogs, not a place where files are copied. The
 divider between the two trees can be dragged, and its height is remembered.
 
+#section("Collections")
+
+The *COLLECTIONS* section above Favorites holds saved searches. The *Save* chip stores the current
+search text, tag and Type/Category filters, the structure switches, BPM/key ranges, Starred, Hide
+empty and Ignore symlinks under a name. The same action is *LIBRARY -> Save current as collection...*.
+A click applies the collection to the whole catalog and clears the folder selection, because a
+collection is a query, not a copy of the current view. The right-click menu renames or deletes it.
+A new file that matches the query appears the next time the library is loaded; nothing is copied or
+moved. The folder, a duplicate group and a Find similar result are not part of a collection.
+
+#shot("/docs/manual/assets/collections.png", [Figure 3.3 — A saved collection in the sidebar. A click applies it to the library; the folder, a duplicate group and a Find similar result are not saved.], width: 100%)
+
+
 #section("The library table")
 
 Each row is one catalogued file. The columns are the sample name, Type, BPM, Key, Genre, Format,
@@ -73,7 +86,7 @@ Selecting a row loads it into the preview. Cmd-click (Ctrl-click on Windows) tog
 Shift-click selects a range. The bottom bar shows the full path of the selection and its metadata;
 with more than one row selected it shows the count instead.
 
-#shot("/docs/manual/assets/table.png", [Figure 3.3 — The table. The selected row carries an accent stripe. Tags are coloured dots with their names; the Status column reports analysis results, missing files and decode errors.])
+#shot("/docs/manual/assets/table.png", [Figure 3.4 — The table. The selected row carries an accent stripe. Tags are coloured dots with their names; the Status column reports analysis results, missing files and decode errors.])
 
 The `DUPLICATES` column shows `×N` when a file is byte-identical to others (same SHA-256 and size).
 Right-click a row and choose *Show all copies* to reveal the group. Nothing is deleted by grouping.
@@ -111,7 +124,7 @@ the standalone application.
   #v(4pt)
   #set text(size: 8.5pt, fill: muted)
   #set par(leading: 0.6em)
-  Figure 3.4 — The Analysis panel for a file with a manual key and tempo. Measured features stay separate from the smart metadata hero below them.
+  Figure 3.5 — The Analysis panel for a file with a manual key and tempo. Measured features stay separate from the smart metadata hero below them.
 ]
 
 For a multi-row selection the panel reports the count and the tags shared by the selection instead

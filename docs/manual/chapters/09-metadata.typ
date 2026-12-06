@@ -5,7 +5,8 @@
   inthis: (
     [Which values are smart, and which are measured],
     [The markers in the columns],
-    [Correcting Type, BPM and Genre],
+    [Correcting Type, Structure, BPM and Genre],
+    [When a BPM or key does not apply],
     [Tap BPM and the learned prototype],
     [Why some values stay unknown],
   ),
@@ -35,7 +36,7 @@ correction, and a rescan does not remove it.
     ("`*`", "A manual value is in effect."),
     ("`!`", "Sources disagree."),
     ("`~`", "Stale: a dependency or the analyzer version changed since the result."),
-    ("`edited unknown` / `n/a`", "You explicitly marked the value unknown or not applicable."),
+    ("`edited unknown` / `n/a`", "You marked the value unknown or not applicable, or the field does not apply: a one-shot has no automatic BPM, Foley has no automatic key or BPM."),
   ),
 )
 
@@ -54,6 +55,18 @@ Right-click a row and open *Type ▸*:
 A manual Type is never overwritten by AutoTag or by a later analysis. It is also the value that
 `type:` search and AutoTag use as the effective type.
 
+#section("Correcting Structure")
+
+Right-click a row and open *Structure*: *Loop*, *One-shot*, or *Reset structure override*. Structure
+is independent of Type: a loop can be a pad, a drum break or a bass phrase. The correction is stored
+as a manual override and survives reanalysis.
+
+Structure also decides whether an automatic BPM is applicable. A confirmed one-shot shows `n/a`
+for BPM even when its file name carries a pack tempo; set it to *Loop* and the stored automatic BPM
+becomes visible again, if the analysis found one. A Foley is still Foley after a Structure
+correction, so its key and BPM stay `n/a`. A manual BPM or key is never removed by this rule; the
+row then shows the manual value with `*`.
+
 #section("Correcting BPM")
 
 *BPM ▸* offers *Set BPM…* and *Clear manual BPM*. Values are limited to 20–300 BPM.
@@ -68,6 +81,8 @@ there is how it gains one — the `x2` and `/2` chips appear as soon as a number
 chips appear only when the file has a tempo; a step that
 would leave 20–300 BPM is shown disabled. *Tap BPM* works without a tempo too, for the same reason.
 
+A one-shot has no automatic BPM: the tempo in its name belongs to the pack, not to the hit. Foley - a Type of Foley or a UCS FOLEY category - has neither an automatic key nor an automatic BPM. `n/a` says the field does not apply; a manual value is still accepted and shown with `*`.
+
 A manual BPM wins over metadata and DSP. The automatic value remains visible in the stored result, so
 clearing the override brings it back. Half-time and double-time readings are marked ambiguous rather
 than forced to one number.
@@ -81,10 +96,26 @@ is not a Type: genre is its own field.
 
 #section("Structure and Pitch")
 
-Structure and Pitch are informational and appear in the selection bar. Structure is a probable
-`loop` or `one-shot`; for a rhythmic loop the DSP may add a BPM, but an ambiguous tempo is reported as
-such. Pitch is a one-shot estimate from the tonal pass, given as a MIDI note and cents when the file
-is harmonic enough; drums, chords and noise stay unknown.
+Structure and Pitch appear in the selection bar. Structure is a probable `loop` or `one-shot`; the
+row menu corrects it and the correction decides whether an automatic BPM applies, as described
+above. Pitch is a one-shot estimate from the tonal pass, given as a MIDI note and cents when the file
+is harmonic enough; drums, chords and noise stay unknown. Foley has no automatic key, and a
+one-shot's automatic BPM is not published; both rules are part of the analysis, not a display
+shortcut.
+
+#section("When a BPM or key does not apply")
+
+`n/a` is different from `?`. A question mark means the analysis looked and did not find a value; `n/a`
+means the value is not part of this class of sound:
+
+- a one-shot does not get an automatic BPM, because a tempo printed in its name is the tempo of the
+  pack, not of the hit;
+- Foley does not get an automatic key or BPM, because it is an effect rather than tonal material.
+
+A manual value is still allowed in both cases and is shown with `*`; the rule only stops the
+analysis from publishing a value on its own. Correcting Structure from One-shot to Loop makes a
+stored automatic BPM visible again. Correcting Type away from Foley makes the key and BPM applicable
+again, subject to the other Type rules.
 
 #section("Why values stay unknown")
 

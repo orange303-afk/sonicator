@@ -19,8 +19,8 @@
   rows: (
     ("Sample", "File name. The star at the left toggles the star."),
     ("Type", "Effective instrument/sound type, with markers for overrides and uncertainty (chapter 9)."),
-    ("BPM", "Effective tempo. `--` means not analyzed, `?` means analyzed but unknown, `*` means a manual value."),
-    ("Key", "Effective musical key: tonic and mode, or only a tonic when no mode is known."),
+    ("BPM", "Effective tempo. `--` means not analyzed, `?` means analyzed but unknown, `n/a` means the field does not apply (a one-shot or Foley), and `*` means a manual value."),
+    ("Key", "Effective musical key: tonic and mode, or only a tonic when no mode is known. Foley has no automatic key."),
     ("Genre", "Manual or automatic genre. A manual value is preferred; the Analysis panel names the source."),
     ("Category", "The UCS category, such as `FOLEY / Feet`. Only while the Sound Design module is on (chapter 23)."),
     ("Format", "Container extension, lower case."),
@@ -118,7 +118,7 @@ Right-click a row (or a multi-row selection) for the actions that apply to files
 - *Star* / *Unstar* — the same as the star column, for the whole selection.
 - *Tag ▸* — assign one tag to the selection. The first entries are the five most recently assigned
   tags in this catalog.
-- *Type ▸*, *BPM ▸*, *Genre ▸* — manual corrections.
+- *Type ▸*, *Structure ▸*, *BPM ▸*, *Genre ▸* — manual corrections. Structure also decides whether an automatic BPM applies.
 - *Analyze selected*, *AutoTag selected…*, *Reset tags…*.
 - *Split by silence…*, *Extract samples…* — chapter 13.
 - *Ignore* — hides the path from the library without removing its rows.
