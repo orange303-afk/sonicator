@@ -12,6 +12,7 @@
 #include "core/dsp/AnalysisAudio.h"
 #include "core/ucs/UcsCatalog.h"
 #include "core/ucs/UcsModel.h"
+#include "core/smart/SampleClass.h"
 #include <algorithm>
 namespace sonicator {
 namespace {
@@ -357,7 +358,7 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
         extraction.source = "dsp";
         extraction.extractorVersion = smartDspVersion;
         extraction.updatedAt = juce::Time::currentTimeMillis();
-        const auto metadataResolved = resolveSmart(out.candidates);
+        const auto metadataResolved = resolveSmart(out.candidates, {}, out.category.catId);
         const auto metadataType = (metadataResolved.typeState == SmartState::Resolved
                                    && metadataResolved.typeSource.isNotEmpty()
                                    && metadataResolved.typeSource != "path")
@@ -365,12 +366,17 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
         const auto metadataStructure = metadataResolved.structureState == SmartState::Resolved
                                            ? metadataResolved.structure : juce::String();
         const auto structureKey = metadataStructure.trim().toLowerCase().replace("_", "-");
-        const bool structureOneShot = structureKey == "one-shot" || structureKey == "oneshot";
+        const bool structureOneShot = structureKey == "one-shot" || structureKey == "oneshot"
+                                      || structureKey == "one shot";
         const bool needRhythm = needsRhythmAnalysis(out.candidates);
         const bool percussivePath = pathIsPercussive(record.filePath);
+        // A Foley effect has no musical key, and a one-shot's name may carry its pack's tempo
+        // rather than its own. The resolver enforces both; skipping the work here keeps the pass
+        // from measuring something the result will never publish.
+        const auto metadataClass = classifySample(metadataStructure, metadataType, out.category.catId);
         const bool needKey = ! hasValidKeyMetadata(out.candidates)
                              && ! typeIsDrum(metadataType) && ! percussivePath
-                             && ! structureOneShot;
+                             && ! structureOneShot && automaticKeyApplies(metadataClass);
         const bool pitchEligible = ! hasValidPitchOrRootMetadata(out.candidates)
                                    && typeAllowsPitch(metadataType) && ! percussivePath;
         // If the structure is unknown and the rhythm pass is not going to run, the file cannot be
@@ -436,7 +442,7 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
             else if (rhythm.status == "ok") anyRan = true;
         }
         // Resolve the structure and type again: the rhythm candidates may have settled them.
-        const auto resolved = resolveSmart(out.candidates);
+        const auto resolved = resolveSmart(out.candidates, {}, out.category.catId);
         const auto gatingType = resolved.typeState == SmartState::Resolved
                                     ? resolved.type : juce::String();
         const auto gatingStructure = resolved.structureState == SmartState::Resolved
@@ -583,6 +589,7 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
     SmartPublication publication;
     publication.sampleId = sampleId;
     publication.expectedRevision = revision;
+    publication.ucsCategory = collection.category.catId;
     publication.candidates = std::move(collection.candidates);
     publication.inputs = after;
     publication.extractions = std::move(collection.extractions);

@@ -199,3 +199,78 @@ TEST_CASE("An ambiguous DSP tempo yields to a valid metadata tempo", "[smart][re
     REQUIRE(result.bpm == Catch::Approx(128.0));
     REQUIRE(result.bpmState == SmartState::Resolved);
 }
+TEST_CASE("A one-shot has no automatic BPM but keeps its key", "[smart][resolver][applicability]")
+{
+    auto result = resolveSmart({ candidate(SmartField::Type, "filename", "kick"),
+                                 candidate(SmartField::Structure, "filename", "one-shot"),
+                                 candidate(SmartField::Bpm, "filename", {}, 128.0),
+                                 candidate(SmartField::Key, "filename", "C minor") });
+    REQUIRE_FALSE(result.hasBpm);
+    REQUIRE(result.bpmState == SmartState::NotApplicable);
+    REQUIRE(result.explanation.contains("not applicable to one-shot"));
+    // A tonal hit still has a key; the rule only removes the tempo.
+    REQUIRE(result.keyState == SmartState::Resolved);
+    REQUIRE(result.keyTonic == 0);
+}
+TEST_CASE("A manual BPM still applies to a one-shot", "[smart][resolver][applicability]")
+{
+    SmartOverrideMap overrides;
+    SmartOverride bpm; bpm.numericValue = 90.0;
+    overrides[SmartField::Bpm] = bpm;
+    auto result = resolveSmart({ candidate(SmartField::Structure, "filename", "one-shot"),
+                                 candidate(SmartField::Bpm, "filename", {}, 128.0) }, overrides);
+    REQUIRE(result.hasBpm);
+    REQUIRE(result.bpm == Catch::Approx(90.0));
+    REQUIRE(result.bpmOverride == OverrideState::Value);
+    // The automatic field still reports that its own value does not apply.
+    REQUIRE(result.bpmState == SmartState::NotApplicable);
+}
+TEST_CASE("Foley has no automatic key or BPM", "[smart][resolver][applicability]")
+{
+    auto result = resolveSmart({ candidate(SmartField::Type, "filename", "Foley"),
+                                 candidate(SmartField::Structure, "filename", "loop"),
+                                 candidate(SmartField::Bpm, "filename", {}, 120.0),
+                                 candidate(SmartField::Key, "filename", "C minor") });
+    REQUIRE_FALSE(result.hasBpm);
+    REQUIRE(result.bpmState == SmartState::NotApplicable);
+    REQUIRE(result.keyTonic == -1);
+    REQUIRE(result.keyMode.isEmpty());
+    REQUIRE(result.keyState == SmartState::NotApplicable);
+    REQUIRE(result.explanation.contains("not applicable to foley"));
+}
+TEST_CASE("A UCS FOLEY category is foley even when the Type is FX", "[smart][resolver][applicability]")
+{
+    auto result = resolveSmart({ candidate(SmartField::Type, "ucs", "FX"),
+                                 candidate(SmartField::Structure, "filename", "one-shot"),
+                                 candidate(SmartField::Bpm, "filename", {}, 120.0),
+                                 candidate(SmartField::Key, "filename", "D minor") },
+                               {}, "FOLYFeet");
+    REQUIRE_FALSE(result.hasBpm);
+    REQUIRE(result.bpmState == SmartState::NotApplicable);
+    REQUIRE(result.keyState == SmartState::NotApplicable);
+}
+TEST_CASE("Manual key and BPM still apply to foley", "[smart][resolver][applicability]")
+{
+    SmartOverrideMap overrides;
+    SmartOverride bpm; bpm.numericValue = 100.0;
+    SmartOverride key; key.textValue = "D minor";
+    overrides[SmartField::Bpm] = bpm;
+    overrides[SmartField::Key] = key;
+    auto result = resolveSmart({ candidate(SmartField::Type, "filename", "Foley"),
+                                 candidate(SmartField::Structure, "filename", "one-shot"),
+                                 candidate(SmartField::Bpm, "filename", {}, 120.0) },
+                               overrides, "FOLYFeet");
+    REQUIRE(result.hasBpm);
+    REQUIRE(result.bpm == Catch::Approx(100.0));
+    REQUIRE(result.keyTonic == 2);
+    REQUIRE(result.keyMode == "minor");
+}
+TEST_CASE("A phrase is tempo-bearing like a loop", "[smart][resolver][applicability]")
+{
+    auto result = resolveSmart({ candidate(SmartField::Structure, "filename", "phrase"),
+                                 candidate(SmartField::Bpm, "filename", {}, 120.0),
+                                 candidate(SmartField::Key, "filename", "A minor") });
+    REQUIRE(result.hasBpm);
+    REQUIRE(result.bpmState == SmartState::Resolved);
+    REQUIRE(result.keyState == SmartState::Resolved);
+}

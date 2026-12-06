@@ -2899,7 +2899,10 @@ void MainComponent::updateSelectionStatus(const SampleRecord& r)
                 value = d.hasBpm ? (std::abs(d.bpm - std::round(d.bpm)) < 0.05
                                         ? juce::String((int) std::round(d.bpm))
                                         : juce::String(d.bpm, 1))
-                                 : (d.pipelineState == SmartPipelineState::NotAnalyzed ? "--" : "?");
+                                 : (d.bpmState == SmartState::NotApplicable
+                                    || d.bpmState == SmartState::Unsupported)
+                                       ? juce::String("n/a")
+                                       : (d.pipelineState == SmartPipelineState::NotAnalyzed ? "--" : "?");
                 if (d.bpmOverride == OverrideState::Value) value += " (manual)";
                 else if (d.bpmOverride == OverrideState::Unknown) value = "manual: unknown";
                 else if (d.bpmOverride == OverrideState::NotApplicable) value = "manual: n/a";
@@ -2908,7 +2911,11 @@ void MainComponent::updateSelectionStatus(const SampleRecord& r)
             }
             else
             {
-                value = d.key.isNotEmpty() ? d.key : (d.pipelineState == SmartPipelineState::NotAnalyzed ? "--" : "?");
+                value = d.key.isNotEmpty() ? d.key
+                        : (d.keyState == SmartState::NotApplicable
+                           || d.keyState == SmartState::Unsupported)
+                              ? juce::String("n/a")
+                              : (d.pipelineState == SmartPipelineState::NotAnalyzed ? "--" : "?");
                 if (d.keyOverride == OverrideState::Value) value += " (manual)";
                 else if (d.keyOverride == OverrideState::Unknown) value = "manual: unknown";
                 else if (d.keyOverride == OverrideState::NotApplicable) value = "manual: n/a";
@@ -3225,7 +3232,9 @@ AnalysisContent MainComponent::analysisFor(const SampleRecord& r) const
         if (found != displays.end())
         {
             const auto& d = found->second;
-            card.key = d.key.isNotEmpty() ? d.key : juce::String("--");
+            card.key = d.key.isNotEmpty() ? d.key
+                     : d.keyState == SmartState::NotApplicable ? juce::String("n/a")
+                                                               : juce::String("--");
             // The hero always has a tempo field to aim at: a file without one reads "n/a" and the
             // double-click there is how it gains one.
             card.bpm = d.hasBpm ? juce::String(d.bpm, d.bpm >= 100.0 ? 0 : 1) : juce::String("n/a");

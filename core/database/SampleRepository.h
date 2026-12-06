@@ -52,6 +52,9 @@ struct SmartPublication
     std::vector<SmartCandidate> candidates;
     std::vector<SmartInput> inputs;
     std::vector<SmartExtraction> extractions;
+    // The UCS CatID this pass inferred, if any. The category column is written after the result,
+    // so the resolver receives it here rather than reading a value that is still the old one.
+    juce::String ucsCategory;
     int extractorVersion = smartExtractorsVersion;
     int resolverVersion = smartResolverVersion;
     int dspVersion = smartDspVersion;

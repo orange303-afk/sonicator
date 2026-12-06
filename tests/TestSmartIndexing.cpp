@@ -266,7 +266,8 @@ TEST_CASE("A one-shot WAV gets a structure but no DSP tempo", "[smart][service][
     REQUIRE(result.structureSource == "dsp");
     REQUIRE(result.structure == "one-shot");
     REQUIRE_FALSE(result.hasBpm);
-    REQUIRE(result.bpmState == SmartState::Unknown);
+    // A one-shot may carry its pack's tempo in the name, but the field itself does not apply.
+    REQUIRE(result.bpmState == SmartState::NotApplicable);
 }
 
 namespace {

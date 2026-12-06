@@ -1,6 +1,7 @@
 #include "SmartResolver.h"
 #include "KeyNames.h"
 #include "NameHeuristics.h"
+#include "SampleClass.h"
 #include "GenreContextExtractor.h"
 #include <algorithm>
 #include <cmath>
@@ -498,7 +499,8 @@ juce::String smartSourceGroup(const juce::String& source)
     // Container metadata of one exporter is one evidence group, not several.
     return "container";
 }
-SmartResult resolveSmart(const std::vector<SmartCandidate>& candidates, const SmartOverrideMap& overrides)
+SmartResult resolveSmart(const std::vector<SmartCandidate>& candidates,
+                         const SmartOverrideMap& overrides, const juce::String& ucsCategory)
 {
     SmartResult out;
     resolveText(candidates, SmartField::Type, out.type, out.typeState, out.typeSource, out.explanation, "type");
@@ -516,6 +518,47 @@ SmartResult resolveSmart(const std::vector<SmartCandidate>& candidates, const Sm
     applyOverride(overrides, SmartField::Pitch, out);
     applyOverride(overrides, SmartField::RootNote, out);
     applyOverride(overrides, SmartField::Genre, out);
+    // Applicability is decided last, on the effective Structure/Type (so a hand-corrected value
+    // counts) and on the UCS category (a FOLEY effect stays foley even when its Type is FX). A
+    // manual value is the person's own statement about this file and is never suppressed; the
+    // rule governs what the analysis may publish on its own.
+    const auto kind = classifySample(out.structure, out.type, ucsCategory);
+    const auto label = sampleClassKey(kind);
+    if (! automaticBpmApplies(kind))
+    {
+        const bool hadAutomatic = out.bpmSource != "override"
+            && (out.hasBpm || out.bpmState == SmartState::Resolved
+                || out.bpmState == SmartState::Ambiguous
+                || out.bpmState == SmartState::Conflicting);
+        if (hadAutomatic)
+            out.explanation += (out.explanation.isEmpty() ? "" : " ")
+                + juce::String("bpm: not applicable to ") + label;
+        if (out.bpmOverride != OverrideState::Value)
+        {
+            out.bpm = 0;
+            out.hasBpm = false;
+            out.bpmSource.clear();
+        }
+        // The automatic answer is still "does not apply"; a manual value lives beside it.
+        out.bpmState = SmartState::NotApplicable;
+    }
+    if (! automaticKeyApplies(kind))
+    {
+        const bool hadAutomatic = out.keySource != "override"
+            && (out.keyTonic >= 0 || out.keyState == SmartState::Resolved
+                || out.keyState == SmartState::Ambiguous
+                || out.keyState == SmartState::Conflicting);
+        if (hadAutomatic)
+            out.explanation += (out.explanation.isEmpty() ? "" : " ")
+                + juce::String("key: not applicable to ") + label;
+        if (out.keyOverride != OverrideState::Value)
+        {
+            out.keyTonic = -1;
+            out.keyMode.clear();
+            out.keySource.clear();
+        }
+        out.keyState = SmartState::NotApplicable;
+    }
     return out;
 }
 } // namespace sonicator

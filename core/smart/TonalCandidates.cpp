@@ -13,7 +13,7 @@ bool usableNumber(const SmartCandidate& candidate)
 bool isOneShot(const juce::String& structure)
 {
     const auto value = structure.trim().toLowerCase().replace("_", "-");
-    return value == "one-shot" || value == "oneshot";
+    return value == "one-shot" || value == "oneshot" || value == "one shot";
 }
 } // namespace
 

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 #include "core/database/CatalogSchema.h"
 #include "core/database/SampleRepository.h"
 #include "core/smart/SmartResolver.h"
@@ -137,6 +138,124 @@ TEST_CASE("Deleting a sample removes its smart rows", "[smart][database]")
     rawExec(file, ("PRAGMA foreign_keys=ON; DELETE FROM samples WHERE id=" + juce::String(id) + ";").toRawUTF8());
     REQUIRE(repo.smartCandidates(id).empty());
     REQUIRE_FALSE(repo.smartResult(id).has_value());
+    file.deleteFile();
+}
+
+TEST_CASE("Applicability hides a one-shot's BPM and foley's key and BPM", "[smart][database][applicability]")
+{
+    TestDirectory t; Database db(t.dir.getChildFile("applicability.sqlite"));
+    SampleRepository repo(db); repo.createTables();
+    auto add = [&repo](const juce::String& name)
+    {
+        SampleRecord r; r.filePath = "/lib/" + name; r.fileName = name; r.fileHash = "h-" + name;
+        return repo.upsert(r);
+    };
+    auto publish = [&repo](int64_t id, const juce::String& type, const juce::String& structure,
+                           double bpm, const juce::String& key, const juce::String& category)
+    {
+        SmartPublication publication;
+        publication.sampleId = id;
+        publication.expectedRevision = repo.smartRevision(id);
+        publication.ucsCategory = category;
+        publication.candidates = { candidate(SmartField::Type, "filename", type, 0),
+                                   candidate(SmartField::Structure, "filename", structure, 0),
+                                   candidate(SmartField::Bpm, "filename", {}, bpm),
+                                   candidate(SmartField::Key, "filename", key, 0) };
+        publication.catalogPath = repo.catalogPath();
+        REQUIRE(repo.publishSmartAnalysis(publication).published);
+    };
+    const auto loop = add("loop.wav");
+    const auto shot = add("shot.wav");
+    const auto foley = add("foley.wav");
+    const auto category = add("category.wav");
+    REQUIRE(repo.setUcsCategory({ category }, "FOLYFeet",
+                                SampleRepository::UcsSource::manual).changed == 1);
+    publish(loop, "pad", "loop", 90, "A minor", {});
+    publish(shot, "kick", "one-shot", 128, "C minor", {});
+    publish(foley, "Foley", "loop", 120, "C minor", {});
+    publish(category, "FX", "loop", 120, "C minor", {});
+
+    auto displays = repo.smartDisplays({ loop, shot, foley, category });
+    REQUIRE(displays[loop].hasBpm);
+    REQUIRE(displays[loop].key == "A minor");
+    REQUIRE_FALSE(displays[shot].hasBpm);
+    REQUIRE(displays[shot].bpmState == SmartState::NotApplicable);
+    REQUIRE(displays[shot].key == "C minor"); // a tonal one-shot keeps its key
+    REQUIRE(displays[foley].bpmState == SmartState::NotApplicable);
+    REQUIRE(displays[foley].keyState == SmartState::NotApplicable);
+    REQUIRE(displays[foley].key.isEmpty());
+    REQUIRE(displays[category].bpmState == SmartState::NotApplicable);
+    REQUIRE(displays[category].keyState == SmartState::NotApplicable);
+
+    // The cached sort values agree with the cells: only the loop carries a tempo.
+    LibraryFilter byBpm;
+    byBpm.sort = LibrarySort::Bpm; byBpm.ascending = true;
+    const auto page = repo.query(byBpm, 10, 0);
+    REQUIRE(page.samples.size() == 4);
+    REQUIRE(page.samples.front().id == loop);
+
+    // A manual value is the person's own statement and stays effective.
+    SmartOverride manualBpm; manualBpm.numericValue = 90;
+    repo.setSmartOverride(shot, SmartField::Bpm, manualBpm);
+    SmartOverride manualKey; manualKey.textValue = "D minor";
+    repo.setSmartOverride(foley, SmartField::Key, manualKey);
+    displays = repo.smartDisplays({ loop, shot, foley, category });
+    REQUIRE(displays[shot].hasBpm);
+    REQUIRE(displays[shot].bpm == Catch::Approx(90.0));
+    REQUIRE(displays[foley].key == "D minor");
+}
+
+TEST_CASE("Cached sort values from older builds follow the applicability rule", "[smart][database][applicability]")
+{
+    auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getNonexistentChildFile("sonicator-smart-applicability", ".sqlite");
+    int64_t shot = 0, foley = 0;
+    {
+        Database db(file); SampleRepository repo(db); repo.createTables();
+        auto add = [&repo](const juce::String& name)
+        {
+            SampleRecord r; r.filePath = "/lib/" + name; r.fileName = name; r.fileHash = "h-" + name;
+            return repo.upsert(r);
+        };
+        shot = add("shot.wav");
+        foley = add("foley.wav");
+        auto legacy = [](const juce::String& type, const juce::String& structure)
+        {
+            SmartResult result;
+            result.type = type; result.typeState = SmartState::Resolved;
+            result.structure = structure; result.structureState = SmartState::Resolved;
+            result.bpm = 128.0; result.hasBpm = true; result.bpmState = SmartState::Resolved;
+            result.keyTonic = 0; result.keyMode = "minor"; result.keyState = SmartState::Resolved;
+            result.pipelineState = SmartPipelineState::Complete;
+            result.revision = 1;
+            result.extractorVersion = smartExtractorsVersion;
+            result.resolverVersion = smartResolverVersion;
+            result.dspVersion = smartDspVersion;
+            return result;
+        };
+        repo.setSmartResult(shot, legacy("kick", "one-shot"));
+        repo.setSmartResult(foley, legacy("foley", "loop"));
+        // setSmartResult writes the cached column the way the old build did.
+        REQUIRE(rawScalar(file, ("SELECT eff_bpm IS NULL FROM samples WHERE id="
+                                 + juce::String(shot) + ";").toRawUTF8()) == 0);
+        REQUIRE(rawScalar(file, ("SELECT eff_key_tonic IS NULL FROM samples WHERE id="
+                                 + juce::String(foley) + ";").toRawUTF8()) == 0);
+        rawExec(file, "DELETE FROM smart_meta WHERE key='field_applicability_v1';");
+    }
+    {
+        Database db(file); SampleRepository repo(db); repo.createTables();
+        REQUIRE(rawScalar(file, ("SELECT eff_bpm IS NULL FROM samples WHERE id="
+                                 + juce::String(shot) + ";").toRawUTF8()) == 1);
+        REQUIRE(rawScalar(file, ("SELECT eff_key_tonic IS NULL FROM samples WHERE id="
+                                 + juce::String(shot) + ";").toRawUTF8()) == 0);
+        REQUIRE(rawScalar(file, ("SELECT eff_bpm IS NULL FROM samples WHERE id="
+                                 + juce::String(foley) + ";").toRawUTF8()) == 1);
+        REQUIRE(rawScalar(file, ("SELECT eff_key_tonic IS NULL FROM samples WHERE id="
+                                 + juce::String(foley) + ";").toRawUTF8()) == 1);
+        const auto display = repo.smartDisplays({ shot })[shot];
+        REQUIRE_FALSE(display.hasBpm);
+        REQUIRE(display.bpmState == SmartState::NotApplicable);
+    }
     file.deleteFile();
 }
 

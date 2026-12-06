@@ -5,6 +5,7 @@
 #include "core/audio/StereoPair.h"
 #include "core/ucs/UcsCatalog.h"
 #include "core/smart/KeyNames.h"
+#include "core/smart/SampleClass.h"
 #include "core/smart/SmartResolver.h"
 #include "core/smart/GenreContextExtractor.h"
 #include "PathRelocation.h"
@@ -17,6 +18,20 @@ namespace sonicator {
 namespace {
 constexpr auto columns = "id,path,name,hash,format,error,size,modified,analyzed,duration,rate,bits,channels,version,peak,rms,centroid,rolloff,flatness,missing,starred,compatibility,container_path,disc_entry,disc_parent,disc_partner,disc_path,is_link,created";
 constexpr int schemaVersion = catalogSchemaVersion;
+// Defined with the other result writers. A changed category changes the sample's class, so the
+// stored result is resolved again: the cached sort values, the display and the match metadata then
+// agree with the cell. A sample without a smart result is left for the next analysis pass.
+SmartResult resolvedFromStored(sqlite3* h, int64_t sampleId, bool* found);
+void writeResult(sqlite3* h, int64_t sampleId, const SmartResult& r);
+void refreshCategoryEffectiveValues(sqlite3* h, int64_t sampleId)
+{
+    bool found = false;
+    auto result = resolvedFromStored(h, sampleId, &found);
+    if (! found) return;
+    result.revision += 1;
+    result.analyzedAt = juce::Time::currentTimeMillis();
+    writeResult(h, sampleId, result);
+}
 // Tag history started at schema 15 and must not follow later database bumps.
 constexpr int tagHistorySchemaVersion = 15;
 SampleRecord read(const detail::Statement& s)
@@ -244,6 +259,74 @@ juce::String effectiveStructureSql()
            " AND so.cleared=0 AND so.not_applicable=0)"
            " ELSE (SELECT lower(NULLIF(sr.structure,'')) FROM smart_results sr"
            " WHERE sr.sample_id=samples.id) END)";
+}
+// Applies the field-applicability rule to the cached sort values written before the rule existed.
+// The display already hides the value; this keeps sorting and numeric filters from matching a cell
+// nobody can see. Only rows that actually carry a value are collected, so the pass is small even on
+// a 350k catalog. A manual value is left alone, exactly as in the resolver.
+void clearInapplicableFieldValues(sqlite3* h)
+{
+    {
+        detail::Statement marker(h,
+            "SELECT value FROM smart_meta WHERE key='field_applicability_v1'");
+        if (marker.step() && marker.integer(0) != 0) return;
+    }
+    std::set<int64_t> bpmIds, keyIds;
+    auto collect = [h](const char* sql, std::set<int64_t>& target)
+    {
+        detail::Statement s(h, sql);
+        while (s.step()) target.insert(s.integer(0));
+    };
+    // A one-shot keeps the tempo of its pack in the name, not a tempo of its own. An explicit
+    // structure override decides instead of the stored value; a cleared one leaves neither class.
+    collect("SELECT sr.sample_id FROM smart_results sr WHERE sr.has_bpm=1"
+            " AND lower(sr.structure) IN ('one-shot','oneshot')"
+            " AND NOT EXISTS(SELECT 1 FROM smart_overrides so"
+            "   WHERE so.sample_id=sr.sample_id AND so.field='structure')", bpmIds);
+    collect("SELECT sample_id FROM smart_overrides WHERE field='structure' AND cleared=0"
+            " AND not_applicable=0 AND lower(text_value) IN ('one-shot','oneshot')", bpmIds);
+    // Foley has no tempo and no musical key. The UCS category is part of the class, so a file
+    // typed FX by the Sound Design module is still gated when its category is FOLEY.
+    collect("SELECT sr.sample_id FROM smart_results sr WHERE sr.has_bpm=1"
+            " AND lower(sr.type)='foley'"
+            " AND NOT EXISTS(SELECT 1 FROM smart_overrides so"
+            "   WHERE so.sample_id=sr.sample_id AND so.field='type')", bpmIds);
+    collect("SELECT sample_id FROM smart_overrides WHERE field='type' AND cleared=0"
+            " AND not_applicable=0 AND lower(text_value)='foley'", bpmIds);
+    collect("SELECT id FROM samples WHERE upper(coalesce(ucs_category,'')) LIKE 'FOLY%'"
+            " AND eff_bpm IS NOT NULL", bpmIds);
+    collect("SELECT sr.sample_id FROM smart_results sr"
+            " WHERE (sr.key_tonic>=0 OR sr.key_mode<>'') AND lower(sr.type)='foley'"
+            " AND NOT EXISTS(SELECT 1 FROM smart_overrides so"
+            "   WHERE so.sample_id=sr.sample_id AND so.field='type')", keyIds);
+    collect("SELECT sample_id FROM smart_overrides WHERE field='type' AND cleared=0"
+            " AND not_applicable=0 AND lower(text_value)='foley'", keyIds);
+    collect("SELECT id FROM samples WHERE upper(coalesce(ucs_category,'')) LIKE 'FOLY%'"
+            " AND (eff_key_tonic IS NOT NULL OR coalesce(eff_key_mode,'')<>'')", keyIds);
+    if (! bpmIds.empty())
+    {
+        detail::Statement update(h,
+            "UPDATE samples SET eff_bpm=NULL WHERE id=?"
+            " AND NOT EXISTS(SELECT 1 FROM smart_overrides so WHERE so.sample_id=samples.id"
+            "   AND so.field='bpm' AND so.cleared=0 AND so.not_applicable=0)");
+        for (const auto id : bpmIds)
+        {
+            update.reset(); update.integer(1, id); update.step();
+        }
+    }
+    if (! keyIds.empty())
+    {
+        detail::Statement update(h,
+            "UPDATE samples SET eff_key_tonic=NULL, eff_key_mode=NULL WHERE id=?"
+            " AND NOT EXISTS(SELECT 1 FROM smart_overrides so WHERE so.sample_id=samples.id"
+            "   AND so.field='key' AND so.cleared=0 AND so.not_applicable=0)");
+        for (const auto id : keyIds)
+        {
+            update.reset(); update.integer(1, id); update.step();
+        }
+    }
+    detail::exec(h, "INSERT OR REPLACE INTO smart_meta(key,value)"
+                    " VALUES('field_applicability_v1',1);");
 }
 juce::String orderBy(LibrarySort sort, bool ascending)
 {
@@ -1427,6 +1510,9 @@ void SampleRepository::createTables()
                  " WHERE f.origin IN ('user','approved') AND f.tag_history_schema >= "
                  + juce::String(tagHistorySchemaVersion) + ";").toRawUTF8());
         }
+        // The applicability rule is part of resolution now; cached sort values from older builds
+        // must agree with the cells the library shows. One small pass, marked for later startups.
+        clearInapplicableFieldValues(db.handle);
         // A catalog written on another system, or by a build that accepted '/' input, can hold
         // paths whose separator this machine's scopes cannot compare. One idempotent pass makes
         // them native; archive paths (disc_path and the disc entry fields) are not filesystem
@@ -3008,7 +3094,11 @@ SampleRepository::UcsWriteOutcome SampleRepository::setUcsCategory(
             update.integer(2, (int64_t) source);
             update.integer(3, id);
             update.step();
-            if (sqlite3_changes(db.handle) > 0) ++outcome.changed;
+            if (sqlite3_changes(db.handle) > 0)
+            {
+                ++outcome.changed;
+                refreshCategoryEffectiveValues(db.handle, id);
+            }
             else ++outcome.skipped;
         }
         detail::exec(db.handle, "COMMIT;");
@@ -3056,6 +3146,10 @@ SampleRepository::UcsWriteOutcome SampleRepository::setUcsCategoryPairs(
             update.step();
             if (sqlite3_changes(db.handle) > 0) ++outcome.changed;
             else ++outcome.skipped;
+            // Even a skipped pair may carry an inference the publication resolved with while the
+            // stored category is still an older, stronger one. Re-resolving from the stored row
+            // makes the result agree with the category the library actually shows.
+            refreshCategoryEffectiveValues(db.handle, pair.sampleId);
         }
         detail::exec(db.handle, "COMMIT;");
         return outcome;
@@ -3885,7 +3979,13 @@ SmartResult resolvedFromStored(sqlite3* h, int64_t sampleId, bool* found)
 {
     auto candidates = readCandidates(h, sampleId);
     auto overrides = readOverrides(h, sampleId);
-    auto result = resolveSmart(candidates, overrides);
+    juce::String category;
+    {
+        detail::Statement s(h, "SELECT ucs_category FROM samples WHERE id=?");
+        s.integer(1, sampleId);
+        if (s.step()) category = s.text(0);
+    }
+    auto result = resolveSmart(candidates, overrides, category);
     if (auto existing = readResult(h, sampleId))
     {
         *found = true;
@@ -3979,7 +4079,16 @@ SmartPublicationOutcome SampleRepository::publishSmartAnalysis(const SmartPublic
         }
         const auto candidates = publication.candidates;
         const auto overrides = readOverrides(db.handle, publication.sampleId);
-        auto result = resolveSmart(candidates, overrides);
+        // The inferred category is written after this publication, so the publication carries it.
+        // An existing category (manual or imported) is read when the pass inferred none.
+        juce::String category = publication.ucsCategory;
+        if (category.isEmpty())
+        {
+            detail::Statement s(db.handle, "SELECT ucs_category FROM samples WHERE id=?");
+            s.integer(1, publication.sampleId);
+            if (s.step()) category = s.text(0);
+        }
+        auto result = resolveSmart(candidates, overrides, category);
         result.revision = publication.expectedRevision + 1;
         result.generation = publication.generation > 0 ? publication.generation
                                                        : nextGeneration(db.handle);
@@ -4214,6 +4323,7 @@ std::map<int64_t, SmartDisplay> SampleRepository::smartDisplays(const std::vecto
     std::map<int64_t, SmartDisplay> out;
     if (sampleIds.empty()) return out;
     std::lock_guard lock(db.mutex);
+    std::map<int64_t, juce::String> categories;
     constexpr size_t chunkSize = 400;
     for (size_t start = 0; start < sampleIds.size(); start += chunkSize)
     {
@@ -4223,6 +4333,18 @@ std::map<int64_t, SmartDisplay> SampleRepository::smartDisplays(const std::vecto
         {
             if (i != start) placeholders += ",";
             placeholders += "?";
+        }
+        {
+            // The category is part of the class, and it lives on the samples row rather than in
+            // smart_results, so it is read here instead of being copied into every display.
+            detail::Statement cats(db.handle,
+                ("SELECT id,ucs_category FROM samples WHERE id IN (" + placeholders + ")").toRawUTF8());
+            for (size_t i = start; i < end; ++i) cats.integer((int) (i - start + 1), sampleIds[i]);
+            while (cats.step())
+            {
+                const auto category = cats.text(1);
+                if (category.isNotEmpty()) categories[cats.integer(0)] = category;
+            }
         }
         detail::Statement results(db.handle,
             ("SELECT sample_id,type,type_state,structure,structure_state,bpm,has_bpm,bpm_state,"
@@ -4329,6 +4451,26 @@ std::map<int64_t, SmartDisplay> SampleRepository::smartDisplays(const std::vecto
     }
     // Rows without a smart result still need a display entry with the default state.
     for (auto id : sampleIds) if (out.find(id) == out.end()) out[id] = {};
+    // Applicability is decided from the effective Structure/Type and the category, so a display
+    // written before the rule shows "n/a" without waiting for the next analysis pass. A manual
+    // value is the person's own statement and stays visible.
+    for (auto& [id, d] : out)
+    {
+        const auto found = categories.find(id);
+        const auto kind = classifySample(
+            d.structure, d.type, found != categories.end() ? found->second : juce::String());
+        if (d.bpmOverride == OverrideState::None && ! automaticBpmApplies(kind))
+        {
+            d.bpm = 0.0;
+            d.hasBpm = false;
+            d.bpmState = SmartState::NotApplicable;
+        }
+        if (d.keyOverride == OverrideState::None && ! automaticKeyApplies(kind))
+        {
+            d.key.clear();
+            d.keyState = SmartState::NotApplicable;
+        }
+    }
     return out;
 }
 void SampleRepository::setSmartInputs(int64_t sampleId, const std::vector<SmartInput>& inputs)

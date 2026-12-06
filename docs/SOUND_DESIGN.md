@@ -87,6 +87,10 @@ rules) are removed and an `FX` Type from the category takes their place; contain
 `smpl` type, an RX2 category) still wins through the resolver's priority, and a person's override is
 applied afterwards. A MUSICAL category leaves the instrument Type alone.
 
+A FOLEY category is also part of the foley class for field applicability: the analysis publishes no
+musical key and no BPM for it, and the library shows `n/a` in both columns. A person can still enter
+a value by hand. A one-shot has no automatic BPM either, whatever its type.
+
 **AutoTag follows the category.** With the module on, a file whose UCS category is non-musical gets
 that category's tag — `Weapons`, `Footsteps`, `Robots`, `Designed` — instead of an instrument tag the
 sound only resembles, and a missing category tag is created when the reviewed proposals are applied.

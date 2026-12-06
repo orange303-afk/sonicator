@@ -115,6 +115,14 @@ visible underneath, including when it is stale.
   their common spellings — so `pianoforte` or `bellboy` are not instruments.
 - DSP structure (`loop` / `one-shot`) is a normal text candidate. A name or container
   value with stronger priority wins, and disagreement is reported as `ambiguous`.
+- Applicability follows the resolved class. A one-shot has no automatic BPM: the tempo in
+  its name belongs to the pack, not to the hit. Foley — a Type of `Foley`, or a UCS `FOLEY`
+  category such as `FOLYFeet` — has neither an automatic key nor an automatic BPM. The class
+  comes from the effective Structure/Type, so a hand-corrected value counts, and a Foley stays
+  Foley by category even when the Sound Design module types it `FX`. A manual value is always
+  kept; the rule governs what the analysis may publish on its own. The library shows
+  `not_applicable` as `n/a`, and a one-time pass clears the cached sort values written before
+  the rule existed, so a hidden tempo or key never matches a numeric filter.
 - Variable tempo does not resolve to a single BPM.
 - Enharmonic keys (`C#` / `Db`) are not a conflict.
 - Relative major/minor (`C major` / `A minor`) is `ambiguous`, not equal values.
@@ -156,6 +164,10 @@ visible underneath, including when it is stale.
 - The shipped type model and how it merges with a person's own confirmations are measured on real
   libraries by `services/training/evaluate-shipped.mjs`; the numbers, the vocabulary gap and the
   open defects are in `docs/AUTODETECT.md` and `docs/AUTODETECT_HELDOUT.md`.
+- Applicability is a resolution-time and display-time rule, not a version bump: a catalog written
+  before it shows `n/a` immediately, while the stored automatic value it used to carry stays in
+  `smart_results` until the row is resolved again by an analysis, an override edit or a category
+  change. A manual value is never hidden.
 
 ## Library columns and selection bar
 
