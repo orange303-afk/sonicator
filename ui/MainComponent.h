@@ -213,8 +213,9 @@ public:
     // Restores one panel to its default and keeps the other sizes.
     void resetPanelSize(const juce::String& panelId);
     // EmbeddedDialogHost: an embedded window draws dialogs inside itself, so no host-owned
-    // top-level window can drift behind the DAW or close on the first click.
-    bool showEmbeddedDialog(std::unique_ptr<juce::Component> content) override;
+    // top-level window can drift behind the DAW or close on the first click. A refusal (the
+    // standalone app, which is not embedded) hands the dialog back for its own window.
+    std::unique_ptr<juce::Component> showEmbeddedDialog(std::unique_ptr<juce::Component> content) override;
 private:
     SonicatorLookAndFeel look;
     juce::Image logoWordmark;

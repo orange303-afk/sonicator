@@ -172,12 +172,15 @@ bool UpdateDialogContent::keyPressed(const juce::KeyPress& key)
 
 void showUpdateDialog(juce::Component& owner, const sonicator::updates::Release& release)
 {
-    auto content = std::make_unique<UpdateDialogContent>(release);
+    std::unique_ptr<juce::Component> content = std::make_unique<UpdateDialogContent>(release);
     if (auto* host = dialogs::embeddedHostFor(owner))
     {
         const auto size = dialogSizeFor(owner, true);
         content->setSize(size.x, size.y);
-        if (host->showEmbeddedDialog(std::move(content))) return;
+        // A host that refuses hands the dialog back for the window below; 0.6.0 moved it in
+        // regardless, so the standalone app lost the content and opened an empty window.
+        content = host->showEmbeddedDialog(std::move(content));
+        if (content == nullptr) return;
     }
 
     juce::DialogWindow::LaunchOptions options;

@@ -136,6 +136,12 @@ available. A failed or equal check stays silent, and the dialog waits for any op
 stacking on it. The plugin never checks. Nothing about the library, files or machine is sent.
 See `docs/PRIVACY.md`.
 
+`dialogs::EmbeddedDialogHost::showEmbeddedDialog` takes the dialog and returns an empty pointer only
+when it shows it inside itself. A host that declines returns the dialog, which the caller then gives
+to its own window; 0.6.0 moved the dialog in regardless and the standalone window, which declines,
+destroyed it and opened empty. The hand-over is the same for the update dialog, the alert and the
+prompt, and `tests/TestUpdateDialog.cpp` covers both answers.
+
 Typography is Manrope, embedded in the binary (`resources/fonts/`, SIL Open Font License): the four
 static faces are registered by `fonts::install()` at start-up, and the default LookAndFeel points the
 `<Sans-Serif>` placeholder at the family, so a font created from a size alone still follows it. All

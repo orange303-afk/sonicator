@@ -8197,9 +8197,9 @@ void MainComponent::closeEmbeddedSettings()
         if (safeHost != nullptr) delete safeHost.getComponent();
     });
 }
-bool MainComponent::showEmbeddedDialog(std::unique_ptr<juce::Component> content)
+std::unique_ptr<juce::Component> MainComponent::showEmbeddedDialog(std::unique_ptr<juce::Component> content)
 {
-    if (! embeddedUi || content == nullptr) return false;
+    if (! embeddedUi || content == nullptr) return content;
     // One dialog at a time: a second prompt replaces the first instead of stacking on top of it.
     if (embeddedDialogHost != nullptr) closeEmbeddedDialog();
     if (auto* dialog = dynamic_cast<dialogs::EmbeddedDialogContent*>(content.get()))
@@ -8226,7 +8226,7 @@ bool MainComponent::showEmbeddedDialog(std::unique_ptr<juce::Component> content)
         if (focused == nullptr || ! embeddedDialogHost->isParentOf(focused))
             embeddedDialogHost->grabKeyboardFocus();
     }
-    return true;
+    return nullptr;
 }
 void MainComponent::closeEmbeddedDialog()
 {

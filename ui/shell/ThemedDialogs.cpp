@@ -163,7 +163,7 @@ void showAlert(juce::Component& owner, const juce::String& title, const juce::St
             if (callback != nullptr) callback(result);
         };
         panel->setSize(420, panelHeight(false, message));
-        if (host->showEmbeddedDialog(std::move(panel))) return;
+        if (host->showEmbeddedDialog(std::move(panel)) == nullptr) return;
     }
 
     auto* window = new juce::AlertWindow(title, message, icon);
@@ -203,7 +203,7 @@ void showPrompt(juce::Component& owner, const juce::String& title, const juce::S
             callback(value);
         };
         panel->setSize(420, panelHeight(true, {}));
-        if (host->showEmbeddedDialog(std::move(panel))) return;
+        if (host->showEmbeddedDialog(std::move(panel)) == nullptr) return;
     }
 
     auto* window = new juce::AlertWindow(title, {}, juce::MessageBoxIconType::NoIcon);

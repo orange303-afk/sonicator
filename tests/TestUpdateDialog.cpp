@@ -61,6 +61,107 @@ TEST_CASE("Missing release notes still leave a downloadable update", "[updates][
     }
 }
 
+namespace
+{
+// Finds the update window a launch check opens: it is the top-level DialogWindow that carries the
+// dialog's own component id.
+juce::DialogWindow* findUpdateWindow()
+{
+    for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+        if (auto* window = dynamic_cast<juce::DialogWindow*>(juce::Desktop::getInstance().getComponent(i)))
+            if (window->findChildWithID("updateDialog") != nullptr)
+                return window;
+    return nullptr;
+}
+
+// The standalone app's window is an EmbeddedDialogHost that refuses to embed: it hands the dialog
+// back and the dialog has to open its own window with its content intact.
+class RefusingHost final : public juce::Component, public dialogs::EmbeddedDialogHost
+{
+public:
+    std::unique_ptr<juce::Component> showEmbeddedDialog(std::unique_ptr<juce::Component> dialog) override
+    {
+        ++refusals;
+        return dialog;
+    }
+    int refusals = 0;
+};
+
+class AcceptingHost final : public juce::Component, public dialogs::EmbeddedDialogHost
+{
+public:
+    std::unique_ptr<juce::Component> showEmbeddedDialog(std::unique_ptr<juce::Component> dialog) override
+    {
+        taken = std::move(dialog);
+        return nullptr;
+    }
+    std::unique_ptr<juce::Component> taken;
+};
+} // namespace
+
+TEST_CASE("A refused embedded update dialog still opens with its content", "[updates][ui]")
+{
+    SonicatorLookAndFeel look;
+    RefusingHost host;
+    host.setLookAndFeel(&look);
+    host.setSize(1280, 800);
+    juce::Component owner;
+    owner.setSize(1280, 800);
+    host.addAndMakeVisible(owner);
+
+    const auto release = releaseWithNotes("- The Cloud map follows the tag and type filter.\n");
+    showUpdateDialog(owner, release);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+
+    CHECK(host.refusals == 1);
+    auto* window = findUpdateWindow();
+    REQUIRE(window != nullptr);
+
+    // 0.6.0 handed the dialog to the refusing host, which deleted it, and then gave the window a
+    // null content component: a full-size window with an empty body.
+    CHECK(window->getWidth() == 560);
+    CHECK(window->getHeight() == 560);
+
+    auto* content = window->getContentComponent();
+    REQUIRE(content != nullptr);
+    CHECK(content->getWidth() > 500);
+    CHECK(content->getHeight() > 500);
+
+    auto* notes = content->findChildWithID("updateDialogNotes");
+    auto* download = content->findChildWithID("updateDialogDownload");
+    REQUIRE(notes != nullptr);
+    REQUIRE(download != nullptr);
+    CHECK(dynamic_cast<juce::TextEditor*>(notes)->getText() == release.notes.trimEnd());
+    CHECK(notes->getWidth() > 400);
+    CHECK(notes->getHeight() > 200);
+    CHECK(download->getBounds().getY() < content->getHeight());
+
+    juce::Image shot = content->createComponentSnapshot(content->getLocalBounds());
+    CHECK(shot.getWidth() > 500);
+
+    window->exitModalState(0);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+}
+
+TEST_CASE("An accepted embedded update dialog takes over and opens no window", "[updates][ui]")
+{
+    AcceptingHost host;
+    host.setSize(1280, 800);
+    juce::Component owner;
+    host.addAndMakeVisible(owner);
+
+    const auto release = releaseWithNotes("- Something changed.\n");
+    showUpdateDialog(owner, release);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+
+    REQUIRE(host.taken != nullptr);
+    CHECK(findUpdateWindow() == nullptr);
+    auto* notes = host.taken->findChildWithID("updateDialogNotes");
+    REQUIRE(notes != nullptr);
+    CHECK(dynamic_cast<juce::TextEditor*>(notes)->getText() == release.notes.trimEnd());
+    CHECK(host.taken->getWidth() > 0);
+}
+
 TEST_CASE("Long notes keep the buttons and the support links on screen", "[updates][ui]")
 {
     juce::String longNotes;

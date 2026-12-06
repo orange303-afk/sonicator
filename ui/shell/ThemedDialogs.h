@@ -20,9 +20,10 @@ class EmbeddedDialogHost
 {
 public:
     virtual ~EmbeddedDialogHost() = default;
-    // Takes ownership of the dialog. False means the host cannot show it and the caller falls
-    // back to an ordinary window.
-    virtual bool showEmbeddedDialog(std::unique_ptr<juce::Component> content) = 0;
+    // Takes the dialog when it can show it and returns an empty pointer. A refusal returns the
+    // dialog itself, which the caller shows in its own window: deleting it there would let the
+    // window open blank, which is how 0.6.0 shipped an empty update dialog.
+    virtual std::unique_ptr<juce::Component> showEmbeddedDialog(std::unique_ptr<juce::Component> content) = 0;
 };
 
 // The dialog the host takes over. It asks for removal through `onClose`, which the host sets.
