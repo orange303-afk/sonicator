@@ -260,6 +260,26 @@ formatted strings consume braces, so the guard is cmd's `if exist`.
 - Not covered by these runs: real DAW acceptance, Windows shell/icon checks and the clean-Mac
   install of the universal package — all still manual (see the lists above).
 
+### 0.6.0 release runs (2026-12-06)
+
+- **Release installers 47684180855**, `cc93466`, all four jobs **SUCCESS**: macOS universal PKG,
+  macOS 10.15 PKG (x86_64), Windows x64 MSI and Linux x86_64 (AppImage + `.deb`). The run also
+  installed and validated the macOS package, ran pluginval and auval, exercised the MSI lifecycle,
+  and ran the full Windows and Linux suites.
+- Artifacts downloaded into one release set; the universal, Catalina and Windows `.sha256` files
+  verified, the Linux packages were checked by the workflow and hashed locally for the release
+  manifest. Assembled assets: universal PKG 150 967 606 B, Catalina PKG 54 507 961 B, MSI
+  28 140 400 B, `.deb` 18 379 014 B, AppImage 21 830 136 B, manual 4 631 318 B.
+- Tag `v0.6.0` at `cc93466`; GitHub release `SONICATOR 0.6.0` published with exactly those six
+  assets. Gumroad: the six 0.6.0 files uploaded, the content page replaced with exactly six new
+  embeds, and the description gained a *Version 0.6.0* block with the release link.
+- Gumroad's S3 edge reset the large multipart parts on this network. A test `PUT` found a working
+  edge and a pinned local CONNECT proxy carried the CLI uploads; the workaround is recorded in
+  [RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md#publishing). A docs-only follow-up `920210b`
+  records it; the installers and tag remain at `cc93466`.
+- Not covered by these runs: real DAW acceptance, Windows shell/icon checks and the clean-Mac
+  install of the universal package - all still manual (see the lists above).
+
 ## Safety
 
 No local installation over the owner's app/plugins, live catalog modification, export cleanup,
