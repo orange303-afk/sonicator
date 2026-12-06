@@ -362,3 +362,13 @@ notes with `[System.IO.File]::ReadAllText` before building the release payload, 
 `422 … is not a string` with a 460 KB body. A `rerun-failed-jobs` call on the installer run rebuilds
 only the failed job and keeps the other three artifacts, which is the cheap fix for a runner that
 loses DNS at the pluginval download.
+
+A third trap cost the 0.6.0 run. Gumroad's S3 edge has several addresses, and on the owner's
+network some of them reset a multipart part while another serves it; the CLI retries and aborts,
+but a 100 MB part never gets through. A single test `PUT` of the first part to each resolved address
+(`curl --resolve gumroad.s3.amazonaws.com:443:<ip> ...`) identifies a working edge. A local CONNECT
+proxy pinned to that address, used through `HTTPS_PROXY`, lets the CLI finish every upload; the
+proxy only chooses the edge and does not change the file. `gumroad files upload` uses the same path
+and can test an address without touching the product page. The 0.6.0 run needed this for the
+universal PKG and the smaller installers; the manual and `.deb` happened to land on a working edge
+first.
