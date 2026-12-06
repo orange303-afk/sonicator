@@ -122,7 +122,9 @@ visible underneath, including when it is stale.
   Foley by category even when the Sound Design module types it `FX`. A manual value is always
   kept; the rule governs what the analysis may publish on its own. The library shows
   `not_applicable` as `n/a`, and a one-time pass clears the cached sort values written before
-  the rule existed, so a hidden tempo or key never matches a numeric filter.
+  the rule existed, so a hidden tempo or key never matches a numeric filter. The row menu's
+  `Structure ▸ Loop / One-shot / Reset structure override` writes the effective structure, so
+  correcting a one-shot to Loop makes its stored automatic BPM visible again.
 - Variable tempo does not resolve to a single BPM.
 - Enharmonic keys (`C#` / `Db`) are not a conflict.
 - Relative major/minor (`C major` / `A minor`) is `ambiguous`, not equal values.

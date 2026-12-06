@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "core/database/CatalogPaths.h"
+#include "core/database/CollectionFilter.h"
 #include "ui/shell/Motion.h"
 #include "core/audio/SonicatorFormats.h"
 #include "core/match/SourceMetadata.h"
@@ -969,6 +970,24 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     favoritesLabel.setComponentID("favoritesLabel"); favorites.setComponentID("favoritesTree");
     favoritesSplitter.setComponentID("favoritesSplitter");
     favoritesLabel.setVisible(false); favorites.setVisible(false); favoritesSplitter.setVisible(false);
+    addAndMakeVisible(collectionsLabel);
+    addAndMakeVisible(saveCollection);
+    addAndMakeVisible(collections);
+    collectionsLabel.setText("COLLECTIONS", juce::dontSendNotification);
+    collectionsLabel.setFont(fonts::font(11));
+    collectionsLabel.setColour(juce::Label::textColourId, theme::muted);
+    collectionsLabel.setComponentID("collectionsLabel");
+    saveCollection.setComponentID("saveCollection");
+    saveCollection.setTooltip("Save the current search and filters as a collection");
+    saveCollection.onClick = [this] { promptSaveSmartCollection(); };
+    collections.onSelect = [this](int64_t id) { applySmartCollection(id); };
+    collections.onContextMenu = [this](int64_t id, juce::Point<int> screenPosition)
+    {
+        showCollectionContextMenu(id, screenPosition);
+    };
+    collectionsLabel.setVisible(false);
+    saveCollection.setVisible(false);
+    collections.setVisible(false);
     favoritePanelHeight = embeddedUi ? appSettings.pluginLayout.favoritesHeight
                                     : appSettings.favoritesPanelHeight;
     favoritesSplitter.getHeight = [this] { return favoritePanelHeight; };
@@ -1130,6 +1149,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             menu.addItem(5, "Smart metadata");
             menu.addSeparator();
         }
+        menu.addItem(14, "Save current as collection...", ! filter.isSimilarView());
+        menu.addSeparator();
         menu.addItem(6, "Show ignored", true, filter.showIgnored);
         menu.addItem(8, "Ignore symlinks", true, filter.ignoreSymlinks);
         menu.addItem(9, "Show loops", true, filter.showLoops);
@@ -1165,6 +1186,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
                     case 11: safe->exitSimilarSearch(); break;
                     case 12: safe->chooseSimilarQueryFile(); break;
                     case 13: safe->toggleLibraryVectorPass(); break;
+                    case 14: safe->promptSaveSmartCollection(); break;
                     case 8: safe->setIgnoreSymlinks(! safe->filter.ignoreSymlinks); break;
                     case 9:
                         safe->filter.showLoops = ! safe->filter.showLoops;
@@ -2610,6 +2632,7 @@ void MainComponent::reloadLibrary()
         if (filter.similarView) updateSimilarCaption();
         allTags = readRepo->tags();
         updateTagControls();
+        refreshSmartCollections();
         rootsLabel.setText(readRepo->roots().isEmpty() ? "No sample folders yet.\n\nOriginal files stay untouched."
             : "FOLDERS\n\n" + readRepo->roots().joinIntoString("\n\n"),juce::dontSendNotification);
         updateSelectedTags();
@@ -6408,6 +6431,33 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
     typeMenu.addItem(9020, "Reset type override", anyTypeOverride);
     menu.addSubMenu("Type", typeMenu);
 
+    // Structure is independent of Type: a loop can be a pad or a drum break, and correcting the
+    // analysis here also decides whether an automatic BPM is applicable.
+    juce::String commonStructure;
+    bool haveCommonStructure = false, uniformStructure = true, anyStructureOverride = false;
+    for (const auto id : ids)
+    {
+        const auto it = displays.find(id);
+        if (it == displays.end()) continue;
+        if (it->second.structureOverride != OverrideState::None) anyStructureOverride = true;
+        if (! haveCommonStructure)
+        {
+            commonStructure = it->second.structure;
+            haveCommonStructure = true;
+        }
+        else if (! commonStructure.equalsIgnoreCase(it->second.structure))
+            uniformStructure = false;
+    }
+    juce::PopupMenu structureMenu;
+    structureMenu.addItem(27000, "Loop", true,
+                          uniformStructure && commonStructure.equalsIgnoreCase("loop"));
+    structureMenu.addItem(27001, "One-shot", true, uniformStructure
+                          && (commonStructure.equalsIgnoreCase("one-shot")
+                              || commonStructure.equalsIgnoreCase("oneshot")));
+    structureMenu.addSeparator();
+    structureMenu.addItem(27002, "Reset structure override", anyStructureOverride);
+    menu.addSubMenu("Structure", structureMenu);
+
     bool anyManualBpm = false;
     for (const auto id : ids)
     {
@@ -6725,7 +6775,21 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                         });
                     return;
                 }
-                if (result == 9020)
+                if (result == 27000 || result == 27001)
+                {
+                    safe->applyStructureOverride(ids, result == 27000 ? "loop" : "one-shot");
+                }
+                else if (result == 27002)
+                {
+                    if (safe->writeRepo == nullptr) return;
+                    for (const auto id : ids)
+                        safe->writeRepo->clearSmartOverride(id, SmartField::Structure);
+                    safe->reloadLibrary();
+                    safe->status.setText("Structure override reset for "
+                                             + juce::String((int) ids.size()) + " sample(s)",
+                                         juce::dontSendNotification);
+                }
+                else if (result == 9020)
                 {
                     for (auto id : ids)
                     {
@@ -6975,6 +7039,213 @@ void MainComponent::applyTypeOverride(const std::vector<int64_t>& ids,
 
     triggerAdaptiveLearning(ids);
     juce::ignoreUnused(files);
+}
+void MainComponent::applyStructureOverride(const std::vector<int64_t>& ids,
+                                           const juce::String& value)
+{
+    if (ids.empty() || writeRepo == nullptr) return;
+    SmartOverride overrideValue;
+    overrideValue.textValue = value;
+    try
+    {
+        for (const auto id : ids)
+            writeRepo->setSmartOverride(id, SmartField::Structure, overrideValue);
+    }
+    catch (const std::exception& error)
+    {
+        status.setText(juce::String::fromUTF8(error.what()), juce::dontSendNotification);
+        return;
+    }
+    reloadLibrary();
+    status.setText("Structure set to " + value + " for " + juce::String((int) ids.size())
+                       + " sample(s)", juce::dontSendNotification);
+}
+void MainComponent::refreshSmartCollections()
+{
+    const bool available = readRepo != nullptr && readRepo->hasSavedCollections();
+    collectionsLabel.setVisible(available);
+    saveCollection.setVisible(available);
+    if (! available)
+    {
+        collections.setEntries({});
+        collections.setVisible(false);
+        return;
+    }
+    std::vector<CollectionList::Entry> entries;
+    for (const auto& collection : readRepo->smartCollections())
+        entries.push_back({ collection.id, collection.name });
+    const bool hasEntries = ! entries.empty();
+    collections.setEntries(std::move(entries));
+    collections.setVisible(hasEntries);
+    saveCollection.setEnabled(! filter.isSimilarView());
+    resized();
+}
+void MainComponent::promptSaveSmartCollection()
+{
+    if (writeRepo == nullptr) return;
+    if (filter.isSimilarView())
+    {
+        status.setText("Leave the similar view before saving a collection",
+                       juce::dontSendNotification);
+        return;
+    }
+    if (! writeRepo->hasSavedCollections())
+    {
+        status.setText("Open the SONICATOR app once so it can create the collection table",
+                       juce::dontSendNotification);
+        return;
+    }
+    auto suggested = filter.text.trim();
+    if (suggested.isEmpty()) suggested = "Collection";
+    if (suggested.length() > 60) suggested = suggested.substring(0, 60);
+    auto safe = juce::Component::SafePointer<MainComponent>(this);
+    const auto catalogPath = dbPath;
+    dialogs::showPrompt(*this, "Save collection", "Collection name", suggested,
+        [safe, catalogPath](const juce::String& name)
+        {
+            if (safe == nullptr || safe->dbPath != catalogPath || safe->writeRepo == nullptr)
+                return;
+            const auto trimmed = name.trim();
+            if (trimmed.isEmpty())
+            {
+                safe->status.setText("A collection needs a name", juce::dontSendNotification);
+                return;
+            }
+            const auto id = safe->writeRepo->createSavedCollection(
+                trimmed, serializeCollectionFilter(safe->filter));
+            if (id <= 0)
+            {
+                safe->status.setText("A collection named \"" + trimmed + "\" already exists",
+                                     juce::dontSendNotification);
+                return;
+            }
+            safe->refreshSmartCollections();
+            safe->status.setText("Collection \"" + trimmed + "\" saved",
+                                 juce::dontSendNotification);
+        });
+}
+void MainComponent::applySmartCollection(int64_t id)
+{
+    if (readRepo == nullptr) return;
+    const auto all = readRepo->smartCollections();
+    const auto found = std::find_if(all.begin(), all.end(),
+        [id](const SavedCollection& collection) { return collection.id == id; });
+    if (found == all.end())
+    {
+        refreshSmartCollections();
+        return;
+    }
+    LibraryFilter loaded;
+    if (! deserializeCollectionFilter(found->filters, loaded))
+    {
+        status.setText("Collection \"" + found->name + "\" is unreadable",
+                       juce::dontSendNotification);
+        return;
+    }
+    // A collection is a query over the whole catalog. The folder, the duplicate group and a
+    // similarity result describe one moment; the view preferences stay as the person left them.
+    loaded.folder.clear();
+    loaded.showIgnored = filter.showIgnored;
+    loaded.hideDuplicates = filter.hideDuplicates;
+    loaded.duplicateHash.clear();
+    loaded.idOrder.clear();
+    loaded.similarView = false;
+    loaded.similarOrdered = false;
+    filter = std::move(loaded);
+    selectedFolder.clear();
+    folders.clearSelection();
+    search.setText(filter.text, false);
+    pendingSearch = filter.text;
+    lastSearchChange = juce::Time::getMillisecondCounter();
+    updateTypeFilterChip();
+    updateCategoryFilterChip();
+    pageOffset = 0;
+    reloadLibrary();
+    status.setText("Collection \"" + found->name + "\" applied", juce::dontSendNotification);
+}
+void MainComponent::showCollectionContextMenu(int64_t id, juce::Point<int> screenPosition)
+{
+    if (readRepo == nullptr) return;
+    const auto all = readRepo->smartCollections();
+    const auto found = std::find_if(all.begin(), all.end(),
+        [id](const SavedCollection& collection) { return collection.id == id; });
+    if (found == all.end()) return;
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&look);
+    menu.addItem(1, "Rename...");
+    menu.addItem(2, "Delete...");
+    auto safe = juce::Component::SafePointer<MainComponent>(this);
+    const auto catalogPath = dbPath;
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetScreenArea({ screenPosition.x, screenPosition.y, 1, 1 }),
+        [safe, id, catalogPath](int result)
+        {
+            if (safe == nullptr || safe->dbPath != catalogPath) return;
+            if (result == 1) safe->renameSmartCollectionPrompt(id);
+            else if (result == 2) safe->deleteSmartCollectionPrompt(id);
+        });
+}
+void MainComponent::renameSmartCollectionPrompt(int64_t id)
+{
+    if (readRepo == nullptr || writeRepo == nullptr) return;
+    const auto all = readRepo->smartCollections();
+    const auto found = std::find_if(all.begin(), all.end(),
+        [id](const SavedCollection& collection) { return collection.id == id; });
+    if (found == all.end()) return;
+    const auto initial = found->name;
+    auto safe = juce::Component::SafePointer<MainComponent>(this);
+    const auto catalogPath = dbPath;
+    dialogs::showPrompt(*this, "Rename collection", "Collection name", initial,
+        [safe, id, catalogPath](const juce::String& name)
+        {
+            if (safe == nullptr || safe->dbPath != catalogPath || safe->writeRepo == nullptr)
+                return;
+            const auto trimmed = name.trim();
+            if (trimmed.isEmpty())
+            {
+                safe->status.setText("A collection needs a name", juce::dontSendNotification);
+                return;
+            }
+            if (! safe->writeRepo->renameSavedCollection(id, trimmed))
+            {
+                safe->status.setText("A collection named \"" + trimmed + "\" already exists",
+                                     juce::dontSendNotification);
+                return;
+            }
+            safe->refreshSmartCollections();
+            safe->status.setText("Collection renamed to \"" + trimmed + "\"",
+                                 juce::dontSendNotification);
+        });
+}
+void MainComponent::deleteSmartCollectionPrompt(int64_t id)
+{
+    if (readRepo == nullptr || writeRepo == nullptr) return;
+    const auto all = readRepo->smartCollections();
+    const auto found = std::find_if(all.begin(), all.end(),
+        [id](const SavedCollection& collection) { return collection.id == id; });
+    if (found == all.end()) return;
+    const auto name = found->name;
+    auto safe = juce::Component::SafePointer<MainComponent>(this);
+    const auto catalogPath = dbPath;
+    dialogs::showAlert(*this, "Delete collection",
+        "Delete \"" + name + "\"? The samples and their metadata stay untouched.",
+        { { "Delete", 1 }, { "Cancel", 0 } },
+        [safe, id, name, catalogPath](int choice)
+        {
+            if (safe == nullptr || choice != 1 || safe->dbPath != catalogPath
+                || safe->writeRepo == nullptr)
+                return;
+            if (! safe->writeRepo->deleteSavedCollection(id))
+            {
+                safe->status.setText("Collection \"" + name + "\" could not be deleted",
+                                     juce::dontSendNotification);
+                safe->refreshSmartCollections();
+                return;
+            }
+            safe->refreshSmartCollections();
+            safe->status.setText("Collection \"" + name + "\" deleted",
+                                 juce::dontSendNotification);
+        });
 }
 void MainComponent::triggerAdaptiveLearning(const std::vector<int64_t>& ids)
 {
@@ -7498,6 +7769,8 @@ void MainComponent::lookAndFeelChanged()
     libraryHeading.setColour(juce::Label::textColourId,theme::muted);
     rootsLabel.setColour(juce::Label::textColourId,theme::muted);
     favoritesLabel.setColour(juce::Label::textColourId,theme::muted);
+    collectionsLabel.setColour(juce::Label::textColourId,theme::muted);
+    collections.lookAndFeelChanged();
     favoritesSplitter.repaint();
     status.setColour(juce::Label::textColourId,theme::muted);
     tagsLabel.setColour(juce::Label::textColourId,theme::muted);
@@ -8342,6 +8615,26 @@ void MainComponent::resized()
     layoutBounds.preview = preview.getBounds();
     auto sidebar = sidebarBounds.reduced(14,16);
     libraryMenu.setBounds(sidebar.removeFromTop(40)); sidebar.removeFromTop(16);
+    if (collectionsLabel.isVisible())
+    {
+        auto collectionsHeader = sidebar.removeFromTop(22);
+        saveCollection.setBounds(collectionsHeader.removeFromRight(46)
+                                     .withSizeKeepingCentre(46, 22));
+        collectionsHeader.removeFromRight(6);
+        collectionsLabel.setBounds(collectionsHeader);
+        if (collections.isVisible())
+        {
+            collections.setBounds(sidebar.removeFromTop(collections.preferredHeight()));
+            sidebar.removeFromTop(8);
+        }
+        else collections.setBounds({});
+    }
+    else
+    {
+        collectionsLabel.setBounds({});
+        saveCollection.setBounds({});
+        collections.setBounds({});
+    }
     if (favorites.isVisible() && ! appSettings.favoriteFolders.isEmpty())
     {
         const int maxHeight = juce::jmax(80, sidebar.getHeight() - 24);

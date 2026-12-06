@@ -3,6 +3,7 @@
 #include "ui/analysis/AnalysisCard.h"
 #include "ui/analysis/KeyBpmBlock.h"
 #include "ui/library/FileListPanel.h"
+#include "ui/library/CollectionList.h"
 #include "ui/library/SearchField.h"
 #include "ui/library/FolderTree.h"
 #include "ui/library/FolderIndexRunner.h"
@@ -233,6 +234,11 @@ private:
     FolderTree favorites;
     juce::Label favoritesLabel;
     FavoritesSplitter favoritesSplitter;
+    // Saved searches above Favorites. The list is hidden until one exists; the header and Save
+    // chip stay visible so the feature can be discovered and the first one created.
+    juce::Label collectionsLabel;
+    studio::Chip saveCollection { "Save", true };
+    CollectionList collections;
     int favoritePanelHeight = 200;
     juce::String selectedFolder;
     LibraryFilter filter;
@@ -552,6 +558,13 @@ private:
     void promptRenameFolder(const juce::String& path);
     void clearSampleSelection();
     void refreshFavorites();
+    void refreshSmartCollections();
+    void promptSaveSmartCollection();
+    void applySmartCollection(int64_t id);
+    void showCollectionContextMenu(int64_t id, juce::Point<int> screenPosition);
+    void renameSmartCollectionPrompt(int64_t id);
+    void deleteSmartCollectionPrompt(int64_t id);
+    void applyStructureOverride(const std::vector<int64_t>& ids, const juce::String& value);
     void toggleFavoriteFolder(const juce::String& path);
     bool isFavoriteFolder(const juce::String& path) const;
     bool isUnderFavoriteFolder(const juce::String& path) const;
