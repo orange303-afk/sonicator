@@ -280,8 +280,42 @@ formatted strings consume braces, so the guard is cmd's `if exist`.
 - Not covered by these runs: real DAW acceptance, Windows shell/icon checks and the clean-Mac
   install of the universal package - all still manual (see the lists above).
 
+### 0.6.1 release runs (2026-12-07)
+
+- **Fix first.** `tests/TestUpdateDialog.cpp` grew two cases: a host that declines the embedded
+  dialog must leave it to open a window with its notes and buttons, and a host that accepts it must
+  receive it with no second window. The refused case reproduces the 0.6.0 defect and failed before
+  the fix. The Windows Debug suite: 1473 cases, 1464 passed, 9 skipped, 287244 assertions.
+  Hand-checked on the owner's Windows machine at 125% DPI: a copy of the build reporting 0.5.0
+  opened the update window for `v0.6.0` with the tag, the notes and all four buttons.
+- **Release installers 47715634770**, `f6be284`, all four jobs **SUCCESS**: macOS universal PKG,
+  macOS 10.15 PKG (x86_64), Windows x64 MSI and Linux x86_64 (AppImage + `.deb`). Assembled assets,
+  each matching the workflow's checksum: universal PKG 150 966 977 B, Catalina PKG 54 507 785 B,
+  MSI 28 132 208 B (`ProductVersion 0.6.1` read back from the MSI), `.deb` 18 366 606 B, AppImage
+  21 826 040 B, manual 4 631 088 B. `source-commit.txt` reads `f6be2845110ef7cdbe6eb0286d8597ecd73c1d47`.
+- Tag `v0.6.1` at `f6be284`; GitHub release `SONICATOR 0.6.1` (id 471659729) published with exactly
+  those six assets. Gumroad: the six 0.6.1 files uploaded and downloaded again to compare SHA-256
+  with the local assets (all six identical), the content page replaced with exactly six new embeds
+  and no 0.6.0 or failed-attempt leftovers, and the description's version paragraph replaced with
+  *Version 0.6.1* and the new release link.
+- **Gumroad uploads.** This time `GODEBUG=http2client=0` (HTTP/1.1 in the Go CLI) landed the manual,
+  the universal PKG and two Linux packages on the first attempt, and the Catalina PKG, the MSI and
+  the AppImage after one to five retries; the earlier proxy was not needed. Recorded in
+  [RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md#publishing).
+- **CI on the same commits was red on macOS, unrelated to the source.** The `CI` run for the
+  docs-only `30dc4da` and for `f6be284` failed `macOS Debug` with a SIGSEGV in
+  `TestPlugin.cpp:125` (plugin editor layout) and, for `f6be284`, `macOS Release` additionally failed
+  `TestSpectralAnalysis.cpp:30` (`summary.failed == 0`). Both commits differ from the green
+  `cc93466` only by documentation or by the dialog change, which those tests do not reach, and the
+  same tests passed in the release workflow's Windows and Linux jobs and in the local Windows suite.
+  The macOS Debug and Release jobs are red on `main` and need a diagnosis on a real Mac.
+- Not covered by these runs: real DAW acceptance, Windows shell/icon checks, the clean-Mac install of
+  the universal package, and the macOS CI failure above - all still open (see the lists above).
+
 ## Safety
 
-No local installation over the owner's app/plugins, live catalog modification, export cleanup,
-global security change, tag or public release was performed. The owner authorized pushing the
-working branch and running GitHub Actions to build/test Windows.
+No local installation over the owner's app/plugins, live catalog modification, export cleanup or
+global security change was performed. Pushing `main`, tagging `v<version>` and publishing the GitHub
+release and the Gumroad product are authorised for each release by the owner (see
+[RELEASE_INSTALLERS.md](RELEASE_INSTALLERS.md#publication-gate)); the 0.6.1 run did exactly that and
+nothing else.

@@ -372,3 +372,11 @@ proxy only chooses the edge and does not change the file. `gumroad files upload`
 and can test an address without touching the product page. The 0.6.0 run needed this for the
 universal PKG and the smaller installers; the manual and `.deb` happened to land on a working edge
 first.
+
+The 0.6.1 run found the cause: the CLI is a Go program that uploads over HTTP/2, and the reset hits
+the multiplexed stream, not the address. `curl` sending plain HTTP/1.1 to the very same URL from the
+same Mac returned `200` on every resolved address and every part, while the CLI failed on all of
+them. `GODEBUG=http2client=0` keeps the CLI on HTTP/1.1 and most uploads then land first time; a
+part that still resets is one aborted connection, and a fresh attempt opens another, so retry each
+file a few times before reaching for the proxy. A failed attempt leaves no attachment behind — the
+product's file list grew by exactly the six files the successful runs added.
