@@ -13,12 +13,24 @@
 #include "core/tracker/TrackerSongRenderer.h"
 #include "core/reason/ReasonPatch.h"
 namespace sonicator {
+enum class PlaybackMode
+{
+    None,
+    AudioFile,
+    SoundFont,
+    ExternalKit,
+    Rex2,
+    Tracker,
+    Disc
+};
+
 // Control methods are message-thread only. transport() also permits offline rendering.
 class AudioEngine
 {
 public:
     explicit AudioEngine(bool openDevice = true);
     ~AudioEngine();
+    PlaybackMode currentPlaybackMode() const { return playbackMode; }
     bool loadFile(const juce::File&);
     bool isReasonMode() const { return reasonMode; }
     const ReasonPatch& reasonPatch() const { return reasonMetadata; }
@@ -43,7 +55,7 @@ public:
     // SF2 banks are presets of zones, not a single audio file. previewSoundFont selects a drum
     // preset (first drum bank if index < 0) and routes MIDI Preview to the kit sampler.
     bool previewSoundFont(const juce::File&, int presetIndex = -1);
-    bool isSoundFontMode() const { return sf2Mode; }
+    bool isSoundFontMode() const { return playbackMode == PlaybackMode::SoundFont; }
     juce::String soundFontPresetName() const { return sf2Sampler.presetName(); }
     int soundFontPresetCount() const { return (int) sf2Bank.presets().size(); }
     int soundFontPresetIndex() const { return sf2Sampler.presetIndex(); }
@@ -61,26 +73,26 @@ public:
     TriggerTelemetry::Snapshot lastSoundFontTrigger() const { return sf2Sampler.lastTrigger(); }
     // Built-in external-file instruments (EXS24 and supported NKI XML) share the sample browser,
     // audition and export behaviour with SF2. Presets stay SF2-only.
-    bool isExternalInstrumentMode() const { return externalMode; }
-    bool isSamplerInstrumentMode() const { return sf2Mode || externalMode; }
+    bool isExternalInstrumentMode() const { return playbackMode == PlaybackMode::ExternalKit; }
+    bool isSamplerInstrumentMode() const { return isSoundFontMode() || isExternalInstrumentMode(); }
     const std::vector<SampleDescriptor>& instrumentSamples() const
-    { return sf2Mode ? sf2Samples : externalInstrument.sources; }
-    SampleId instrumentSampleId() const { return sf2Mode ? sf2SampleId : externalSampleId; }
-    SampleAudioPtr instrumentSampleAudio() const { return sf2Mode ? sf2Sample : externalSample; }
+    { return isSoundFontMode() ? sf2Samples : externalInstrument.sources; }
+    SampleId instrumentSampleId() const { return isSoundFontMode() ? sf2SampleId : externalSampleId; }
+    SampleAudioPtr instrumentSampleAudio() const { return isSoundFontMode() ? sf2Sample : externalSample; }
     bool selectInstrumentSample(SampleId id)
-    { return sf2Mode ? selectSoundFontSample(id) : selectExternalSample(id); }
-    juce::uint64 instrumentGeneration() const { return sf2Mode ? sf2Generation : externalGeneration; }
+    { return isSoundFontMode() ? selectSoundFontSample(id) : selectExternalSample(id); }
+    juce::uint64 instrumentGeneration() const { return isSoundFontMode() ? sf2Generation : externalGeneration; }
     TriggerTelemetry::Snapshot lastInstrumentTrigger() const
-    { return sf2Mode ? sf2Sampler.lastTrigger() : externalSampler.lastTrigger(); }
+    { return isSoundFontMode() ? sf2Sampler.lastTrigger() : externalSampler.lastTrigger(); }
     int instrumentActiveVoices() const
-    { return sf2Mode ? sf2Sampler.activeVoices() : externalSampler.activeVoices(); }
+    { return isSoundFontMode() ? sf2Sampler.activeVoices() : externalSampler.activeVoices(); }
     int lastInstrumentMidiNote() const
-    { return sf2Mode ? sf2Sampler.midiMonitorNote() : externalSampler.midiMonitorNote(); }
+    { return isSoundFontMode() ? sf2Sampler.midiMonitorNote() : externalSampler.midiMonitorNote(); }
     int lastInstrumentMidiLayers() const
-    { return sf2Mode ? sf2Sampler.midiMonitorLayers() : externalSampler.midiMonitorLayers(); }
+    { return isSoundFontMode() ? sf2Sampler.midiMonitorLayers() : externalSampler.midiMonitorLayers(); }
     juce::String instrumentName() const
     {
-        if (sf2Mode) return sf2Sampler.presetName();
+        if (isSoundFontMode()) return sf2Sampler.presetName();
         if (externalInstrument.currentProgram >= 0
             && externalInstrument.currentProgram < (int) externalInstrument.programs.size())
             return externalInstrument.programs[(size_t) externalInstrument.currentProgram].name;
@@ -97,7 +109,7 @@ public:
     bool previewRex2(const juce::File&, int startNote = 36);
     // Legacy tracker modules: the whole song and its individual source samples are separate
     // capabilities of one document. Selecting a sample stops the song but keeps its position.
-    bool isTrackerMode() const { return trackerMode; }
+    bool isTrackerMode() const { return playbackMode == PlaybackMode::Tracker; }
     // A standalone XI instrument has a source but no whole-song renderer.
     bool trackerHasSong() const;
     bool isTrackerSampleSelected() const { return trackerSampleChosen; }
@@ -115,14 +127,14 @@ public:
     int trackerSongChannels() const { return trackerSong.channels(); }
     // A decoded source from a disc image. Ordinary Play auditions the whole immutable snapshot;
     // MIDI plays it chromatically with the same retained-source rules as a tracker sample.
-    bool isDiscMode() const { return discMode; }
+    bool isDiscMode() const { return playbackMode == PlaybackMode::Disc; }
     SampleAudioPtr discSampleAudio() const { return discSample; }
     juce::uint64 discGeneration() const { return discGenerationValue; }
     int discActiveVoices() const { return sampleVoices.activeVoices(); }
     bool setDiscSample(const SampleAudioPtr&, bool looping, int64_t loopStart, int64_t loopEnd,
                        bool pingPong);
     void clearDiscSample();
-    bool isRex2Mode() const { return rexMode; }
+    bool isRex2Mode() const { return playbackMode == PlaybackMode::Rex2; }
     int rexSliceCount() const { return rexSampler.sliceCount(); }
     int rexStartNote() const { return rexSampler.startNote(); }
     bool rexGateMode() const { return rexSampler.gateMode(); }
@@ -145,17 +157,56 @@ public:
     void setMidiLooping(bool enabled) { sampler.loop = enabled; sampleVoices.setLooping(enabled); }
     void setSkipSilence(bool enabled) { skipSilence = enabled; sampler.skipSilence = enabled; }
     bool isSkipSilence() const { return skipSilence; }
-    bool isPlaying() const { if (trackerMode) return trackerSampleChosen ? sf2Audition.isPlaying() : trackerSong.isPlaying();
-                             if (matchedActive.load()) return matchedSource.isPlaying();
-                             return auditionMode() ? sf2Audition.isPlaying() : rexMode ? rexSampler.auditionPlaying() : source.isPlaying(); }
+    bool isPlaying() const
+    {
+        if (isTrackerMode()) return trackerSampleChosen ? sf2Audition.isPlaying() : trackerSong.isPlaying();
+        if (matchedActive.load()) return matchedSource.isPlaying();
+        switch (playbackMode)
+        {
+            case PlaybackMode::SoundFont:
+            case PlaybackMode::ExternalKit:
+            case PlaybackMode::Disc: return sf2Audition.isPlaying();
+            case PlaybackMode::Rex2: return rexSampler.auditionPlaying();
+            case PlaybackMode::AudioFile:
+            case PlaybackMode::None:
+            case PlaybackMode::Tracker: break;
+        }
+        return source.isPlaying();
+    }
     bool isLooping() const { return looping; }
     float getVolume() const { return source.getGain(); }
-    double position() const { if (trackerMode) return trackerSampleChosen ? sf2Audition.position() : trackerSong.position();
-                              if (matchedActive.load()) return matchedSource.getCurrentPosition();
-                              return auditionMode() ? sf2Audition.position() : rexMode ? rexSampler.auditionSeconds() : source.getCurrentPosition(); }
-    double length() const { if (trackerMode) return trackerSampleChosen ? sf2Audition.length() : trackerSong.length();
-                            if (matchedActive.load()) return matchedSource.getLengthInSeconds();
-                            return auditionMode() ? sf2Audition.length() : rexMode ? rexSampler.lengthSeconds() : source.getLengthInSeconds(); }
+    double position() const
+    {
+        if (isTrackerMode()) return trackerSampleChosen ? sf2Audition.position() : trackerSong.position();
+        if (matchedActive.load()) return matchedSource.getCurrentPosition();
+        switch (playbackMode)
+        {
+            case PlaybackMode::SoundFont:
+            case PlaybackMode::ExternalKit:
+            case PlaybackMode::Disc: return sf2Audition.position();
+            case PlaybackMode::Rex2: return rexSampler.auditionSeconds();
+            case PlaybackMode::AudioFile:
+            case PlaybackMode::None:
+            case PlaybackMode::Tracker: break;
+        }
+        return source.getCurrentPosition();
+    }
+    double length() const
+    {
+        if (isTrackerMode()) return trackerSampleChosen ? sf2Audition.length() : trackerSong.length();
+        if (matchedActive.load()) return matchedSource.getLengthInSeconds();
+        switch (playbackMode)
+        {
+            case PlaybackMode::SoundFont:
+            case PlaybackMode::ExternalKit:
+            case PlaybackMode::Disc: return sf2Audition.length();
+            case PlaybackMode::Rex2: return rexSampler.lengthSeconds();
+            case PlaybackMode::AudioFile:
+            case PlaybackMode::None:
+            case PlaybackMode::Tracker: break;
+        }
+        return source.getLengthInSeconds();
+    }
     juce::String error() const { return lastError; }
     juce::AudioTransportSource& transport() { return source; }
     // The prepared Match result is a second, independent transport. It never replaces the
@@ -186,7 +237,9 @@ public:
     void startHostAudio(double sampleRate, int maximumBlockSize);
     void stopHostAudio();
     void processHostBlock(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi);
-    bool isHostAudio() const { return hostMode; }
+    void servicePendingHostActions();
+    bool isHostAudio() const { return hostMode.load(std::memory_order_acquire); }
+    uint64_t hostAudioLockSkips() const { return hostLockSkipped.load(std::memory_order_relaxed); }
     // Offline render of the same PreviewOutput used by the device callback. Tests use it to
     // verify the complete MIDI -> sampler -> mix path without an audio device.
     void preparePreviewBlock(int blockSize);
@@ -197,7 +250,8 @@ private:
     bool reasonMode = false;
     int reasonReference = -1;
     bool deviceMode, looping = false;
-    bool hostMode = false, hostRenderAttached = false;
+    std::atomic<bool> hostMode { false }, hostRenderAttached { false };
+    std::atomic<uint64_t> hostLockSkipped { 0 };
     double hostSampleRate = 44100.0;
     int hostBlockSize = 256;
     std::atomic<juce::uint32> lastHostBlockMs { 0 };
@@ -232,26 +286,23 @@ private:
     std::vector<SampleDescriptor> sf2Samples;
     SampleId sf2SampleId = invalidSampleId;
     SampleAudioPtr sf2Sample;
-    bool sf2Mode = false;
+    PlaybackMode playbackMode = PlaybackMode::None;
     juce::uint64 sf2Generation = 0;
     ExternalKitSampler externalSampler;
     FileInstrument externalInstrument;
     SampleId externalSampleId = invalidSampleId;
     SampleAudioPtr externalSample;
-    bool externalMode = false;
     juce::uint64 externalGeneration = 0;
     Rex2SlicePlayer rexSampler;
-    bool rexMode = false;
     SampleAudition sf2Audition;
     HoverAudition hoverAudition;
     std::unique_ptr<TrackerDocument> trackerDocument;
     TrackerSongRenderer trackerSong;
     SampleVoicePlayer sampleVoices;
-    bool trackerMode = false, trackerSampleChosen = false;
+    bool trackerSampleChosen = false;
     SampleId trackerSampleIdValue = invalidSampleId;
     SampleAudioPtr trackerSample;
     juce::uint64 trackerGenerationValue = 0;
-    bool discMode = false;
     SampleAudioPtr discSample;
     juce::uint64 discGenerationValue = 0;
     PreviewOutput output {source,sampler,sf2Sampler,rexSampler,sf2Audition,externalSampler,trackerSong,sampleVoices,&hoverAudition,&matchedSource,&matchedActive};
@@ -270,7 +321,12 @@ private:
     bool previewTracker(const juce::File&);
     bool refreshExternalSamples(bool selectFirstPlayable);
     bool selectExternalSample(SampleId);
-    bool auditionMode() const { return sf2Mode || externalMode || discMode; }
+    bool auditionMode() const
+    {
+        return playbackMode == PlaybackMode::SoundFont
+            || playbackMode == PlaybackMode::ExternalKit
+            || playbackMode == PlaybackMode::Disc;
+    }
     double deviceSampleRate() const;
 };
 }

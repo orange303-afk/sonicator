@@ -1,4 +1,5 @@
 #include "FileScanner.h"
+#include "core/audio/FormatRegistry.h"
 #include "core/ableton/AbletonPacks.h"
 #include "core/reason/ReasonPatch.h"
 #include "core/kurzweil/KrzFile.h"
@@ -8,7 +9,7 @@ bool FileScanner::isMetadataOnlyFormat(const juce::File& f)
 {
     // Tracker modules are indexed by identity and header metadata; their PCM is decoded only
     // when the module is opened, never during a library scan.
-    return f.hasFileExtension("rx2;sf2;exs;nki;sfz;mod;xm;s3m;xi;iso;img;bin;cue;mdx;repatch;krz;k25;k26");
+    return FormatRegistry::instance().isMetadataOnly(f);
 }
 bool FileScanner::isSupportedFormat(const juce::File& f)
 {
@@ -17,8 +18,9 @@ bool FileScanner::isSupportedFormat(const juce::File& f)
     if (f.getFileName().containsIgnoreCase(".batchtmp")) return false;
     // A Kurzweil set is one row: its later parts are data only and are joined on load.
     if (krz::continuationPartNumber(f) >= 2) return false;
-    if (isMetadataOnlyFormat(f)) return true;
-    if (! f.hasFileExtension("wav;aif;aiff;flac;mp3;ogg;ebl;voc;caf")) return false;
+    const auto& registry = FormatRegistry::instance();
+    if (registry.isMetadataOnly(f)) return true;
+    if (! registry.isIndexedAudioExtension(f)) return false;
     // Ableton factory AIFC samples use the closed "able" codec and only Live can decode them.
     if (isAbletonProtectedSample(f)) return false;
     if (f.getFileName().startsWith("._"))

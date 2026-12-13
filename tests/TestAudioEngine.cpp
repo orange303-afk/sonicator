@@ -269,7 +269,10 @@ TEST_CASE("MIDI preview gain is 20 percent louder without boosting audition", "[
         REQUIRE(external.load(instrument, error));
         PreviewOutput output(transport, sampler, kit, rex, audition, external, tracker, voices);
         output.prepareToPlay(128, 44100);
-        output.midi = true; output.sf2Mode = route == 1; output.externalMode = route == 2; output.gain = 0.5f;
+        output.midi = true;
+        output.route = route == 1 ? PreviewRoute::Sf2Kit
+                     : (route == 2 ? PreviewRoute::ExternalKit : PreviewRoute::MidiSampler);
+        output.gain = 0.5f;
         juce::AudioBuffer<float> reference(2, 512), actual(2, 544);
         juce::MidiBuffer notes; notes.addEvent(juce::MidiMessage::noteOn(1, 60, 0.5f), 0);
         if (route == 0) sampler.render(reference, 0, 512, notes);
@@ -448,4 +451,103 @@ TEST_CASE("Host transport stop is acknowledged instead of timing out", "[audio][
     INFO("stop took " << elapsed << " ms");
     REQUIRE(elapsed < 200.0);
     engine.stopHostAudio();
+}
+
+TEST_CASE("Host audio callback does not block when callback lock is held", "[audio][host]")
+{
+    TestDirectory t;
+    auto file = t.wave("contend.wav", 440.0, 2, 44100 * 2);
+    AudioEngine engine(false);
+    engine.startHostAudio(44100, 256);
+    REQUIRE(engine.loadFile(file));
+    engine.play();
+
+    std::atomic<bool> holdLock { true };
+    std::atomic<bool> lockAcquired { false };
+    std::thread blocker([&]
+    {
+        const juce::ScopedLock lock(engine.deviceManager().getAudioCallbackLock());
+        lockAcquired.store(true);
+        while (holdLock.load()) juce::Thread::sleep(5);
+    });
+    while (! lockAcquired.load()) juce::Thread::sleep(1);
+
+    juce::AudioBuffer<float> block(2, 256);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 256; ++i) block.setSample(ch, i, 0.5f);
+    juce::MidiBuffer midi;
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    engine.processHostBlock(block, midi);
+    const auto elapsed = juce::Time::getMillisecondCounterHiRes() - started;
+
+    holdLock.store(false);
+    blocker.join();
+
+    REQUIRE(elapsed < 50.0);
+    REQUIRE(block.getMagnitude(0, 256) == 0.0f);
+    REQUIRE(engine.hostAudioLockSkips() >= 1);
+    engine.stopHostAudio();
+}
+
+TEST_CASE("Host MIDI NoteOn defers transport stop and mutes transport immediately", "[audio][host]")
+{
+    TestDirectory t;
+    auto file = t.wave("midi_defer.wav", 440.0, 2, 44100 * 2);
+    AudioEngine engine(false);
+    engine.startHostAudio(44100, 256);
+    REQUIRE(engine.loadFile(file));
+    REQUIRE(engine.setMidiPreview(true));
+    engine.play();
+    REQUIRE(engine.isPlaying());
+
+    juce::AudioBuffer<float> block(2, 256);
+    juce::MidiBuffer noteOn;
+    noteOn.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0);
+    engine.processHostBlock(block, noteOn);
+
+    // Real-time thread requested deferred stop instead of stopping AudioTransportSource inline.
+    REQUIRE(engine.isPlaying());
+    engine.servicePendingHostActions();
+    REQUIRE_FALSE(engine.isPlaying());
+
+    engine.stopHostAudio();
+}
+
+TEST_CASE("AudioEngine PlaybackMode transitions cleanly across sources", "[audio]")
+{
+    TestDirectory t;
+    const auto wavFile = t.wave("mode_test.wav");
+    const auto sf2File = sf2test::writeBank(t, std::vector<juce::int16>(44100, 8192),
+        { { "tone", 0, 44100, 0, 0, 44100 } },
+        { { "Instrument", { { 60, 60, 0, 127, 0 } } } },
+        { { "Preset", 0, 0, { { 0 } } } });
+
+    AudioEngine engine(false);
+    REQUIRE(engine.currentPlaybackMode() == PlaybackMode::None);
+    REQUIRE_FALSE(engine.isSoundFontMode());
+    REQUIRE_FALSE(engine.isDiscMode());
+
+    REQUIRE(engine.loadFile(wavFile));
+    REQUIRE(engine.currentPlaybackMode() == PlaybackMode::AudioFile);
+    REQUIRE_FALSE(engine.isSamplerInstrumentMode());
+
+    REQUIRE(engine.previewSoundFont(sf2File));
+    REQUIRE(engine.currentPlaybackMode() == PlaybackMode::SoundFont);
+    REQUIRE(engine.isSoundFontMode());
+    REQUIRE_FALSE(engine.isExternalInstrumentMode());
+    REQUIRE_FALSE(engine.isTrackerMode());
+
+    SampleAudio discAudio;
+    discAudio.sampleRate = 44100.0;
+    discAudio.channels = 1;
+    discAudio.frames = 1024;
+    discAudio.left.assign(1024, 0.2f);
+    REQUIRE(engine.setDiscSample(std::make_shared<const SampleAudio>(discAudio), false, 0, 0, false));
+    REQUIRE(engine.currentPlaybackMode() == PlaybackMode::Disc);
+    REQUIRE(engine.isDiscMode());
+    REQUIRE_FALSE(engine.isSoundFontMode());
+
+    engine.clearDiscSample();
+    REQUIRE(engine.currentPlaybackMode() == PlaybackMode::None);
+    REQUIRE_FALSE(engine.isDiscMode());
 }

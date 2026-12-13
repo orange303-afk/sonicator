@@ -164,9 +164,8 @@ class WindowsPayloadTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = pathlib.Path(self.temporary.name)
         self.stage = self.root / "stage"
-        for relative in ["app/SONICATOR.exe", "app/onnxruntime.dll",
+        for relative in ["app/SONICATOR.exe",
                          "vst3/Contents/x86_64-win/SONICATOR.vst3",
-                         "vst3/Contents/x86_64-win/onnxruntime.dll",
                          "vst3/Contents/Resources/moduleinfo.json",
                          "reaper/reaper_reasonicator.dll",
                          "reaper/reaper-integration.ps1"]:
@@ -188,7 +187,7 @@ class WindowsPayloadTests(unittest.TestCase):
         groups = tree.findall(".//w:ComponentGroup", ns)
         self.assertEqual({g.attrib["Id"] for g in groups}, {"AppPayload", "Vst3Payload", "ReaperPayload"})
         files = tree.findall(".//w:File", ns)
-        self.assertEqual(len(files), 7)
+        self.assertEqual(len(files), 5)
         self.assertEqual(len(tree.findall(".//w:Shortcut", ns)), 1)
         before = [(c.attrib["Id"], c.attrib["Guid"]) for c in tree.findall(".//w:Component", ns)]
         # A new file sorts first: existing components must not get renumbered.
@@ -200,7 +199,14 @@ class WindowsPayloadTests(unittest.TestCase):
             self.assertTrue(pathlib.Path(file.attrib["Source"]).is_file())
 
     def test_missing_runtime_is_rejected(self):
-        (self.stage / "vst3/Contents/x86_64-win/onnxruntime.dll").unlink()
+        (self.stage / "app/onnxruntime.dll").write_bytes(b"fixture")
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing", result.stderr)
+        self.assertFalse((self.root / "Payload.wxs").exists())
+
+    def test_missing_vst3_is_rejected(self):
+        (self.stage / "vst3/Contents/x86_64-win/SONICATOR.vst3").unlink()
         result = self.generate()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Missing", result.stderr)

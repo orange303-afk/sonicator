@@ -69,13 +69,13 @@ option requires for a combined work.
   are the same binaries but stopped answering on 2026-11-17.
   - https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.20.1
   - https://onnxruntime.ai/docs/install/
-  - **The runtime is linked but no model file ships with the product.** `core/ml/OnnxAudioClassifier`
+  - **The runtime is opt-in (`SONICATOR_ENABLE_ONNX=OFF` by default) because no model file ships with the product.** `core/ml/OnnxAudioClassifier`
     exposes `loadModel` and `loadModelFromMemory`, and `core/smart/AcousticClassifierService` only runs
     the classifier when a model has been loaded; nothing in the application calls either loader, so
     `isLoaded()` is false at runtime and acoustic classification comes from the DSP rules
-    (`core/dsp/AcousticFeatures`, `FastAcousticRules`) and the user-adaptive prototypes. The library
-    still adds tens of megabytes to every bundle. Whether to drop it, ship a model, or keep it for a
-    future stage is an open owner decision, recorded in `docs/BACKLOG.md`.
+    (`core/dsp/AcousticFeatures`, `FastAcousticRules`) and the user-adaptive prototypes. Keeping
+    `SONICATOR_ENABLE_ONNX=OFF` avoids shipping ~52 MB of unused runtime in default installers; pass
+    `-DSONICATOR_ENABLE_ONNX=ON` when integrating a local ONNX model. Recorded in `docs/BACKLOG.md`.
 - zlib, found with `find_package(ZLIB)`, used by JUCE and by the NKI reader
   (`core/sampler/FileInstrument.cpp`, zlib-compressed XML). macOS takes the copy in the Command Line
   Tools SDK; Windows has none, so `CMakeLists.txt` fetches zlib 1.3.1 and links the static target

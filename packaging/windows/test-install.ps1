@@ -2,7 +2,8 @@
 param([Parameter(Mandatory=$true)][string]$Msi,
       [Parameter(Mandatory=$true)][string]$UpgradeMsi,
       [Parameter(Mandatory=$true)][string]$Pluginval,
-      [Parameter(Mandatory=$true)][string]$LogDir)
+      [Parameter(Mandatory=$true)][string]$LogDir,
+      [switch]$RequireOnnx)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Installer smoke test requires a disposable GitHub Actions runner' }
 $Msi = (Resolve-Path $Msi).Path
@@ -25,8 +26,8 @@ function Invoke-Msi([string[]]$Arguments) {
 function Assert-Features([bool]$Application, [bool]$Vst3, [bool]$Reaper) {
     if ((Test-Path $App) -ne $Application) { throw "Application selection mismatch ($Application)" }
     if ((Test-Path "$Plugin/Contents/x86_64-win/SONICATOR.vst3") -ne $Vst3) { throw "VST3 selection mismatch ($Vst3)" }
-    if ($Application -and !(Test-Path "$(Split-Path $App)/onnxruntime.dll")) { throw 'Missing installed app runtime' }
-    if ($Vst3 -and !(Test-Path "$Plugin/Contents/x86_64-win/onnxruntime.dll")) { throw 'Missing installed plugin runtime' }
+    if ($RequireOnnx -and $Application -and !(Test-Path "$(Split-Path $App)/onnxruntime.dll")) { throw 'Missing installed app runtime' }
+    if ($RequireOnnx -and $Vst3 -and !(Test-Path "$Plugin/Contents/x86_64-win/onnxruntime.dll")) { throw 'Missing installed plugin runtime' }
     if ((Test-Path "$(Split-Path $App)/REAPER/reaper_reasonicator.dll") -ne $Reaper) { throw "REAPER extension selection mismatch ($Reaper)" }
     # The extension is useless without the step that connects it, and the step is the file the MSI runs.
     if ($Reaper -and !(Test-Path "$(Split-Path $App)/REAPER/reaper-integration.ps1")) {

@@ -657,3 +657,14 @@ the selected sample, its waveform edits or the preview transport; while the tran
 hover voice stays silent. Only formats the shared analysis decoder opens produce sound (basic
 formats plus EBL and VOC); RX2, EXS, NKI, SF2, AKAI and tracker modules are silent with an honest
 caption.
+
+## Core and UI modularisation (Stages 1–3)
+
+- **Optional ONNX Runtime (`SONICATOR_ENABLE_ONNX=OFF` by default):** Standard desktop, plugin and test builds ship without the `onnxruntime` dynamic library; `AcousticClassifierService` falls back cleanly to the embedded global and learning linear models unless `SONICATOR_ENABLE_ONNX=ON` is requested explicitly.
+- **Domain repository decomposition (`core/database/`):** `CatalogSchemaMigrator`, `TagRepository`, `DuplicateRepository`, `SmartMetadataRepository`, `MlFeedbackRepository` and `CollectionRepository` share `Database` and internal helpers (`CatalogDbInternal`), while `SampleRepository` remains the backward-compatible facade exposing all nested type aliases and domain accessors.
+- **Full-text search and async catalog session (`samples_fts`, `LibraryQueryRunner`, `ui/library/LibrarySessionController`):** SQLite is built with `SQLITE_ENABLE_FTS5` and maintains an additive trigram index (`samples_fts`, no schema version bump) backfilled in chunks; `LibrarySessionController` owns filter/pagination/tree state and generation-guarded background queries independently of JUCE widgets.
+- **Structure-of-Arrays similarity index (`core/search/SimilaritySearch`):** `SimilarityIndex` stores transposed vectors and Welford statistics (`mean`/`stddev`) in contiguous flat buffers with max-heap Top-K pruning.
+- **Job coordination (`core/jobs/JobCoordinator`):** Background services register run/pause/cancel predicates, write-conflict guards (`analysisBlocks`, `normalizeJobIdle`), toolbar busy snapshots and sequential `PipelineStep` workflows (used by folder Full Scan).
+- **UI translation units (`ui/MainComponent*.cpp`):** `MainComponent` is split across `MainComponent.cpp` (lifecycle, commands, selection, timer), `MainComponentMenus.cpp`, `MainComponentJobs.cpp`, `MainComponentSettings.cpp` and `MainComponentCloudSimilar.cpp` with shared internal helpers in `MainComponentInternal.h`.
+- **Unified audio format registry and lock-free host audio (`core/audio/`):** `FormatRegistry` is the single source of truth for format classification and decoder registration (`registerSonicatorFormats`, `FileScanner`, `AudioEngine::loadFile`). `AudioEngine` replaces per-format mode booleans with `PlaybackMode`, `PreviewOutput` dispatches through `std::atomic<PreviewRoute>`, and `AudioEngine::processHostBlock` uses `ScopedTryLock` plus deferred transport stop (`servicePendingHostActions`) to keep the real-time host audio callback non-blocking.
+

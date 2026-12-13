@@ -603,3 +603,29 @@ TEST_CASE("a dropped file fills the main table like a catalog reference", "[ui][
     CHECK_FALSE(app.findSimilarForFile(directory.dir.getChildFile("missing.wav")));
     CHECK_FALSE(app.findSimilarForFile(catalog));
 }
+
+TEST_CASE("SimilarityIndex handles in-place vector updates and larger reserved catalogs",
+          "[search][similar]")
+{
+    SimilarityIndex index;
+    index.reserve(5000);
+    for (int64_t id = 1; id <= 4990; ++id)
+        index.add(patternVector(id));
+
+    const auto query = patternVector(9000, "q-hash");
+    auto nearMatch = perturbed(query, 9001, 0.002f, "dup-hash");
+    auto dupMatch = perturbed(query, 9002, 0.005f, "dup-hash");
+    auto farCandidate = perturbed(query, 9003, 0.003f, "other-hash");
+    index.add(nearMatch);
+    index.add(dupMatch);
+    index.add(farCandidate);
+    CHECK(index.size() == 4993);
+
+    // Overwrite farCandidate in place so it becomes much more distant (exercises statsDirty 2-pass recompute).
+    index.add(patternVector(9003, "other-hash"));
+    CHECK(index.size() == 4993);
+
+    const auto ranked = index.rank(query, 50);
+    REQUIRE(ranked.size() == 1);
+    CHECK(ranked[0] == 9001);
+}

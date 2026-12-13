@@ -1,10 +1,13 @@
 #pragma once
 #include "core/database/SampleRepository.h"
 #include <juce_events/juce_events.h>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace sonicator::search {
@@ -37,8 +40,9 @@ public:
     static constexpr float maxMatchDistance = 0.60f;
 
     void clear();
+    void reserve(size_t capacity);
     void add(SearchVector);
-    int size() const { return (int) entries.size(); }
+    int size() const { return (int) sampleIds.size(); }
     bool contains(int64_t sampleId) const;
     // Closest first. The query itself is never returned (`excludeSampleId` covers a reference that
     // was dropped in from outside but is also catalogued), and byte-identical copies collapse to
@@ -51,12 +55,22 @@ public:
     float compare(const SearchVector& a, const SearchVector& b) const;
 
 private:
-    std::vector<SearchVector> entries;
-    std::map<int64_t, size_t> positions;
-    mutable std::vector<float> mean, deviation;
-    mutable size_t statisticsFor = 0;
+    std::vector<int64_t> sampleIds;
+    std::vector<std::string> fileHashes;
+    std::vector<float> inBandShares;
+    std::vector<float> values; // flat row-major: sampleIds.size() * dimensions()
+    std::unordered_map<int64_t, size_t> positions;
+    mutable std::array<double, 84> statMean {};
+    mutable std::array<double, 84> statM2 {};
+    mutable size_t statCount = 0;
+    mutable bool statsDirty = false;
+    mutable bool weightsDirty = true;
+    mutable std::array<float, 84> scaledWeightFull {};
+    mutable std::array<float, 84> scaledWeightLowBand {};
+    mutable float invWeightSumFull = 0.0f;
+    mutable float invWeightSumLowBand = 0.0f;
     void refreshStatistics() const;
-    float distance(const SearchVector& query, const SearchVector& candidate) const;
+    float distanceToRow(const float* queryValues, bool queryLowBand, size_t row) const;
 };
 
 // Progress for the caption under the results. `analysed` counts files that have a vector this

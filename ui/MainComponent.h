@@ -7,6 +7,9 @@
 #include "ui/library/SearchField.h"
 #include "ui/library/FolderTree.h"
 #include "ui/library/FolderIndexRunner.h"
+#include "ui/library/LibraryQueryRunner.h"
+#include "ui/library/LibrarySessionController.h"
+#include "core/jobs/JobCoordinator.h"
 #include "ui/library/TagStrip.h"
 #include "ui/cloud/CloudView.h"
 #include "core/cloud/CloudBuildService.h"
@@ -241,13 +244,10 @@ private:
     studio::Chip saveCollection { "Save", true };
     CollectionList collections;
     int favoritePanelHeight = 200;
-    juce::String selectedFolder;
-    LibraryFilter filter;
     // Whether the Sound Design column and chip are on screen; tracked so a settings change re-reads
     // the list only when the module actually crossed over.
     bool soundDesignVisible = false;
     std::vector<Tag> allTags;
-    int totalCatalogCount = 0;
     int64_t selectedSampleId = 0;
     SearchField search;
     studio::Chip libraryMenu { "LIBRARY" };
@@ -299,16 +299,25 @@ private:
     juce::Label stageLabel;
     std::unique_ptr<Database> readDb, writeDb;
     std::unique_ptr<SampleRepository> readRepo, writeRepo;
+    JobCoordinator jobs;
+    LibrarySessionController session;
+    LibraryFilter& filter = session.filter;
+    juce::String& selectedFolder = session.selectedFolder;
+    int& pageOffset = session.pageOffset;
+    int& catalogCount = session.catalogCount;
+    int& totalCatalogCount = session.totalCatalogCount;
+    int& pageSize = session.pageSize;
+    uint64_t& libraryQueryGeneration = session.libraryQueryGeneration;
+    FolderIndex& lastFolderIndex = session.lastFolderIndex;
+    juce::String& pendingTreeSelection = session.pendingTreeSelection;
+    void registerBackgroundJobs();
     // Find similar. The service describes the catalog in the background and publishes an ordered
     // id list; the main table then shows exactly those rows, so results live in the window the
     // user already browses rather than in a second one. Declared after the repositories, so it is
     // destroyed before them.
     // Full scan of one folder: index, then metadata, then spectrograms, each stage after the last
     // has stopped. The stages are the existing services, so their own progress and cancel apply.
-    enum class FullScanStage { idle, indexing, smart, spectra };
-    FullScanStage fullScanStage = FullScanStage::idle;
     juce::String fullScanFolder;
-    bool fullScanStageStarted = false;
     void pollFullScan();
     std::unique_ptr<search::SimilarityService> similarSearch;
     // The whole-library description pass behind Find similar: started explicitly, resumable, and
@@ -333,10 +342,7 @@ private:
     void updateSimilarCaption();
     std::optional<MatchSource> buildMatchSource(const juce::File&, int64_t& sourceSize,
                                                 int64_t& sourceModified);
-    // Declared after the repositories so it stops before they are destroyed.
-    std::unique_ptr<FolderIndexRunner> folderIndexRunner;
-    FolderIndex lastFolderIndex;
-    juce::String pendingTreeSelection;
+    // Service workers and background services destroyed after session runners stop.
     std::unique_ptr<IndexingService> indexer;
     std::unique_ptr<SmartAnalysisService> smart;
     std::unique_ptr<TaggingService> tagging;
@@ -365,6 +371,8 @@ private:
     std::atomic<bool> cancelSymlinkFlags { false };
     std::future<bool> createdDateWork;
     std::atomic<bool> cancelCreatedDates { false };
+    std::future<bool> searchIndexWork;
+    std::atomic<bool> cancelSearchIndex { false };
     // Catalog rows for cleaned duplicates are removed off the message thread; the timer reloads.
     std::future<void> cleanupCatalogWork;
     juce::String pendingCleanupSummary;
@@ -419,7 +427,6 @@ private:
     ShortcutProfile storedShortcutProfile; // exactly what the settings file holds
     std::unique_ptr<CommandRouter> commandRouter;
     juce::StringArray shortcutDiagnostics;
-    int pageOffset = 0, catalogCount = 0, pageSize = 10000;
     bool wasRunning = false, smartWasRunning = false, taggingWasRunning = false;
     bool autoTagPreparing = false, autoTagWasRunning = false;
     uint32_t lastRefreshMs = 0, lastSearchChange = 0, lastSessionSaveMs = 0;
@@ -456,6 +463,8 @@ private:
     void requestScan(bool reanalyze);
     void scanRoots(bool force, bool newOnly = false);
     void reloadLibrary();
+    void requestAsyncLibraryQuery();
+    void applyLibraryQueryResult(LibraryQueryResult&&);
     void updateTagControls();
     void setCloudMode(bool show);
     void showLastCachedCloudMap();
@@ -553,6 +562,8 @@ private:
     // existed. Started by the main timer once the catalog is idle; polled by the same timer.
     void startCreatedDateRefresh();
     void finishCreatedDateRefresh();
+    void startSearchIndexRefresh();
+    void finishSearchIndexRefresh();
     void setIgnoreSymlinks(bool enabled);
     void finishCleanupCatalogUpdate();
     void showFavoriteContextMenu(const juce::String& path, juce::Point<int> screenPosition);

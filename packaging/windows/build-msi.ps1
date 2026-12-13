@@ -11,9 +11,16 @@ if ($VersionOverride) { $Version = $VersionOverride }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid MSI version' }
 $Exe = "$BuildDir/Sonicator_artefacts/Release/SONICATOR.exe"
 $Plugin = "$BuildDir/plugin/SonicatorPlugin_artefacts/Release/VST3/SONICATOR.vst3"
-foreach ($Path in @($Exe, "$BuildDir/Sonicator_artefacts/Release/onnxruntime.dll",
+$AppOnnx = "$BuildDir/Sonicator_artefacts/Release/onnxruntime.dll"
+$PluginOnnx = "$Plugin/Contents/x86_64-win/onnxruntime.dll"
+$HasAppOnnx = Test-Path $AppOnnx -PathType Leaf
+$HasPluginOnnx = Test-Path $PluginOnnx -PathType Leaf
+if ($HasAppOnnx -ne $HasPluginOnnx) {
+    throw "Asymmetric ONNX runtime artifacts: app=$HasAppOnnx plugin=$HasPluginOnnx"
+}
+foreach ($Path in @($Exe,
                     "$Plugin/Contents/x86_64-win/SONICATOR.vst3",
-                    "$Plugin/Contents/x86_64-win/onnxruntime.dll", "$Plugin/Contents/Resources/moduleinfo.json")) {
+                    "$Plugin/Contents/Resources/moduleinfo.json")) {
     if (!(Test-Path $Path -PathType Leaf)) { throw "Missing Release artifact: $Path" }
 }
 function Check-NativeExit([string]$Operation) {
@@ -22,7 +29,8 @@ function Check-NativeExit([string]$Operation) {
 $Stage = Join-Path ([IO.Path]::GetTempPath()) ('sonicator-msi-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path "$Stage/app", "$Stage/vst3" | Out-Null
 try {
-    Copy-Item $Exe, "$BuildDir/Sonicator_artefacts/Release/onnxruntime.dll" "$Stage/app/"
+    Copy-Item $Exe "$Stage/app/"
+    if ($HasAppOnnx) { Copy-Item $AppOnnx "$Stage/app/" }
     # ReaSonicator ships beside the application under REAPER\. The copy into the user's own REAPER
     # folder happens in a deferred custom action that runs as the installing user: a per-machine MSI
     # has no business writing into %APPDATA% itself, and a portable REAPER reads its own folder.

@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <set>
+#include <string_view>
+#include <unordered_set>
 
 namespace sonicator::search {
 namespace {
@@ -55,11 +57,29 @@ std::array<float, SimilarityIndex::dimensions()> makeWeights()
 
 void SimilarityIndex::clear()
 {
-    entries.clear();
+    sampleIds.clear();
+    fileHashes.clear();
+    inBandShares.clear();
+    values.clear();
     positions.clear();
-    mean.clear();
-    deviation.clear();
-    statisticsFor = 0;
+    statMean.fill(0.0);
+    statM2.fill(0.0);
+    statCount = 0;
+    statsDirty = false;
+    weightsDirty = true;
+    scaledWeightFull.fill(0.0f);
+    scaledWeightLowBand.fill(0.0f);
+    invWeightSumFull = 0.0f;
+    invWeightSumLowBand = 0.0f;
+}
+
+void SimilarityIndex::reserve(size_t capacity)
+{
+    sampleIds.reserve(capacity);
+    fileHashes.reserve(capacity);
+    inBandShares.reserve(capacity);
+    values.reserve(capacity * (size_t) dimensions());
+    positions.reserve(capacity);
 }
 
 void SimilarityIndex::add(SearchVector vector)
@@ -68,13 +88,33 @@ void SimilarityIndex::add(SearchVector vector)
     const auto found = positions.find(vector.sampleId);
     if (found != positions.end())
     {
-        entries[found->second] = std::move(vector);
-        statisticsFor = 0;
+        const size_t idx = found->second;
+        fileHashes[idx] = vector.fileHash.toStdString();
+        inBandShares[idx] = vector.inBandShare;
+        std::copy_n(vector.values.data(), dimensions(), values.data() + idx * (size_t) dimensions());
+        statsDirty = true;
+        weightsDirty = true;
         return;
     }
-    positions[vector.sampleId] = entries.size();
-    entries.push_back(std::move(vector));
-    statisticsFor = 0;
+    const size_t idx = sampleIds.size();
+    sampleIds.push_back(vector.sampleId);
+    fileHashes.push_back(vector.fileHash.toStdString());
+    inBandShares.push_back(vector.inBandShare);
+    values.insert(values.end(), vector.values.begin(), vector.values.end());
+    positions.emplace(vector.sampleId, idx);
+    if (! statsDirty)
+    {
+        ++statCount;
+        const double invN = 1.0 / (double) statCount;
+        for (int i = 0; i < dimensions(); ++i)
+        {
+            const double x = (double) vector.values[(size_t) i];
+            const double delta = x - statMean[(size_t) i];
+            statMean[(size_t) i] += delta * invN;
+            statM2[(size_t) i] += delta * (x - statMean[(size_t) i]);
+        }
+    }
+    weightsDirty = true;
 }
 
 bool SimilarityIndex::contains(int64_t sampleId) const
@@ -84,48 +124,87 @@ bool SimilarityIndex::contains(int64_t sampleId) const
 
 void SimilarityIndex::refreshStatistics() const
 {
-    if (statisticsFor == entries.size() && ! mean.empty()) return;
-    mean.assign(dimensions(), 0.0f);
-    deviation.assign(dimensions(), 0.0f);
-    if (entries.empty())
+    if (! weightsDirty && ! statsDirty) return;
+    if (sampleIds.empty())
     {
-        statisticsFor = 0;
+        statMean.fill(0.0);
+        statM2.fill(0.0);
+        statCount = 0;
+        statsDirty = false;
+        scaledWeightFull.fill(0.0f);
+        scaledWeightLowBand.fill(0.0f);
+        invWeightSumFull = 0.0f;
+        invWeightSumLowBand = 0.0f;
+        weightsDirty = false;
         return;
     }
-    for (const auto& entry : entries)
-        for (int i = 0; i < dimensions(); ++i) mean[(size_t) i] += entry.values[(size_t) i];
-    const auto count = (float) entries.size();
-    for (auto& value : mean) value /= count;
-    std::vector<float> squares(dimensions(), 0.0f);
-    for (const auto& entry : entries)
-        for (int i = 0; i < dimensions(); ++i)
+    if (statsDirty)
+    {
+        statMean.fill(0.0);
+        statM2.fill(0.0);
+        const size_t n = sampleIds.size();
+        for (size_t row = 0; row < n; ++row)
         {
-            const auto margin = entry.values[(size_t) i] - mean[(size_t) i];
-            squares[(size_t) i] += margin * margin;
+            const float* rowVals = values.data() + row * (size_t) dimensions();
+            for (int i = 0; i < dimensions(); ++i)
+                statMean[(size_t) i] += (double) rowVals[i];
         }
-    for (int i = 0; i < dimensions(); ++i)
-        deviation[(size_t) i] = std::sqrt(squares[(size_t) i] / count);
-    statisticsFor = entries.size();
-}
-
-float SimilarityIndex::distance(const SearchVector& query, const SearchVector& candidate) const
-{
+        const double invN = 1.0 / (double) n;
+        for (int i = 0; i < dimensions(); ++i)
+            statMean[(size_t) i] *= invN;
+        for (size_t row = 0; row < n; ++row)
+        {
+            const float* rowVals = values.data() + row * (size_t) dimensions();
+            for (int i = 0; i < dimensions(); ++i)
+            {
+                const double margin = (double) rowVals[i] - statMean[(size_t) i];
+                statM2[(size_t) i] += margin * margin;
+            }
+        }
+        statCount = n;
+        statsDirty = false;
+    }
     static const auto weights = makeWeights();
-    const bool unreliable = query.inBandShare < lowBandShare || candidate.inBandShare < lowBandShare;
-    float total = 0.0f, weightSum = 0.0f;
+    const double invN = 1.0 / (double) statCount;
+    float sumFull = 0.0f;
+    float sumLow = 0.0f;
     for (int i = 0; i < dimensions(); ++i)
     {
-        float weight = weights[(size_t) i];
-        if (weight <= 0.0f) continue;
-        if (unreliable && i >= firstSpectralDimension && i <= lastSpectralDimension) weight *= 0.25f;
-        const auto spread = deviation[(size_t) i];
+        const float w = weights[(size_t) i];
+        const float spread = std::sqrt((float) (statM2[(size_t) i] * invN));
         // A dimension this catalog does not vary in says nothing about similarity.
-        if (! (spread > 1e-4f)) continue;
-        const auto delta = (query.values[(size_t) i] - candidate.values[(size_t) i]) / spread;
-        total += weight * delta * delta;
-        weightSum += weight;
+        if (w <= 0.0f || ! (spread > 1e-4f))
+        {
+            scaledWeightFull[(size_t) i] = 0.0f;
+            scaledWeightLowBand[(size_t) i] = 0.0f;
+            continue;
+        }
+        const float invVar = 1.0f / (spread * spread);
+        scaledWeightFull[(size_t) i] = w * invVar;
+        sumFull += w;
+        const float lowW = (i >= firstSpectralDimension && i <= lastSpectralDimension)
+            ? w * 0.25f : w;
+        scaledWeightLowBand[(size_t) i] = lowW * invVar;
+        sumLow += lowW;
     }
-    return weightSum > 0.0f ? total / weightSum : 0.0f;
+    invWeightSumFull = sumFull > 0.0f ? 1.0f / sumFull : 0.0f;
+    invWeightSumLowBand = sumLow > 0.0f ? 1.0f / sumLow : 0.0f;
+    weightsDirty = false;
+}
+
+float SimilarityIndex::distanceToRow(const float* queryValues, bool queryLowBand, size_t row) const
+{
+    const bool unreliable = queryLowBand || inBandShares[row] < lowBandShare;
+    const float* sw = unreliable ? scaledWeightLowBand.data() : scaledWeightFull.data();
+    const float invSum = unreliable ? invWeightSumLowBand : invWeightSumFull;
+    const float* candidate = values.data() + row * (size_t) dimensions();
+    float total = 0.0f;
+    for (int i = 0; i < dimensions(); ++i)
+    {
+        const float delta = queryValues[i] - candidate[i];
+        total += sw[i] * delta * delta;
+    }
+    return total * invSum;
 }
 
 float SimilarityIndex::compare(const SearchVector& a, const SearchVector& b) const
@@ -133,46 +212,67 @@ float SimilarityIndex::compare(const SearchVector& a, const SearchVector& b) con
     if ((int) a.values.size() != dimensions() || (int) b.values.size() != dimensions())
         return maxMatchDistance * 2.0f;
     refreshStatistics();
-    return distance(a, b);
+    const bool unreliable = a.inBandShare < lowBandShare || b.inBandShare < lowBandShare;
+    const float* sw = unreliable ? scaledWeightLowBand.data() : scaledWeightFull.data();
+    const float invSum = unreliable ? invWeightSumLowBand : invWeightSumFull;
+    float total = 0.0f;
+    for (int i = 0; i < dimensions(); ++i)
+    {
+        const float delta = a.values[(size_t) i] - b.values[(size_t) i];
+        total += sw[i] * delta * delta;
+    }
+    return total * invSum;
 }
 
 std::vector<int64_t> SimilarityIndex::rank(const SearchVector& query, int limit,
                                           int64_t excludeSampleId) const
 {
     std::vector<int64_t> out;
-    if ((int) query.values.size() != dimensions() || limit <= 0) return out;
+    if ((int) query.values.size() != dimensions() || limit <= 0 || sampleIds.empty()) return out;
     refreshStatistics();
     struct Hit
     {
         float distance = 0.0f;
-        int64_t id = 0;
-        juce::String hash;
+        size_t row = 0;
     };
+    const bool queryLowBand = query.inBandShare < lowBandShare;
+    const float* queryPtr = query.values.data();
+    const size_t n = sampleIds.size();
     std::vector<Hit> hits;
-    hits.reserve(entries.size());
-    for (const auto& entry : entries)
+    hits.reserve(std::min<size_t>(n, (size_t) limit * 4));
+    float bestDist = maxMatchDistance + 1.0f;
+    float runningCutoff = maxMatchDistance;
+    for (size_t row = 0; row < n; ++row)
     {
-        if (entry.sampleId == query.sampleId || entry.sampleId == excludeSampleId) continue;
-        hits.push_back({ distance(query, entry), entry.sampleId, entry.fileHash });
+        const int64_t id = sampleIds[row];
+        if (id == query.sampleId || id == excludeSampleId) continue;
+        const float dist = distanceToRow(queryPtr, queryLowBand, row);
+        if (dist > runningCutoff) continue;
+        hits.push_back({ dist, row });
+        if (dist < bestDist)
+        {
+            bestDist = dist;
+            runningCutoff = std::min(maxMatchDistance, bestDist + matchShoulder);
+        }
     }
-    if (hits.empty()) return out;
-    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b)
+    if (hits.empty() || bestDist > maxMatchDistance) return out;
+    const float cutoff = std::min(maxMatchDistance, bestDist + matchShoulder);
+    hits.erase(std::remove_if(hits.begin(), hits.end(),
+                              [cutoff](const Hit& h) { return h.distance > cutoff; }),
+               hits.end());
+    std::sort(hits.begin(), hits.end(), [this](const Hit& a, const Hit& b)
     {
         if (a.distance != b.distance) return a.distance < b.distance;
-        return a.id < b.id;
+        return sampleIds[a.row] < sampleIds[b.row];
     });
-    // A nearest neighbour always exists; a close sound often does not. Everything past the
-    // shoulder is simply the least unrelated file in a large library, and listing it makes a drum
-    // loop look as if pads and vocals were its neighbours.
-    if (hits.front().distance > maxMatchDistance) return out;
-    const auto cutoff = std::min(maxMatchDistance, hits.front().distance + matchShoulder);
-    std::set<juce::String> seenHashes;
+    std::unordered_set<std::string_view> seenHashes;
+    out.reserve(std::min<size_t>(hits.size(), (size_t) limit));
     for (const auto& hit : hits)
     {
-        if (hit.distance > cutoff) break;
+        const auto& hash = fileHashes[hit.row];
         // Byte-identical copies share a hash: the closest one stands for the group.
-        if (hit.hash.isNotEmpty() && ! seenHashes.insert(hit.hash).second) continue;
-        out.push_back(hit.id);
+        if (! hash.empty() && ! seenHashes.insert(std::string_view(hash)).second) continue;
+        out.push_back(sampleIds[hit.row]);
         if ((int) out.size() >= limit) break;
     }
     return out;
@@ -360,7 +460,9 @@ void SimilarityService::runJob(const Job& current)
     setProgress(progress);
 
     SimilarityIndex index;
-    for (auto& vector : repo.searchableSampleVectors(version)) index.add(std::move(vector));
+    auto cachedVectors = repo.searchableSampleVectors(version);
+    index.reserve(cachedVectors.size());
+    for (auto& vector : cachedVectors) index.add(std::move(vector));
     progress.analysed = index.size();
     setProgress(progress);
 

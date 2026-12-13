@@ -67,14 +67,20 @@ jobs:
           PKG="$PWD/dist/SONICATOR-$VERSION-macOS-universal.pkg"
           sudo installer -pkg "$PKG" -target / -dumplog
           # A runtime hidden in the build tree cannot rescue a broken installed bundle.
-          ONNX_LIB="$(ls -d build/onnxruntime-*-src/lib)"
-          mv "$ONNX_LIB" "$ONNX_LIB-unavailable"
-          trap 'mv "$ONNX_LIB-unavailable" "$ONNX_LIB"' EXIT
+          if ls -d build/onnxruntime-*-src/lib >/dev/null 2>&1; then
+            ONNX_LIB="$(ls -d build/onnxruntime-*-src/lib)"
+            mv "$ONNX_LIB" "$ONNX_LIB-unavailable"
+            trap 'mv "$ONNX_LIB-unavailable" "$ONNX_LIB"' EXIT
+          fi
           APP=/Applications/SONICATOR.app
           VST3=/Library/Audio/Plug-Ins/VST3/SONICATOR.vst3
           AU=/Library/Audio/Plug-Ins/Components/SONICATOR.component
+          REQUIRE_RUNTIME=0
+          if otool -L "$APP/Contents/MacOS/SONICATOR" | grep -qi onnxruntime; then
+            REQUIRE_RUNTIME=1
+          fi
           for bundle in "$APP" "$VST3" "$AU"; do
-            sh packaging/macos/verify-bundle.sh "$bundle"
+            sh packaging/macos/verify-bundle.sh "$bundle" "arm64,x86_64" "$REQUIRE_RUNTIME"
             if xattr -r "$bundle" | grep -q com.apple.quarantine; then exit 1; fi
           done
           # Seed a fresh disposable profile with sharing OFF, so startup is not blocked by the
@@ -321,6 +327,13 @@ jobs:
           $Tests = (Resolve-Path build/tests/Release/SonicatorTests.exe).Path
           $Runtime = Join-Path (Split-Path $Tests) onnxruntime.dll
           New-Item -ItemType Directory -Force validation | Out-Null
+          if (!(Test-Path $Runtime)) {
+            Write-Host 'SONICATOR_ENABLE_ONNX is OFF; skipping ONNX runtime loading controls.'
+            if (Test-Path build/Sonicator_artefacts/Release/onnxruntime.dll) {
+              throw 'Unexpected onnxruntime.dll in Release artefacts while ONNX is OFF'
+            }
+            return
+          }
           # Wildcards: a literal test name contains a comma, which Catch2 would split into
           # several specs and match nothing (a vacuous negative control).
           $Filter = '*OnnxAudioClassifier*'
@@ -427,7 +440,12 @@ jobs:
           done
           listing="$(dpkg-deb -c "$deb")"
           echo "$listing" | grep -q 'usr/bin/SONICATOR'
-          echo "$listing" | grep -q 'usr/lib/sonicator/libonnxruntime.so.1'
+          if readelf -d build/Sonicator_artefacts/Release/SONICATOR | grep -q 'libonnxruntime'; then
+            echo "$listing" | grep -q 'usr/lib/sonicator/libonnxruntime.so.1'
+          elif echo "$listing" | grep -q 'libonnxruntime'; then
+            echo 'Unexpected libonnxruntime payload while ONNX is OFF' >&2
+            exit 1
+          fi
           echo "$listing" | grep -q 'usr/share/applications/sonicator.desktop'
           appimage="$(ls dist/*.AppImage)"
           test -x "$appimage"

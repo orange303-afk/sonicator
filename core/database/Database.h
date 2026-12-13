@@ -3,6 +3,7 @@
 #include <mutex>
 struct sqlite3;
 namespace sonicator {
+namespace detail { struct DatabaseAccess; }
 class SampleRepository;
 class Database
 {
@@ -19,6 +20,7 @@ public:
     bool writable() const { return mode != AccessMode::readOnly; }
 private:
     friend class SampleRepository;
+    friend struct detail::DatabaseAccess;
     juce::File path;
     AccessMode mode = AccessMode::createOrOpen;
     sqlite3* handle = nullptr;

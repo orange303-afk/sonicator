@@ -12,6 +12,7 @@ using namespace sonicator;
 
 namespace {
 
+#if SONICATOR_ENABLE_ONNX
 void encodeVarint(std::vector<uint8_t>& out, uint64_t val)
 {
     while (val > 0x7F) {
@@ -100,6 +101,7 @@ std::vector<uint8_t> createMinimalOnnxModel(int numClasses = 11)
 
     return model;
 }
+#endif
 
 juce::AudioBuffer<float> makeSyntheticKick(double sampleRate = 44100.0)
 {
@@ -217,6 +219,7 @@ TEST_CASE("AcousticClassifierService classifies synthetic snare buffer", "[smart
     REQUIRE(c->status == CandidateStatus::Valid);
 }
 
+#if SONICATOR_ENABLE_ONNX
 TEST_CASE("AcousticClassifierService falls back to ML classifier when fast rules are indeterminate", "[smart][acoustic][ml]")
 {
     auto modelBytes = createMinimalOnnxModel(11);
@@ -244,6 +247,7 @@ TEST_CASE("AcousticClassifierService falls back to ML classifier when fast rules
     REQUIRE(c->detail.startsWith("ml_prob="));
     REQUIRE(c->textValue.isNotEmpty());
 }
+#endif
 
 TEST_CASE("AcousticClassifierService extracts genre from path", "[smart][acoustic][genre]")
 {

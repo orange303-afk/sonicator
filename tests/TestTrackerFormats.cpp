@@ -861,7 +861,7 @@ TEST_CASE("Tracker song output clears the callback buffer before mixing", "[trac
     ExternalKitSampler external;
     SampleVoicePlayer voices;
     PreviewOutput output(transport, sampler, kit, rex, audition, external, renderer, voices);
-    output.trackerSongMode = true;
+    output.route = PreviewRoute::TrackerSong;
     output.prepareToPlay(128, 44100);
     juce::AudioBuffer<float> buffer(2, 128);
     for (int ch = 0; ch < 2; ++ch)

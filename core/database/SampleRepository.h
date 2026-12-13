@@ -1,7 +1,13 @@
 #pragma once
+#include "CatalogSchemaMigrator.h"
+#include "CollectionRepository.h"
 #include "Database.h"
+#include "DuplicateRepository.h"
 #include "LibraryQuery.h"
+#include "MlFeedbackRepository.h"
 #include "SampleRecord.h"
+#include "SmartMetadataRepository.h"
+#include "TagRepository.h"
 #include "core/smart/SmartTypes.h"
 #include <functional>
 #include <map>
@@ -19,14 +25,6 @@ struct DiscIndexState
 {
     int64_t imageSize = 0, imageModified = 0, entryCount = 0;
 };
-struct IgnoredPath
-{
-    juce::String path;
-    bool folder = false;
-    int64_t createdAt = 0;
-};
-// Lock-free matcher shared by the repository, folder tree, file list and scanner.
-bool isPathIgnored(const juce::String& path, const std::vector<IgnoredPath>& entries);
 struct RootRelocation
 {
     juce::String oldRoot, newRoot;
@@ -36,51 +34,29 @@ struct FolderRemoval
     int rowsRemoved = 0;
     bool wasRoot = false;
 };
-struct FolderGenreAssignment
-{
-    int total = 0, assigned = 0, conflicts = 0;
-};
 struct RelocationResult
 {
     int64_t movedFiles = 0, conflicts = 0;
 };
-// A named query in the library sidebar. `filters` is the JSON written by
-// core/database/CollectionFilter.h; it is never interpreted by the catalog itself.
-struct SavedCollection
-{
-    int64_t id = 0;
-    juce::String name;
-    juce::String filters;
-    int64_t createdAt = 0, updatedAt = 0;
-};
-// One atomic publication of a finished analysis generation.
-struct SmartPublication
-{
-    int64_t sampleId = 0;
-    int64_t expectedRevision = 0;      // revision read before the job started
-    std::vector<SmartCandidate> candidates;
-    std::vector<SmartInput> inputs;
-    std::vector<SmartExtraction> extractions;
-    // The UCS CatID this pass inferred, if any. The category column is written after the result,
-    // so the resolver receives it here rather than reading a value that is still the old one.
-    juce::String ucsCategory;
-    int extractorVersion = smartExtractorsVersion;
-    int resolverVersion = smartResolverVersion;
-    int dspVersion = smartDspVersion;
-    int64_t generation = 0;            // 0 = allocate a new catalog generation
-    juce::String catalogPath;          // empty = no catalog guard
-};
-struct SmartPublicationOutcome
-{
-    bool published = false;
-    juce::String reason;               // revision-changed, catalog-changed
-    int64_t revision = 0;
-    SmartResult result;
-};
 class SampleRepository
 {
 public:
-    explicit SampleRepository(Database& d) : db(d) {}
+    explicit SampleRepository(Database& d)
+        : db(d), migratorRepo(d), tagsRepo(d), duplicatesRepo(d),
+          smartMetaRepo(d), mlRepoValue(d), collectionsRepo(d) {}
+
+    CatalogSchemaMigrator& migrator() { return migratorRepo; }
+    const CatalogSchemaMigrator& migrator() const { return migratorRepo; }
+    TagRepository& tagRepo() { return tagsRepo; }
+    const TagRepository& tagRepo() const { return tagsRepo; }
+    DuplicateRepository& duplicateRepo() { return duplicatesRepo; }
+    const DuplicateRepository& duplicateRepo() const { return duplicatesRepo; }
+    SmartMetadataRepository& smartRepo() { return smartMetaRepo; }
+    const SmartMetadataRepository& smartRepo() const { return smartMetaRepo; }
+    MlFeedbackRepository& mlRepo() { return mlRepoValue; }
+    const MlFeedbackRepository& mlRepo() const { return mlRepoValue; }
+    CollectionRepository& collectionRepo() { return collectionsRepo; }
+    const CollectionRepository& collectionRepo() const { return collectionsRepo; }
     void createTables();
     // Refuses a catalog that this build must not touch, without creating, migrating or writing
     // anything. The DAW plug-in calls this instead of createTables(): only the application may
@@ -124,6 +100,9 @@ public:
     // in id order with the same chunked transactions as the symlink pass; false when cancelled.
     bool refreshCreatedDates(const std::function<bool()>& cancel = {});
     bool createdDatesComplete() const;
+    // Builds the additive FTS5 trigram index in chunks for large catalogs. Returns false if cancelled.
+    bool refreshSearchIndex(const std::function<bool()>& cancel = {});
+    bool searchIndexComplete() const;
     void setMissing(const std::vector<int64_t>& ids);
     int count(bool includeIgnored = false) const;
     int countInFolder(const juce::String& folder, bool includeDiscContents = true) const;
@@ -185,14 +164,7 @@ public:
     // Find similar keeps a whole-catalog acoustic cache in its own additive table. A vector is tied
     // to the extractor version and to the file hash it was measured from, so a changed file is
     // measured again instead of being compared through a stale description.
-    struct SampleVector
-    {
-        int64_t sampleId = 0;
-        juce::String fileHash;
-        int featureVersion = 0;
-        float inBandShare = 0.0f;
-        std::vector<float> values;
-    };
+    using SampleVector = MlFeedbackRepository::SampleVector;
     void storeSampleVector(const SampleVector&);
     // One transaction for a batch of descriptions. The background pass writes sixteen at a time so
     // a 100k-file library does not pay a commit per file; a cancelled pass keeps what it stored.
@@ -225,13 +197,13 @@ public:
     // Assigns only missing links and returns how many were actually created. Existing links are
     // never removed, so a repeated bulk assignment is idempotent.
     int assignTag(const std::vector<int64_t>& sampleIds, int64_t tagId);
-    struct TagAssignmentOutcome { int added = 0; bool cancelled = false; };
+    using TagAssignmentOutcome = TagRepository::TagAssignmentOutcome;
     // One transaction. Cancellation before the commit rolls the whole batch back, so a cancelled
     // batch leaves no partial links. Ids that are not in the catalog are skipped, never errors.
     TagAssignmentOutcome assignTagBatch(const std::vector<int64_t>& sampleIds, int64_t tagId,
                                         const std::function<bool()>& isCancelled,
                                         bool recordEvidence = false);
-    struct TagPair { int64_t sampleId = 0, tagId = 0; };
+    using TagPair = TagRepository::TagPair;
     // AutoTag applies one class per file, so a batch may carry different tag ids. Missing samples
     // or tags are skipped; previous batches stay committed when a later batch fails.
     TagAssignmentOutcome assignTagPairs(const std::vector<TagPair>& pairs,
@@ -271,13 +243,13 @@ public:
     void updateDuplicateRepresentative(int64_t sampleId);
     void updateDuplicateRepresentatives(const std::vector<int64_t>& sampleIds);
     std::map<int64_t,int> duplicateCounts(const std::vector<int64_t>& sampleIds) const;
-    struct DuplicateInfo { int groupSize = 0; int64_t representativeId = 0; juce::String representativePath; };
+    using DuplicateInfo = DuplicateRepository::DuplicateInfo;
     std::optional<DuplicateInfo> duplicateInfo(int64_t sampleId) const;
     std::vector<SampleRecord> duplicateMembers(int64_t sampleId) const;
     // Byte-identical groups from the duplicates table, largest first. Members keep path order;
     // the catalog's representative is first. At most `maxGroups` groups are returned.
-    struct DuplicateMember { int64_t id = 0; juce::String path; int64_t size = 0; bool missing = false; };
-    struct DuplicateGroup { juce::String hash; int64_t size = 0; std::vector<DuplicateMember> members; };
+    using DuplicateMember = DuplicateRepository::DuplicateMember;
+    using DuplicateGroup = DuplicateRepository::DuplicateGroup;
     std::vector<DuplicateGroup> duplicateGroups(int maxGroups = 500) const;
     // Rebuilds only these groups after rows or files changed in them.
     void refreshDuplicateHashes(const juce::StringArray& hashes);
@@ -333,29 +305,8 @@ public:
     // Where a feedback row came from. Only `user` and `approved` rows may leave the machine:
     // `approved` is an AutoTag proposal the person reviewed and applied, `autoTag` is the app's
     // own guess, and `legacy` predates the column, so its provenance is unknown.
-    enum class FeedbackOrigin { user, approved, autoTag, legacy };
-    struct FeedbackRecord
-    {
-        int64_t sampleId = 0;
-        juce::String fileHash;
-        juce::String targetType;
-        // True only when a person set or corrected the Type field. A resolved type copied into the
-        // row by a tag action is carried in targetType for display, but is not evidence.
-        bool typeConfirmed = false;
-        juce::StringArray tags;
-        // Tags with explicit per-sample evidence: the person assigned them or ticked the AutoTag
-        // proposal. Inherited catalog tags and unreviewed guesses are not here.
-        juce::StringArray confirmedTags;
-        // A row written by a person or a reviewed proposal before per-tag evidence existed: its tag
-        // list was the evidence. Kept so an upgraded catalog does not lose its tag examples when the
-        // evidence table is first populated.
-        bool tagsConfirmed = false;
-        std::vector<float> features;
-        // Schema 16: the v2 vector sits next to the v1 one until a background pass fills it.
-        int featureSchema = 1;
-        std::vector<float> featuresV2;
-        int64_t updatedAt = 0;
-    };
+    using FeedbackOrigin = MlFeedbackRepository::FeedbackOrigin;
+    using FeedbackRecord = MlFeedbackRepository::FeedbackRecord;
     std::vector<juce::String> customTypes() const;
     bool addCustomType(const juce::String& name);
     // Smart collections are additive: the table is created by the application and an older
@@ -399,21 +350,7 @@ public:
 
     // A confirmed sample shaped for the contribution intake: no path, no file hash and no
     // sample id, only what the model learns from.
-    struct ContributionRecord
-    {
-        juce::String recordId;       // stable per row; a correction reuses it
-        juce::String targetType;
-        bool typeConfirmed = false;  // true only when a person set the type
-        bool withdrawn = false;      // latest version cleared every confirmed label
-        juce::StringArray tags;
-        std::vector<float> features;
-        int featureSchema = 1;
-        std::vector<float> featuresV2;
-        juce::String key;            // empty when unknown
-        double bpm = 0.0;
-        bool hasBpm = false;
-        int64_t updatedAt = 0;
-    };
+    using ContributionRecord = MlFeedbackRepository::ContributionRecord;
     // Confirmed samples whose feedback changed after `afterUpdatedAt`, oldest first.
     std::vector<ContributionRecord> contributionRecords(int64_t afterUpdatedAt, int limit) const;
     // Per-catalog marker: the highest updatedAt already accepted by the intake, or 0.
@@ -426,13 +363,13 @@ public:
     // file-name import cannot silently restore the value. Manual assignments always win; an import
     // only fills rows whose source is `none`, `fileName` or `inferred`, and the automatic inference
     // never replaces a CatID read from a UCS file name.
-    enum class UcsSource { none = 0, manual = 1, fileName = 2, manualClear = 3, inferred = 4 };
-    struct UcsWriteOutcome { int changed = 0, skipped = 0; bool cancelled = false; };
+    using UcsSource = SmartMetadataRepository::UcsSource;
+    using UcsWriteOutcome = SmartMetadataRepository::UcsWriteOutcome;
     // One transaction, safe on a worker. `catId` is a CatID from the UCS table; an empty value with
     // `manual` records a manual clear. Rows that are not in the catalog are skipped, never errors.
     UcsWriteOutcome setUcsCategory(const std::vector<int64_t>& sampleIds, const juce::String& catId,
                                    UcsSource source, const std::function<bool()>& isCancelled = {});
-    struct UcsPair { int64_t sampleId = 0; juce::String catId; };
+    using UcsPair = SmartMetadataRepository::UcsPair;
     // A file-name import reads a different CatID per row, so the plan arrives as pairs. The same
     // precedence rule applies: a row a person assigned or deliberately cleared is never touched.
     UcsWriteOutcome setUcsCategoryPairs(const std::vector<UcsPair>& pairs, UcsSource source,
@@ -453,9 +390,14 @@ private:
     std::vector<IgnoredPath> ignoredPathsLocked() const;
     // Caller holds db.mutex and an open transaction.
     void unignorePathLocked(const juce::String& path);
-    void updateDuplicateRepresentativesLocked(const std::vector<int64_t>& sampleIds);
     int64_t upsertLocked(const SampleRecord&, const std::vector<IgnoredPath>* ignoredEntries = nullptr);
     std::vector<juce::String> discPathsLocked(const juce::String& imagePath) const;
     Database& db;
+    CatalogSchemaMigrator migratorRepo;
+    TagRepository tagsRepo;
+    DuplicateRepository duplicatesRepo;
+    SmartMetadataRepository smartMetaRepo;
+    MlFeedbackRepository mlRepoValue;
+    CollectionRepository collectionsRepo;
 };
 } // namespace sonicator

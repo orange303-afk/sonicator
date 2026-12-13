@@ -16,6 +16,7 @@ using namespace sonicator;
 
 namespace {
 
+#if SONICATOR_ENABLE_ONNX
 void encodeVarint(std::vector<uint8_t>& out, uint64_t val)
 {
     while (val > 0x7F) {
@@ -118,6 +119,7 @@ std::vector<uint8_t> createBiasedOnnxModel(int targetClass, float biasAmount = 2
 
     return model;
 }
+#endif
 
 struct BiquadFilter {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
@@ -550,6 +552,7 @@ TEST_CASE("Guitar variations and ML fallback predictions for non-drums", "[accep
         REQUIRE(decision.canonicalType.isEmpty());
     }
 
+#if SONICATOR_ENABLE_ONNX
     // 2. With Guitar model loaded into getSharedClassifier(): produces positive ML prediction "Guitar"
     {
         auto guitarModel = createBiasedOnnxModel(0); // Class 0 = "Guitar"
@@ -591,6 +594,7 @@ TEST_CASE("Guitar variations and ML fallback predictions for non-drums", "[accep
             REQUIRE(c->status == CandidateStatus::Valid);
         }
     }
+#endif
 }
 
 TEST_CASE("Acoustic classification end-to-end pipeline integration", "[acceptance][acoustic][pipeline]")

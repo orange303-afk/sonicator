@@ -11,9 +11,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(SONICATOR_MSVC_COMPILER_JOBS "1" CACHE STRING "MSVC compiler processes per project")
 # ONNX Runtime backs the neural sample classifier. The application never loads a model today, yet
-# the linked runtime carries a macOS minimum of 13.3 and 52 MB of payload, so a build for older
-# systems leaves it out entirely. The tests still exercise it and configure with the option on.
-option(SONICATOR_ENABLE_ONNX "Link ONNX Runtime and compile the neural classifier" ON)
+# the linked runtime carries a macOS minimum of 13.3 and ~52 MB of payload, so it is OFF by
+# default until a model ships. Pass -DSONICATOR_ENABLE_ONNX=ON to include it.
+option(SONICATOR_ENABLE_ONNX "Link ONNX Runtime and compile the neural classifier" OFF)
 if(MSVC AND SONICATOR_MSVC_COMPILER_JOBS GREATER 1)
     # MSBuild /m parallelizes projects, not translation units. Bound compiler parallelism
     # explicitly; release presets serialize projects to avoid multiplying that limit.
@@ -224,9 +224,9 @@ if(NOT MSVC)
 endif()
 add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/diagnostics/Diagnostics.cpp
-    core/settings/ShortcutPreferences.cpp core/database/Database.cpp core/database/CatalogPaths.cpp core/database/CatalogCompatibility.cpp core/database/PathRelocation.cpp core/database/SearchSyntax.cpp core/database/CollectionFilter.cpp core/database/SampleRepository.cpp core/database/FolderIndex.cpp core/settings/AppSettings.cpp
+    core/settings/ShortcutPreferences.cpp core/database/Database.cpp core/database/CatalogDbInternal.cpp core/database/CatalogSchemaMigrator.cpp core/database/CollectionRepository.cpp core/database/TagRepository.cpp core/database/DuplicateRepository.cpp core/database/SmartMetadataRepository.cpp core/database/MlFeedbackRepository.cpp core/database/CatalogPaths.cpp core/database/CatalogCompatibility.cpp core/database/PathRelocation.cpp core/database/SearchSyntax.cpp core/database/CollectionFilter.cpp core/database/SampleRepository.cpp core/database/FolderIndex.cpp core/settings/AppSettings.cpp core/jobs/JobCoordinator.cpp
     core/files/FileDisposal.cpp core/files/DuplicateCleanup.cpp
-    core/scanner/FileScanner.cpp core/dsp/BasicAnalyzer.cpp core/dsp/RhythmAnalyzer.cpp core/dsp/AnalysisAudio.cpp core/dsp/TonalAnalyzer.cpp core/dsp/AcousticFeatures.cpp core/dsp/FastAcousticRules.cpp core/dsp/FeatureExtractorV2.cpp core/dsp/FeatureJson.cpp core/audio/AudioEngine.cpp core/audio/MidiSampler.cpp core/audio/SonicatorFormats.cpp core/audio/PreviewReaderSource.cpp core/audio/SampleAudition.cpp core/audio/HoverAudition.cpp core/audio/ContainerValidation.cpp
+    core/scanner/FileScanner.cpp core/dsp/BasicAnalyzer.cpp core/dsp/RhythmAnalyzer.cpp core/dsp/AnalysisAudio.cpp core/dsp/TonalAnalyzer.cpp core/dsp/AcousticFeatures.cpp core/dsp/FastAcousticRules.cpp core/dsp/FeatureExtractorV2.cpp core/dsp/FeatureJson.cpp core/audio/AudioEngine.cpp core/audio/MidiSampler.cpp core/audio/FormatRegistry.cpp core/audio/SonicatorFormats.cpp core/audio/PreviewReaderSource.cpp core/audio/SampleAudition.cpp core/audio/HoverAudition.cpp core/audio/ContainerValidation.cpp
     core/emu/EblReader.cpp core/emu/EblAudioFormat.cpp
     core/voc/VocAudioFormat.cpp
     core/caf/CafAudioFormat.cpp
@@ -284,6 +284,8 @@ add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/match/MatchPolicy.cpp core/match/SourceMetadata.cpp core/match/MatchRenderService.cpp
     core/ucs/UcsCatalog.cpp core/ucs/UcsInference.cpp core/ucs/UcsModel.cpp core/modules/ModuleRegistry.cpp
     core/search/SimilaritySearch.cpp core/search/LibraryVectorPass.cpp)
+set_source_files_properties(resources/sqlite/sqlite3.c PROPERTIES
+    COMPILE_DEFINITIONS SQLITE_ENABLE_FTS5)
 target_include_directories(SonicatorCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} resources/sqlite)
 target_compile_definitions(SonicatorCore PUBLIC
     SONICATOR_VERSION="${PROJECT_VERSION}"
@@ -326,7 +328,7 @@ juce_add_binary_data(SonicatorAssets SOURCES
     resources/ml/global_model.json
     resources/ml/learning_model.json
     resources/ucs/ucs_model.json)
-add_library(SonicatorUI STATIC ui/MainComponent.cpp ui/shell/AppFonts.cpp ui/shell/AppIcon.cpp ui/shell/WrappedText.cpp ui/settings/AboutText.cpp ui/analysis/AnalysisCard.cpp ui/analysis/KeyBpmBlock.cpp ui/library/FileListPanel.cpp ui/library/CollectionList.cpp ui/library/FolderTree.cpp ui/library/TagStrip.cpp ui/library/RoundTagMenu.cpp ui/library/SearchSyntaxCard.cpp ui/library/TagsMenuPill.cpp ui/waveform/WaveformView.cpp ui/waveform/WaveformDisplay.cpp ui/waveform/SpectrogramRenderer.cpp ui/preview/PreviewPanel.cpp ui/preview/EditCommands.cpp ui/preview/PluginMatchControls.cpp ui/preview/SongProgress.cpp ui/shell/ActionIcons.cpp ui/shell/StudioControls.cpp ui/shell/PanelLayout.cpp ui/shell/PanelSplitter.cpp ui/commands/CommandRegistry.cpp ui/commands/ShortcutBindings.cpp ui/commands/CommandRouter.cpp ui/tagging/AutoTagDialog.cpp ui/split/SplitDialog.cpp ui/extract/ExtractDialog.cpp ui/shell/ThemedDialogs.cpp ui/shell/DialogSurface.cpp ui/updates/UpdateDialog.cpp ui/settings/SettingsPanel.cpp ui/settings/HotkeysPanel.cpp ui/settings/RelocateFoldersPanel.cpp ui/shell/WindowBounds.cpp ui/disc/DiscBrowserPanel.cpp ui/batch/BatchProcessingDialog.cpp ui/cloud/CloudIndex.cpp ui/cloud/CloudView.cpp ui/library/DuplicateCleanupDialog.cpp)
+add_library(SonicatorUI STATIC ui/MainComponent.cpp ui/MainComponentMenus.cpp ui/MainComponentJobs.cpp ui/MainComponentSettings.cpp ui/MainComponentCloudSimilar.cpp ui/library/LibrarySessionController.cpp ui/shell/AppFonts.cpp ui/shell/AppIcon.cpp ui/shell/WrappedText.cpp ui/settings/AboutText.cpp ui/analysis/AnalysisCard.cpp ui/analysis/KeyBpmBlock.cpp ui/library/FileListPanel.cpp ui/library/CollectionList.cpp ui/library/FolderTree.cpp ui/library/TagStrip.cpp ui/library/RoundTagMenu.cpp ui/library/SearchSyntaxCard.cpp ui/library/TagsMenuPill.cpp ui/waveform/WaveformView.cpp ui/waveform/WaveformDisplay.cpp ui/waveform/SpectrogramRenderer.cpp ui/preview/PreviewPanel.cpp ui/preview/EditCommands.cpp ui/preview/PluginMatchControls.cpp ui/preview/SongProgress.cpp ui/shell/ActionIcons.cpp ui/shell/StudioControls.cpp ui/shell/PanelLayout.cpp ui/shell/PanelSplitter.cpp ui/commands/CommandRegistry.cpp ui/commands/ShortcutBindings.cpp ui/commands/CommandRouter.cpp ui/tagging/AutoTagDialog.cpp ui/split/SplitDialog.cpp ui/extract/ExtractDialog.cpp ui/shell/ThemedDialogs.cpp ui/shell/DialogSurface.cpp ui/updates/UpdateDialog.cpp ui/settings/SettingsPanel.cpp ui/settings/HotkeysPanel.cpp ui/settings/RelocateFoldersPanel.cpp ui/shell/WindowBounds.cpp ui/disc/DiscBrowserPanel.cpp ui/batch/BatchProcessingDialog.cpp ui/cloud/CloudIndex.cpp ui/cloud/CloudView.cpp ui/library/DuplicateCleanupDialog.cpp)
 if(APPLE)
     target_sources(SonicatorUI PRIVATE ui/platform/FileClipboard.mm)
 else()
@@ -371,12 +373,13 @@ if(WIN32 AND SONICATOR_ENABLE_ONNX)
             "${ONNXRUNTIME_SOURCE}/runtimes/win-x64/native/onnxruntime.dll" "$<TARGET_FILE_DIR:Sonicator>"
         VERBATIM)
 endif()
-if(UNIX AND NOT APPLE AND SONICATOR_ENABLE_ONNX)
-    # A packaged Linux build ships the runtime beside the binary; $ORIGIN is the loader's own
-    # directory, so nothing points into the build tree. The second entry is where a package keeps
-    # its own shared objects.
+if(UNIX AND NOT APPLE)
+    # A packaged Linux build keeps its own shared objects under ../lib/sonicator; $ORIGIN is the
+    # loader's own directory, so nothing points into the build tree.
     set_target_properties(Sonicator PROPERTIES
         BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN;$ORIGIN/../lib/sonicator")
+endif()
+if(UNIX AND NOT APPLE AND SONICATOR_ENABLE_ONNX)
     # The packaged runtime's SONAME is libonnxruntime.so.1: the loader asks for that name, so the
     # file has to be there under it.
     file(REAL_PATH "${ONNXRUNTIME_SOURCE}/lib/libonnxruntime.so"

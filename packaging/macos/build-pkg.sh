@@ -12,10 +12,10 @@ case "$variant" in
     universal)
         expected_archs="arm64,x86_64"
         host_archs="arm64,x86_64"
-        require_runtime=1
+        require_runtime=0
         min_os="11.0"
-        # The bundled ONNX Runtime declares 13.3 of its own; the universal package carries that
-        # floor until the next release drops the runtime. Only the legacy package is gated.
+        # ONNX Runtime is OFF by default until a model ships; require_runtime flips to 1 below
+        # when the built binary actually links libonnxruntime.
         max_minos=""
         file_suffix="macOS-universal" ;;
     legacy-x86_64)
@@ -35,6 +35,13 @@ test -n "$version"
 app="$build/Sonicator_artefacts/Release/SONICATOR.app"
 vst3="$build/plugin/SonicatorPlugin_artefacts/Release/VST3/SONICATOR.vst3"
 au="$build/plugin/SonicatorPlugin_artefacts/Release/AU/SONICATOR.component"
+if test "$variant" = universal; then
+    if /usr/bin/otool -L "$app/Contents/MacOS/SONICATOR" | /usr/bin/grep -qi onnxruntime; then
+        require_runtime=1
+    else
+        require_runtime=0
+    fi
+fi
 for bundle in "$app" "$vst3" "$au"; do
     /bin/sh "$here/verify-bundle.sh" "$bundle" "$expected_archs" "$require_runtime" "$max_minos"
     actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")"

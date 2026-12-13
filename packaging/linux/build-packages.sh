@@ -20,7 +20,13 @@ build="$(CDPATH='' cd -- "$build" && pwd -P)"
 app="$build/Sonicator_artefacts/Release/SONICATOR"
 runtime="$build/Sonicator_artefacts/Release/libonnxruntime.so.1"
 test -x "$app" || { echo "Missing application: $app" >&2; exit 1; }
-test -f "$runtime" || { echo "Missing runtime: $runtime" >&2; exit 1; }
+needs_onnx=0
+if command -v readelf >/dev/null 2>&1 && readelf -d "$app" 2>/dev/null | grep -q 'libonnxruntime'; then
+    needs_onnx=1
+fi
+if [ "$needs_onnx" -eq 1 ]; then
+    test -f "$runtime" || { echo "Missing runtime: $runtime" >&2; exit 1; }
+fi
 
 deb="$output/SONICATOR-$version-Linux-amd64.deb"
 image="$output/SONICATOR-$version-Linux-x86_64.AppImage"
@@ -79,13 +85,15 @@ stage_tree() {
              "$root/usr/share/applications" "$root/usr/share/doc/sonicator"
     cp "$app" "$root/usr/bin/SONICATOR"
     chmod 755 "$root/usr/bin/SONICATOR"
-    # The runtime's SONAME is libonnxruntime.so.1; the unversioned name is only for linkers.
-    cp "$runtime" "$root/usr/lib/sonicator/libonnxruntime.so.1"
-    chmod 644 "$root/usr/lib/sonicator/libonnxruntime.so.1"
-    ln -sf libonnxruntime.so.1 "$root/usr/lib/sonicator/libonnxruntime.so"
-    if [ -f "$build/Sonicator_artefacts/Release/libonnxruntime_providers_shared.so" ]; then
-        cp "$build/Sonicator_artefacts/Release/libonnxruntime_providers_shared.so" \
-            "$root/usr/lib/sonicator/"
+    if [ "$needs_onnx" -eq 1 ]; then
+        # The runtime's SONAME is libonnxruntime.so.1; the unversioned name is only for linkers.
+        cp "$runtime" "$root/usr/lib/sonicator/libonnxruntime.so.1"
+        chmod 644 "$root/usr/lib/sonicator/libonnxruntime.so.1"
+        ln -sf libonnxruntime.so.1 "$root/usr/lib/sonicator/libonnxruntime.so"
+        if [ -f "$build/Sonicator_artefacts/Release/libonnxruntime_providers_shared.so" ]; then
+            cp "$build/Sonicator_artefacts/Release/libonnxruntime_providers_shared.so" \
+                "$root/usr/lib/sonicator/"
+        fi
     fi
     cp "$here/sonicator.desktop" "$root/usr/share/applications/sonicator.desktop"
     cp "$here/README.txt" "$root/usr/share/doc/sonicator/README.txt"
@@ -96,7 +104,9 @@ stage_tree() {
     done
     verify_glibc "$root/usr/bin/SONICATOR"
     verify_app_rpath "$root/usr/bin/SONICATOR"
-    verify_glibc "$root/usr/lib/sonicator/libonnxruntime.so.1"
+    if [ "$needs_onnx" -eq 1 ]; then
+        verify_glibc "$root/usr/lib/sonicator/libonnxruntime.so.1"
+    fi
     python3 "$repo/packaging/collect-licenses.py" "$build" "$root/usr/share/doc/sonicator/Licenses"
 }
 
@@ -140,11 +150,15 @@ chmod 755 "$image"
 
 # Read the AppImage back: it must contain the payload, not a reference to the staging tree.
 ( cd "$stage" && "$image" --appimage-extract >/dev/null )
-for expected in usr/bin/SONICATOR usr/lib/sonicator/libonnxruntime.so.1 \
+for expected in usr/bin/SONICATOR \
                 usr/share/applications/sonicator.desktop AppRun; do
     test -f "$stage/squashfs-root/$expected" || {
         echo "AppImage is missing $expected" >&2; exit 1; }
 done
+if [ "$needs_onnx" -eq 1 ]; then
+    test -f "$stage/squashfs-root/usr/lib/sonicator/libonnxruntime.so.1" || {
+        echo "AppImage is missing usr/lib/sonicator/libonnxruntime.so.1" >&2; exit 1; }
+fi
 
 echo "Built $deb"
 echo "Built $image"

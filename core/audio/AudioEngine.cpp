@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "core/audio/FormatRegistry.h"
 #include "core/audio/SonicatorFormats.h"
 #include "ContainerValidation.h"
 #include "core/legacy/LegacyFormatProbe.h"
@@ -51,7 +52,7 @@ void AudioEngine::startHostAudio(double sampleRate, int maximumBlockSize)
 {
     const auto rate = sampleRate > 0.0 ? sampleRate : 44100.0;
     const auto blockSize = juce::jmax(1, maximumBlockSize);
-    if (hostMode)
+    if (hostMode.load(std::memory_order_acquire))
     {
         // The host may change the session sample rate or block size without recreating the
         // plugin; re-prepare so preview audio follows the new rate.
@@ -61,28 +62,38 @@ void AudioEngine::startHostAudio(double sampleRate, int maximumBlockSize)
         output.prepareToPlay(blockSize, rate);
         return;
     }
-    hostMode = true;
+    output.deferTransportStop.store(true, std::memory_order_release);
     hostSampleRate = rate;
     hostBlockSize = blockSize;
-    hostRenderAttached = true;
+    hostRenderAttached.store(true, std::memory_order_release);
+    hostMode.store(true, std::memory_order_release);
     if (! readAhead.isThreadRunning()) readAhead.startThread();
     output.prepareToPlay(blockSize, hostSampleRate);
 }
 void AudioEngine::stopHostAudio()
 {
-    if (! hostMode) return;
+    if (! hostMode.load(std::memory_order_acquire)) return;
     stopTransport();
     detachRender();
-    hostMode = false;
-    hostRenderAttached = false;
+    output.deferTransportStop.store(false, std::memory_order_release);
+    output.transportMutedByMidi.store(false, std::memory_order_release);
+    output.stopTransportRequested.store(false, std::memory_order_release);
+    hostMode.store(false, std::memory_order_release);
+    hostRenderAttached.store(false, std::memory_order_release);
     source.setSource(nullptr);
     readAhead.stopThread(2000);
 }
 void AudioEngine::processHostBlock(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi)
 {
     lastHostBlockMs.store(juce::Time::getMillisecondCounter());
-    const juce::ScopedLock callbackGuard(devices.getAudioCallbackLock());
-    if (! hostMode || ! hostRenderAttached)
+    const juce::ScopedTryLock callbackGuard(devices.getAudioCallbackLock());
+    if (! callbackGuard.isLocked())
+    {
+        hostLockSkipped.fetch_add(1, std::memory_order_relaxed);
+        buffer.clear();
+        return;
+    }
+    if (! hostMode.load(std::memory_order_acquire) || ! hostRenderAttached.load(std::memory_order_acquire))
     {
         buffer.clear();
         return;
@@ -91,19 +102,28 @@ void AudioEngine::processHostBlock(juce::AudioBuffer<float>& buffer, const juce:
         output.collector.push(metadata.getMessage());
     output.getNextAudioBlock({ &buffer, 0, buffer.getNumSamples() });
 }
+void AudioEngine::servicePendingHostActions()
+{
+    if (! output.stopTransportRequested.exchange(false, std::memory_order_acq_rel)) return;
+    if (matchedActive.load(std::memory_order_acquire))
+        stopMatchedTransport();
+    else
+        stopTransport();
+    output.transportMutedByMidi.store(false, std::memory_order_release);
+}
 void AudioEngine::detachRender()
 {
     if (deviceMode) { player.setSource(nullptr); return; }
-    if (! hostMode) return;
+    if (! hostMode.load(std::memory_order_acquire)) return;
     const juce::ScopedLock callbackGuard(devices.getAudioCallbackLock());
-    hostRenderAttached = false;
+    hostRenderAttached.store(false, std::memory_order_release);
 }
 void AudioEngine::attachRender()
 {
     if (deviceMode) { player.setSource(&output); return; }
-    if (! hostMode) return;
+    if (! hostMode.load(std::memory_order_acquire)) return;
     const juce::ScopedLock callbackGuard(devices.getAudioCallbackLock());
-    hostRenderAttached = true;
+    hostRenderAttached.store(true, std::memory_order_release);
 }
 bool AudioEngine::stopTransport()
 {
@@ -111,7 +131,7 @@ bool AudioEngine::stopTransport()
     // "stopped" flag. With neither a device nor a host block arriving there is nobody to answer,
     // so detach the source instead of paying that timeout on the message thread.
     const bool callbackAcknowledges = deviceMode
-        || (hostMode && juce::Time::getMillisecondCounter() - lastHostBlockMs.load() < 250);
+        || (hostMode.load(std::memory_order_acquire) && juce::Time::getMillisecondCounter() - lastHostBlockMs.load() < 250);
     if (callbackAcknowledges) { source.stop(); return false; }
     source.setSource(nullptr);
     if (reader != nullptr) attach(); // a stopped transport on the same reader, without the wait
@@ -127,7 +147,7 @@ void AudioEngine::renderPreviewBlock(juce::AudioBuffer<float>& buffer, int numSa
 }
 void AudioEngine::attach()
 {
-    const bool streaming = deviceMode || hostMode;
+    const bool streaming = deviceMode || hostMode.load(std::memory_order_acquire);
     // Looping reads straight from the reader. The read-ahead buffer keeps its own position modulo
     // the file length while the reader also wraps, and the two disagree after the first pass: the
     // buffer stops serving audio and the loop appears to stick. A live range loop has the same
@@ -149,6 +169,8 @@ void AudioEngine::releaseFileTransport()
 bool AudioEngine::loadFile(const juce::File& file)
 {
     const bool midi = isMidiPreview();
+    output.transportMutedByMidi.store(false, std::memory_order_release);
+    output.stopTransportRequested.store(false, std::memory_order_release);
     // A fragment belonged to the previous source; the panel sets a new one with its next mask.
     midiFragment = juce::File();
     releaseFileTransport();
@@ -156,7 +178,8 @@ bool AudioEngine::loadFile(const juce::File& file)
     sampler.clear();
     clearContainers();
     loadedFile = juce::File(); audibleStart = -1; startAtNextPlay = true;
-    if (file.hasFileExtension("cmb;repatch;rfl"))
+    const auto& registry = FormatRegistry::instance();
+    if (registry.isReasonPreviewable(file))
     {
         reasonMetadata=readReasonPatch(file);
         lastError=reasonMetadata.error;
@@ -167,24 +190,23 @@ bool AudioEngine::loadFile(const juce::File& file)
     }
     lastError = validateContainer(file);
     if (lastError.isNotEmpty()) { attachRender(); return false; }
-    const auto extension = file.getFileExtension().toLowerCase();
-    if (extension == ".sf2")
+    const auto kind = registry.classify(file);
+    if (kind == FormatKind::SoundFont)
     {
         attachRender();
         return previewSoundFont(file);
     }
-    if (extension == ".rx2")
+    if (kind == FormatKind::Rex2)
     {
         attachRender();
         return previewRex2(file);
     }
-    if (extension == ".exs" || extension == ".nki" || extension == ".krz"
-        || extension == ".k25" || extension == ".k26" || extension == ".sfz")
+    if (kind == FormatKind::FileInstrument)
     {
         attachRender();
         return previewFileInstrument(file);
     }
-    if (isLegacyTrackerExtension(file))
+    if (kind == FormatKind::Tracker)
     {
         attachRender();
         return previewTracker(file);
@@ -199,6 +221,7 @@ bool AudioEngine::loadFile(const juce::File& file)
         std::unique_ptr<juce::AudioFormatReader>(decoded.release()));
     reader->setLooping(looping);
     attach();
+    playbackMode = PlaybackMode::AudioFile;
     loadedFile = file;
     lastError.clear();
     if (midi) lastError = sampler.load(file);
@@ -208,6 +231,8 @@ bool AudioEngine::loadFile(const juce::File& file)
 }
 void AudioEngine::play()
 {
+    output.transportMutedByMidi.store(false, std::memory_order_release);
+    output.stopTransportRequested.store(false, std::memory_order_release);
     if (matchedActive.load())
     {
         if (! matchReader) return;
@@ -218,7 +243,7 @@ void AudioEngine::play()
         matchedSource.start();
         return;
     }
-    if (trackerMode)
+    if (isTrackerMode())
     {
         if (trackerSampleChosen) { sf2Audition.play(looping); return; }
         // Restarting after the end flushes the renderer ring, so the consumer must be detached.
@@ -233,7 +258,7 @@ void AudioEngine::play()
         return;
     }
     if (auditionMode()) { sf2Audition.play(looping); return; }
-    if (rexMode) { rexSampler.startAudition(looping); return; }
+    if (isRex2Mode()) { rexSampler.startAudition(looping); return; }
     if (! reader) return;
     if (source.hasStreamFinished() || startAtNextPlay)
     {
@@ -252,33 +277,24 @@ void AudioEngine::clearContainers()
     reasonMode=false;
     reasonMetadata={};
     reasonReference=-1;
-    sf2Mode = false;
-    output.sf2Mode = false;
+    playbackMode = PlaybackMode::None;
+    output.route.store(PreviewRoute::Transport, std::memory_order_release);
     sf2Sampler.reset();
     sf2Bank.clear();
     sf2Samples.clear();
     sf2SampleId = invalidSampleId;
     sf2Sample.reset();
     sf2Audition.clear();
-    externalMode = false;
-    output.externalMode = false;
     externalSampler.reset();
     externalInstrument = {};
     externalSampleId = invalidSampleId;
     externalSample.reset();
-    rexMode = false;
-    output.rexMode = false;
     rexSampler.reset();
-    trackerMode = false;
     trackerSampleChosen = false;
-    output.trackerSongMode = false;
-    output.trackerSampleMidi = false;
     trackerSong.unload();
     trackerDocument.reset();
     trackerSampleIdValue = invalidSampleId;
     trackerSample.reset();
-    discMode = false;
-    output.discMidi = false;
     discSample.reset();
     sampleVoices.clear();
     midiSelectionStart = midiSelectionEnd = 0;
@@ -289,7 +305,7 @@ void AudioEngine::applyMidiSelection()
 {
     sampler.clearRange();
     sampleVoices.clearRange();
-    const bool samplePath = ! sf2Mode && ! externalMode && ! rexMode;
+    const bool samplePath = ! isSoundFontMode() && ! isExternalInstrumentMode() && ! isRex2Mode();
     if (midiFragment != juce::File() && samplePath)
     {
         // The fragment already is the selection: it holds exactly the mask window, so a voice
@@ -297,7 +313,7 @@ void AudioEngine::applyMidiSelection()
         return;
     }
     if (! (midiSelectionEnd > midiSelectionStart)) return;
-    if (trackerMode || discMode) sampleVoices.setRange(midiSelectionStart, midiSelectionEnd);
+    if (isTrackerMode() || isDiscMode()) sampleVoices.setRange(midiSelectionStart, midiSelectionEnd);
     else if (samplePath)
         sampler.setRange(midiSelectionStart, midiSelectionEnd);
 }
@@ -313,7 +329,7 @@ void AudioEngine::setMidiSelection(double startSeconds, double endSeconds)
 }
 double AudioEngine::deviceSampleRate() const
 {
-    if (hostMode) return hostSampleRate;
+    if (hostMode.load(std::memory_order_acquire)) return hostSampleRate;
     if (deviceMode)
         if (auto* device = devices.getCurrentAudioDevice())
             return device->getCurrentSampleRate();
@@ -327,7 +343,7 @@ juce::String AudioEngine::instrumentProgramLabel(int index) const
 }
 bool AudioEngine::selectInstrumentProgram(int index)
 {
-    if (! externalMode) { lastError = "Instrument is not loaded"; return false; }
+    if (! isExternalInstrumentMode()) { lastError = "Instrument is not loaded"; return false; }
     detachRender();
     juce::String error;
     if (! sonicator::selectInstrumentProgram(externalInstrument, index, error))
@@ -358,7 +374,7 @@ juce::String AudioEngine::soundFontPresetLabel(int index) const
 }
 bool AudioEngine::selectSoundFontPreset(int index)
 {
-    if (! sf2Mode) return false;
+    if (! isSoundFontMode()) return false;
     detachRender();
     juce::String error;
     const bool ok = sf2Sampler.load(sf2Bank, index, error);
@@ -366,7 +382,7 @@ bool AudioEngine::selectSoundFontPreset(int index)
     else
     {
         sf2Sampler.prepare(deviceSampleRate());
-        output.sf2Mode = true;
+        output.route.store(PreviewRoute::Sf2Kit, std::memory_order_release);
         lastError.clear();
         ++sf2Generation;
         sf2Sampler.setGeneration(sf2Generation);
@@ -378,7 +394,7 @@ bool AudioEngine::selectSoundFontPreset(int index)
 std::vector<SampleDescriptor> AudioEngine::soundFontSamples(juce::String& error) const
 {
     error.clear();
-    if (! sf2Mode) { error = "SoundFont preset is not loaded"; return {}; }
+    if (! isSoundFontMode()) { error = "SoundFont preset is not loaded"; return {}; }
     return sf2Samples;
 }
 bool AudioEngine::refreshSoundFontSamples(bool selectFirstPlayable)
@@ -400,7 +416,7 @@ bool AudioEngine::refreshSoundFontSamples(bool selectFirstPlayable)
 }
 bool AudioEngine::selectSoundFontSample(SampleId id)
 {
-    if (! sf2Mode) { lastError = "SoundFont preset is not loaded"; return false; }
+    if (! isSoundFontMode()) { lastError = "SoundFont preset is not loaded"; return false; }
     const auto found = std::find_if(sf2Samples.begin(), sf2Samples.end(),
         [id] (const SampleDescriptor& descriptor) { return descriptor.id == id; });
     if (found == sf2Samples.end()) { lastError = "SoundFont sample is not part of this preset"; return false; }
@@ -445,8 +461,8 @@ bool AudioEngine::previewFileInstrument(const juce::File& file)
         return false;
     }
     externalSampler.prepare(deviceSampleRate());
-    externalMode = true;
-    output.externalMode = true;
+    playbackMode = PlaybackMode::ExternalKit;
+    output.route.store(PreviewRoute::ExternalKit, std::memory_order_release);
     ++externalGeneration;
     externalSampler.setGeneration(externalGeneration);
     loadedFile = file;
@@ -471,7 +487,7 @@ bool AudioEngine::refreshExternalSamples(bool selectFirstPlayable)
 }
 bool AudioEngine::selectExternalSample(SampleId id)
 {
-    if (! externalMode) { lastError = "Instrument is not loaded"; return false; }
+    if (! isExternalInstrumentMode()) { lastError = "Instrument is not loaded"; return false; }
     if (id < 0 || id >= (int) externalInstrument.sources.size())
     { lastError = "Instrument sample index is out of range"; return false; }
     const auto& descriptor = externalInstrument.sources[(size_t) id];
@@ -510,11 +526,10 @@ bool AudioEngine::previewTracker(const juce::File& file)
     if (document->info().format == TrackerFormat::xi)
     {
         trackerDocument = std::move(document);
-        trackerMode = true;
+        playbackMode = PlaybackMode::Tracker;
         trackerSampleChosen = false;
         trackerSampleIdValue = invalidSampleId;
-        output.trackerSongMode = false;
-        output.trackerSampleMidi = false;
+        output.route.store(PreviewRoute::Transport, std::memory_order_release);
         ++trackerGenerationValue;
         loadedFile = file;
         lastError.clear();
@@ -535,11 +550,10 @@ bool AudioEngine::previewTracker(const juce::File& file)
     }
     trackerDocument = std::move(document);
     trackerSong.setLooping(looping);
-    trackerMode = true;
+    playbackMode = PlaybackMode::Tracker;
     trackerSampleChosen = false;
     trackerSampleIdValue = invalidSampleId;
-    output.trackerSongMode = true;
-    output.trackerSampleMidi = false;
+    output.route.store(PreviewRoute::TrackerSong, std::memory_order_release);
     ++trackerGenerationValue;
     loadedFile = file;
     lastError.clear();
@@ -555,7 +569,7 @@ const TrackerDocumentInfo& AudioEngine::trackerInfo() const
 
 bool AudioEngine::trackerHasSong() const
 {
-    return trackerMode && trackerDocument != nullptr
+    return isTrackerMode() && trackerDocument != nullptr
         && trackerDocument->info().format != TrackerFormat::xi;
 }
 
@@ -567,7 +581,7 @@ const std::vector<TrackerSampleSlot>& AudioEngine::trackerSlots() const
 
 bool AudioEngine::selectTrackerSample(SampleId id)
 {
-    if (! trackerMode || trackerDocument == nullptr)
+    if (! isTrackerMode() || trackerDocument == nullptr)
     { lastError = "No tracker module is loaded"; return false; }
     const auto& slots = trackerDocument->slots();
     if (id < 0 || id >= (int) slots.size()) { lastError = "Sample slot is out of range"; return false; }
@@ -581,8 +595,6 @@ bool AudioEngine::selectTrackerSample(SampleId id)
     { lastError = error.isNotEmpty() ? error : "Cannot decode this sample"; return false; }
     // The song stops here; its position is kept by the renderer so returning to it is explicit.
     trackerSong.pause();
-    discMode = false;
-    output.discMidi = false;
     discSample.reset();
     {
         const juce::ScopedLock callbackGuard(devices.getAudioCallbackLock());
@@ -596,8 +608,7 @@ bool AudioEngine::selectTrackerSample(SampleId id)
     trackerSample = audio;
     trackerSampleIdValue = id;
     trackerSampleChosen = true;
-    output.trackerSongMode = false;
-    output.trackerSampleMidi = true;
+    output.route.store(PreviewRoute::TrackerSampleMidi, std::memory_order_release);
     ++trackerGenerationValue;
     lastError.clear();
     return true;
@@ -605,7 +616,7 @@ bool AudioEngine::selectTrackerSample(SampleId id)
 
 bool AudioEngine::selectTrackerWholeSong()
 {
-    if (! trackerMode) { lastError = "No tracker module is loaded"; return false; }
+    if (! isTrackerMode()) { lastError = "No tracker module is loaded"; return false; }
     if (! trackerHasSong())
     {
         lastError = "An XI file contains one instrument, not a song";
@@ -622,8 +633,7 @@ bool AudioEngine::selectTrackerWholeSong()
         sf2Audition.clear();
         sampleVoices.reset();
     }
-    output.trackerSongMode = true;
-    output.trackerSampleMidi = false;
+    output.route.store(PreviewRoute::TrackerSong, std::memory_order_release);
     ++trackerGenerationValue;
     lastError.clear();
     return true;
@@ -647,10 +657,10 @@ bool AudioEngine::setDiscSample(const SampleAudioPtr& audio, bool looping, int64
         if (looping) sf2Audition.setLoopRange(loopStart, loopEnd, pingPong);
         sampleVoices.setSource(audio, looping, loopStart, loopEnd, pingPong);
     }
-    discMode = true;
+    playbackMode = PlaybackMode::Disc;
     discSample = audio;
     ++discGenerationValue;
-    output.discMidi = true;
+    output.route.store(PreviewRoute::DiscMidi, std::memory_order_release);
     lastError.clear();
     attachRender();
     return true;
@@ -667,8 +677,8 @@ void AudioEngine::clearDiscSample()
         sampleVoices.reset();
         sampleVoices.clear();
     }
-    discMode = false;
-    output.discMidi = false;
+    playbackMode = PlaybackMode::None;
+    output.route.store(PreviewRoute::Transport, std::memory_order_release);
     discSample.reset();
     ++discGenerationValue;
     lastError.clear();
@@ -688,8 +698,8 @@ bool AudioEngine::previewRex2(const juce::File& file, int startNote)
         return false;
     }
     rexSampler.prepare(deviceSampleRate());
-    rexMode = true;
-    output.rexMode = true;
+    playbackMode = PlaybackMode::Rex2;
+    output.route.store(PreviewRoute::RexSlice, std::memory_order_release);
     loadedFile = file;
     lastError.clear();
     if (! isMidiPreview()) setMidiPreview(true);
@@ -721,8 +731,8 @@ bool AudioEngine::previewSoundFont(const juce::File& file, int presetIndex)
         return false;
     }
     sf2Sampler.prepare(deviceSampleRate());
-    sf2Mode = true;
-    output.sf2Mode = true;
+    playbackMode = PlaybackMode::SoundFont;
+    output.route.store(PreviewRoute::Sf2Kit, std::memory_order_release);
     ++sf2Generation;
     sf2Sampler.setGeneration(sf2Generation);
     loadedFile = file;
@@ -745,14 +755,14 @@ void AudioEngine::pause()
         }
         return;
     }
-    if (trackerMode)
+    if (isTrackerMode())
     {
         if (trackerSampleChosen) sf2Audition.pause();
         else trackerSong.pause();
         return;
     }
     if (auditionMode()) { sf2Audition.pause(); return; }
-    if (rexMode) { rexSampler.pauseAudition(); return; }
+    if (isRex2Mode()) { rexSampler.pauseAudition(); return; }
     // Pause keeps the position. Without a running callback stopTransport() rebuilds the
     // transport instead of waiting for an acknowledgement, which rewinds it.
     const auto positionBefore = position();
@@ -761,6 +771,8 @@ void AudioEngine::pause()
 }
 void AudioEngine::stop()
 {
+    output.transportMutedByMidi.store(false, std::memory_order_release);
+    output.stopTransportRequested.store(false, std::memory_order_release);
     if (matchedActive.load())
     {
         stopMatchedTransport();
@@ -770,8 +782,8 @@ void AudioEngine::stop()
         return;
     }
     if (auditionMode()) sf2Audition.stop();
-    if (rexMode) rexSampler.stopAudition();
-    if (trackerMode && trackerSampleChosen) sf2Audition.stop();
+    if (isRex2Mode()) rexSampler.stopAudition();
+    if (isTrackerMode() && trackerSampleChosen) sf2Audition.stop();
     stopTransport(); source.setPosition(0); startAtNextPlay = true;
     detachRender();
     sampler.reset();
@@ -780,7 +792,7 @@ void AudioEngine::stop()
     rexSampler.reset();
     sampleVoices.reset();
     // Stop always returns the composition to its beginning, including when a sample is selected.
-    if (trackerMode) trackerSong.stop();
+    if (isTrackerMode()) trackerSong.stop();
     attachRender();
 }
 void AudioEngine::seek(double seconds)
@@ -792,7 +804,7 @@ void AudioEngine::seek(double seconds)
         startAtNextPlay = false;
         return;
     }
-    if (trackerMode)
+    if (isTrackerMode())
     {
         if (trackerSampleChosen) { sf2Audition.seek(juce::jlimit(0.0, length(), seconds)); return; }
         const double target = juce::jlimit(0.0, length(), seconds);
@@ -803,13 +815,13 @@ void AudioEngine::seek(double seconds)
         return;
     }
     if (auditionMode()) { sf2Audition.seek(juce::jlimit(0.0, length(), seconds)); return; }
-    if (rexMode) { rexSampler.seekAudition(juce::jlimit(0.0, length(), seconds)); return; }
+    if (isRex2Mode()) { rexSampler.seekAudition(juce::jlimit(0.0, length(), seconds)); return; }
     source.setPosition(juce::jlimit(0.0, length(), seconds)); startAtNextPlay = false;
 }
 void AudioEngine::prepareMatchedTransport()
 {
     int block = 512;
-    if (hostMode) block = juce::jmax (1, hostBlockSize);
+    if (hostMode.load(std::memory_order_acquire)) block = juce::jmax (1, hostBlockSize);
     else if (deviceMode)
     {
         const auto setup = devices.getAudioDeviceSetup();
@@ -821,7 +833,7 @@ void AudioEngine::prepareMatchedTransport()
 void AudioEngine::attachMatched()
 {
     if (matchReader == nullptr) return;
-    const bool streaming = deviceMode || hostMode;
+    const bool streaming = deviceMode || hostMode.load(std::memory_order_acquire);
     // The same rule as attach(): a looping reader must read straight from the file. The read-ahead
     // buffer wraps on its own modulo the length, so after one pass it serves stale audio or
     // nothing and the loop sticks. The spectral audition loops for as long as Loop is on.
@@ -833,14 +845,14 @@ void AudioEngine::attachMatched()
 
 bool AudioEngine::stopMatchedTransport()
 {
-    if (! hostMode && ! deviceMode)
+    if (! hostMode.load(std::memory_order_acquire) && ! deviceMode)
     {
         matchedSource.setSource(nullptr);
         matchedAttached = false;
         return true;
     }
     const bool callbackAcknowledges = deviceMode
-        || (hostMode && juce::Time::getMillisecondCounter() - lastHostBlockMs.load() < 250);
+        || (hostMode.load(std::memory_order_acquire) && juce::Time::getMillisecondCounter() - lastHostBlockMs.load() < 250);
     if (callbackAcknowledges) { matchedSource.stop(); return false; }
     matchedSource.setSource(nullptr);
     matchedAttached = false;
@@ -919,14 +931,14 @@ void AudioEngine::setLooping(bool enabled)
     looping = enabled;
     sampler.loop = enabled;
     sampleVoices.setLooping(enabled);
-    if (trackerMode)
+    if (isTrackerMode())
     {
         if (trackerSampleChosen) sf2Audition.setLooping(enabled);
         else trackerSong.setLooping(enabled);
         return;
     }
     if (auditionMode()) { sf2Audition.setLooping(enabled); return; }
-    if (rexMode) { rexSampler.setAuditionLoop(enabled); return; }
+    if (isRex2Mode()) { rexSampler.setAuditionLoop(enabled); return; }
     if (! reader) return;
     auto positionBefore = position(); bool resume = isPlaying();
     stopTransport(); source.setSource(nullptr);
@@ -961,7 +973,7 @@ void AudioEngine::setMidiFragment(const juce::File& preparedFile)
     // With MIDI preview off the sampler is empty anyway; the fragment is decoded on the next
     // toggle through midiSourceFile().
     if (! isMidiPreview()) return;
-    const bool samplePath = ! sf2Mode && ! externalMode && ! rexMode && ! trackerMode && ! discMode;
+    const bool samplePath = playbackMode == PlaybackMode::AudioFile || playbackMode == PlaybackMode::None;
     if (! samplePath)
     {
         // Container voices cannot adopt a WAV; the time window still restricts them.
@@ -996,8 +1008,8 @@ bool AudioEngine::setMidiPreview(bool enabled)
 {
     if (enabled == isMidiPreview()) return true;
     lastError.clear();
-    const bool wantsSample = enabled && midiSourceFile() != juce::File() && ! sf2Mode
-        && ! externalMode && ! rexMode && ! trackerMode && ! discMode;
+    const bool wantsSample = enabled && midiSourceFile() != juce::File()
+        && (playbackMode == PlaybackMode::AudioFile || playbackMode == PlaybackMode::None);
     MidiSampler::Decoded decoded;
     // The whole file is decoded before any state is touched, so ordinary preview continues to play
     // while the MIDI sample is prepared. Only the buffer swap needs the callback lock.

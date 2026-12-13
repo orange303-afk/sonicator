@@ -18,7 +18,7 @@ TEST_CASE("REX MIDI boost does not boost whole loop audition", "[.real-rex-gain]
     SampleAudition audition; ExternalKitSampler external;
     TrackerSongRenderer tracker; SampleVoicePlayer voices;
     PreviewOutput output(transport, sampler, kit, rex, audition, external, tracker, voices);
-    output.prepareToPlay(128, 44100); output.midi = true; output.rexMode = true; output.gain = 0.5f;
+    output.prepareToPlay(128, 44100); output.midi = true; output.route = PreviewRoute::RexSlice; output.gain = 0.5f;
     reference.prepare(44100); auditionReference.prepare(44100);
     juce::AudioBuffer<float> midiOnly(2, 4096), auditionOnly(2, 4096), mixed(2, 4096);
     juce::MidiBuffer midi, empty;
@@ -218,7 +218,7 @@ TEST_CASE("REX2 slices respond to different notes and to NoteOff", "[.real-rex-p
     TrackerSongRenderer tracker; SampleVoicePlayer voices;
     PreviewOutput output(transport, ordinary, sf2, slices, auditionSource, externalSource, tracker, voices);
     output.prepareToPlay(512, 44100);
-    output.midi = true; output.rexMode = true;
+    output.midi = true; output.route = PreviewRoute::RexSlice;
     output.collector.push(juce::MidiMessage::noteOn(1, 36, 1.0f));
     juce::AudioBuffer<float> mixed(2, 512);
     output.getNextAudioBlock({ &mixed, 0, 512 });

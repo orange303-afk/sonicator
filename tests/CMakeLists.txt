@@ -1,7 +1,3 @@
-if(NOT SONICATOR_ENABLE_ONNX)
-    message(FATAL_ERROR "SonicatorTests exercise the ONNX classifier; configure with "
-                        "-DSONICATOR_ENABLE_ONNX=ON, or with -DBUILD_TESTING=OFF for a build without it")
-endif()
 add_executable(SonicatorTests TestRhythmAnalyzer.cpp TestIgnore.cpp TestStereoPairs.cpp TestSilenceSplit.cpp TestMain.cpp TestScaffold.cpp TestSettings.cpp TestDatabase.cpp TestScanner.cpp TestAnalyzer.cpp TestAudioEngine.cpp TestIndexing.cpp TestUI.cpp TestShell.cpp TestScale.cpp TestFormats.cpp TestExternalLibrary.cpp TestSelection.cpp TestExport.cpp TestLibraryDrag.cpp TestPathRelocation.cpp TestSmartResolver.cpp TestNameHeuristics.cpp TestWavMetadata.cpp TestAiffMetadata.cpp TestAbletonAsd.cpp TestRex2Metadata.cpp TestSmartDatabase.cpp TestSmartIndexing.cpp TestSmartFoundation.cpp TestSmartCollections.cpp TestRealMetadata.cpp TestSearchSyntax.cpp TestAssetIndexing.cpp TestRecentTags.cpp TestTagRanking.cpp TestRoundTagLayout.cpp TestTagging.cpp TestAutoTag.cpp TestAutoTagService.cpp TestSf2Bank.cpp TestSf2Samples.cpp TestSf2Preview.cpp TestSf2Kit.cpp TestSamplerFormats.cpp TestRealSamplerFormats.cpp TestRealSf2.cpp TestRealRex.cpp TestTrackerFormats.cpp TestAssetCompatibility.cpp TestDiscSources.cpp TestDiscSectors.cpp TestDiscProbe.cpp TestIso9660.cpp TestDiscAudio.cpp TestAkaiFilesystem.cpp TestDiscIndexing.cpp TestDiscPreview.cpp TestDiscBrowserService.cpp TestCueSheet.cpp TestRealDiscImages.cpp TestDiscAcceptance.cpp TestAkaiSampleReader.cpp TestStereoPair.cpp TestEmbeddedSamples.cpp TestExtractService.cpp TestExtractDisc.cpp TestExtractCandidates.cpp TestExtractFollowUp.cpp TestEblReader.cpp TestEblFormat.cpp TestEblCorpus.cpp)
 target_link_libraries(SonicatorTests PRIVATE SonicatorUI SonicatorAssets Catch2::Catch2)
 target_sources(SonicatorTests PRIVATE TestUIPolish.cpp)
@@ -30,12 +26,14 @@ target_sources(SonicatorTests PRIVATE TestFolderIndex.cpp)
 target_sources(SonicatorTests PRIVATE TestFileSafety.cpp)
 target_sources(SonicatorTests PRIVATE TestDuplicateDialog.cpp)
 target_compile_definitions(SonicatorTests PRIVATE SONICATOR_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures" JUCE_MODAL_LOOPS_PERMITTED=1 SONICATOR_RESOURCE_DIR="${CMAKE_SOURCE_DIR}/resources/ml")
-set_target_properties(SonicatorTests PROPERTIES BUILD_RPATH "${ONNXRUNTIME_SOURCE}/lib")
-if(WIN32)
-    add_custom_command(TARGET SonicatorTests POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${ONNXRUNTIME_SOURCE}/runtimes/win-x64/native/onnxruntime.dll" "$<TARGET_FILE_DIR:SonicatorTests>"
-        VERBATIM)
+if(SONICATOR_ENABLE_ONNX)
+    set_target_properties(SonicatorTests PROPERTIES BUILD_RPATH "${ONNXRUNTIME_SOURCE}/lib")
+    if(WIN32)
+        add_custom_command(TARGET SonicatorTests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${ONNXRUNTIME_SOURCE}/runtimes/win-x64/native/onnxruntime.dll" "$<TARGET_FILE_DIR:SonicatorTests>"
+            VERBATIM)
+    endif()
 endif()
 add_test(NAME SonicatorTests COMMAND SonicatorTests)
 target_sources(SonicatorTests PRIVATE TestFeatureExtractorV2.cpp)
@@ -93,6 +91,7 @@ target_sources(SonicatorTests PRIVATE TestStudioRendering.cpp)
 target_sources(SonicatorTests PRIVATE TestManualShots.cpp)
 target_sources(SonicatorTests PRIVATE TestManualClaims.cpp)
 target_sources(SonicatorTests PRIVATE TestSettingsRegressions.cpp)
+target_sources(SonicatorTests PRIVATE TestDomainRepositories.cpp TestJobCoordinator.cpp TestFormatRegistry.cpp)
 target_sources(SonicatorTests PRIVATE TestSmartGenre.cpp)
 target_sources(SonicatorTests PRIVATE TestGenreColumn.cpp)
 target_sources(SonicatorTests PRIVATE TestSoundDesign.cpp)

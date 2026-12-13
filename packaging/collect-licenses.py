@@ -8,7 +8,10 @@ repo = pathlib.Path(__file__).resolve().parents[1]
 build, output = map(pathlib.Path, sys.argv[1:])
 # The ONNX Runtime NuGet package is extracted into a versioned directory; the newest one is the
 # runtime this build used. A build without the classifier never downloads it and ships no notice.
-onnx_sources = sorted(build.glob("onnxruntime-*-src"))
+cache_file = build / "CMakeCache.txt"
+onnx_disabled = (cache_file.is_file()
+                 and "SONICATOR_ENABLE_ONNX:BOOL=OFF" in cache_file.read_text(encoding="utf-8", errors="ignore"))
+onnx_sources = [] if onnx_disabled else sorted(build.glob("onnxruntime-*-src"))
 onnx_source = onnx_sources[-1] if onnx_sources else None
 files = {
     repo / "LICENSE": "SONICATOR-AGPL.txt",

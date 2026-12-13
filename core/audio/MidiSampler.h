@@ -79,6 +79,18 @@ private:
     void renderRange(juce::AudioBuffer<float>&,int start,int count);
     void release(Voice&);
 };
+enum class PreviewRoute : int
+{
+    Transport = 0,
+    MidiSampler,
+    Sf2Kit,
+    ExternalKit,
+    RexSlice,
+    TrackerSong,
+    TrackerSampleMidi,
+    DiscMidi
+};
+
 class PreviewOutput final : public juce::AudioSource
 {
 public:
@@ -94,12 +106,10 @@ public:
     void getNextAudioBlock(const juce::AudioSourceChannelInfo&) override;
     MidiEventQueue collector;
     std::atomic<bool> midi {false};
-    std::atomic<bool> sf2Mode {false};
-    std::atomic<bool> externalMode {false};
-    std::atomic<bool> rexMode {false};
-    std::atomic<bool> trackerSongMode {false};
-    std::atomic<bool> trackerSampleMidi {false};
-    std::atomic<bool> discMidi {false};
+    std::atomic<PreviewRoute> route { PreviewRoute::Transport };
+    std::atomic<bool> deferTransportStop { false };
+    std::atomic<bool> transportMutedByMidi { false };
+    std::atomic<bool> stopTransportRequested { false };
     std::atomic<float> gain {0.7f};
     std::atomic<float> lastOutputPeak {0.0f};
 private:

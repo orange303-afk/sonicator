@@ -19,9 +19,8 @@ def identifier(prefix, value):
     return prefix + hashlib.sha256(value.encode("utf-8")).hexdigest()[:32]
 
 
-required = ["app/SONICATOR.exe", "app/onnxruntime.dll",
+required = ["app/SONICATOR.exe",
             "vst3/Contents/x86_64-win/SONICATOR.vst3",
-            "vst3/Contents/x86_64-win/onnxruntime.dll",
             "vst3/Contents/Resources/moduleinfo.json"]
 for path in stage.rglob("*"):
     if path.is_symlink():
@@ -29,6 +28,8 @@ for path in stage.rglob("*"):
 for relative in required:
     if not (stage / relative).is_file():
         sys.exit(f"Missing MSI payload: {relative}")
+if (stage / "app/onnxruntime.dll").is_file() != (stage / "vst3/Contents/x86_64-win/onnxruntime.dll").is_file():
+    sys.exit("Missing MSI payload: onnxruntime.dll must be present in both app and vst3 or in neither")
 root = ET.Element(f"{{{namespace}}}Wix")
 for folder, directory_id, group_id in [("app", "INSTALLFOLDER", "AppPayload"),
                                         ("vst3", "VST3BUNDLE", "Vst3Payload"),

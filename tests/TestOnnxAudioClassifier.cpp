@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include "core/ml/MelSpectrogram.h"
+#if SONICATOR_ENABLE_ONNX
 #include "core/ml/OnnxAudioClassifier.h"
+#endif
 #include <vector>
 #include <cstdint>
 #include <cmath>
@@ -10,6 +12,7 @@
 
 namespace {
 
+#if SONICATOR_ENABLE_ONNX
 void encodeVarint(std::vector<uint8_t>& out, uint64_t val)
 {
     while (val > 0x7F) {
@@ -125,6 +128,7 @@ std::vector<uint8_t> createMinimalOnnxModel(int numClasses = 11)
 
     return model;
 }
+#endif
 
 juce::AudioBuffer<float> createSineBuffer(double freqHz, double sampleRate, int numSamples)
 {
@@ -252,6 +256,7 @@ TEST_CASE("MelSpectrogram frequency response", "[ml]")
     REQUIRE(highTopHalf > highBottomHalf * 10.0f);
 }
 
+#if SONICATOR_ENABLE_ONNX
 TEST_CASE("OnnxAudioClassifier lifecycle, error handling and classification", "[ml]")
 {
     sonicator::OnnxAudioClassifier classifier;
@@ -372,3 +377,4 @@ TEST_CASE("OnnxAudioClassifier lifecycle, error handling and classification", "[
         }
     }
 }
+#endif

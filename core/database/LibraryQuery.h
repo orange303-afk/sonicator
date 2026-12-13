@@ -65,4 +65,12 @@ struct LibraryPage
     std::vector<SampleRecord> samples;
     int total = 0;
 };
+struct IgnoredPath
+{
+    juce::String path;
+    bool folder = false;
+    int64_t createdAt = 0;
+};
+// Lock-free matcher shared by the repository, folder tree, file list and scanner.
+bool isPathIgnored(const juce::String& path, const std::vector<IgnoredPath>& entries);
 } // namespace sonicator

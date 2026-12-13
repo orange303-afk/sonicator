@@ -30,9 +30,9 @@ When an item is finished, record the commit or document here and append `✅` to
 
 ## Open owner decisions
 
-- **ONNX Runtime** is linked into every build (tens of megabytes), but no model file ships and nothing
-  calls `loadModel`, so the classifier branch is inactive; Type comes from DSP rules and learned
-  prototypes. Keep the library for a future model, drop it, or ship a model — the owner decides.
+- **ONNX Runtime** is opt-in (`SONICATOR_ENABLE_ONNX=OFF` by default since 0.6.x): no model file ships
+  and nothing calls `loadModel`, so the classifier branch is inactive and Type comes from DSP rules
+  and learned prototypes. The `SONICATOR_ENABLE_ONNX=ON` path stays intact for a future local model.
   Recorded in `docs/DEPENDENCIES.md`.
 - **Repository location:** the checkout lives in `~/Documents`, which iCloud synchronises. Builds inside
   it stall on evicted files and git operations that walk the history take minutes. Moving the checkout

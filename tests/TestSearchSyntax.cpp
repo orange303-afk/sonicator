@@ -2,7 +2,10 @@
 #include "core/database/SampleRepository.h"
 #include "core/database/SearchSyntax.h"
 #include "ui/library/SearchSyntaxCard.h"
+#include "ui/library/LibraryQueryRunner.h"
 #include "TestHelpers.h"
+#include <sqlite3.h>
+#include <atomic>
 using namespace sonicator;
 namespace {
 int64_t addSample(SampleRepository& repo, const juce::String& name, const juce::String& format)
@@ -330,4 +333,233 @@ TEST_CASE("The syntax card lists only forms the parser reads", "[search][syntax]
         }
         CHECK(terms[0].kind != SearchKind::Text);
     }
+}
+
+TEST_CASE("FTS5 trigram index accelerates text queries and stays synced across mutations",
+          "[search][fts5][database]")
+{
+    TestDirectory t;
+    const auto dbFile = t.dir.getChildFile("fts-sync.sqlite");
+    const auto oldFolder = t.dir.getChildFile("old_pack");
+    const auto newFolder = t.dir.getChildFile("new_pack");
+    oldFolder.createDirectory();
+    newFolder.createDirectory();
+
+    Database db(dbFile);
+    SampleRepository repo(db);
+    repo.createTables();
+    REQUIRE(repo.searchIndexComplete());
+
+    auto makeRec = [](const juce::String& path, const juce::String& name,
+                      const juce::String& fmt = "WAV", const juce::String& container = {})
+    {
+        SampleRecord r;
+        r.filePath = path;
+        r.fileName = name;
+        r.format = fmt;
+        r.fileHash = path + "-" + name;
+        r.containerPath = container;
+        return r;
+    };
+
+    const auto kickPath = oldFolder.getChildFile("alpha_kick.wav").getFullPathName();
+    const auto snarePath = oldFolder.getChildFile("bravo_snare.aif").getFullPathName();
+    const auto fxPath = t.dir.getChildFile("fx_riser_99.wav").getFullPathName();
+    const auto discImg = t.dir.getChildFile("akai.img").getFullPathName();
+    const auto cyrName = juce::String::fromUTF8("\xD0\x91\xD0\xB0\xD1\x81_Lead.wav");
+    const auto cyrPath = t.dir.getChildFile(cyrName).getFullPathName();
+
+    const auto kickId = repo.upsert(makeRec(kickPath, "alpha_kick.wav", "WAV"));
+    repo.upsert(makeRec(snarePath, "bravo_snare.aif", "AIFF"));
+    repo.upsert(makeRec(fxPath, "fx_riser_99.wav", "WAV"));
+    repo.upsert(makeRec(cyrPath, cyrName, "WAV"));
+
+    // Query plan uses samples_fts for 3+ codepoint terms (text, phrase, name:, alternation).
+    for (const auto* q : { "kick", "\"deep\"", "name:alpha", "kick|snare" })
+    {
+        LibraryFilter f;
+        f.text = q;
+        INFO("query: " << q);
+        CHECK(repo.explainQueryIds(f).contains("samples_fts"));
+    }
+
+    // 1-2 char terms and negated terms remain accurate without breaking trigram bounds.
+    CHECK(count(repo, "fx") == 1);
+    CHECK(count(repo, "fx -riser") == 0);
+    CHECK(count(repo, "kick") == 1);
+    CHECK(count(repo, juce::String::fromUTF8("\xD0\xB1\xD0\xB0\xD1\x81")) == 1);
+    CHECK(count(repo, "kick|snare") == 2);
+
+    // Upsert update on same path replaces FTS entry (old filename disappears, new filename appears).
+    repo.upsert(makeRec(kickPath, "omega_tom.wav", "WAV"));
+    CHECK(count(repo, "name:alpha_kick") == 0);
+    CHECK(count(repo, "name:omega_tom") == 1);
+    CHECK(count(repo, "omega_tom") == 1);
+    CHECK(repo.findById(kickId)->fileName == "omega_tom.wav");
+
+    // Disc contents upsert and delete stay in sync.
+    repo.replaceDiscContents(discImg, 1024, 100,
+                             { makeRec(discImg + "::disc_pad_01", "disc_pad_01", "AKAI", discImg) });
+    CHECK(count(repo, "disc_pad_01") == 1);
+    repo.deleteDiscContents(discImg);
+    CHECK(count(repo, "disc_pad_01") == 0);
+
+    // relocateRoots updates FTS entries for moved paths.
+    repo.addRoot(oldFolder.getFullPathName());
+    const auto reloc = repo.relocateRoots({ { oldFolder.getFullPathName(), newFolder.getFullPathName() } });
+    CHECK(reloc.movedFiles == 2);
+    CHECK(count(repo, "old_pack") == 0);
+    CHECK(count(repo, "new_pack") == 2);
+
+    // removeSamplesWithFormats, removeByPaths, and removeFolder prune FTS rows.
+    CHECK(repo.removeSamplesWithFormats({ "AIFF" }) == 1);
+    CHECK(count(repo, "bravo_snare") == 0);
+    repo.removeByPaths({ fxPath });
+    CHECK(count(repo, "fx_riser_99") == 0);
+    repo.removeFolder(newFolder.getFullPathName());
+    CHECK(count(repo, "omega_tom") == 0);
+}
+
+TEST_CASE("FTS5 search falls back to LIKE when absent and rebuilds in chunks",
+          "[search][fts5][database]")
+{
+    TestDirectory t;
+    const auto dbFile = t.dir.getChildFile("fts-rebuild.sqlite");
+    Database db(dbFile);
+    SampleRepository repo(db);
+    repo.createTables();
+    addSample(repo, "100%_kick_alpha.wav", "WAV");
+    addSample(repo, "snare_beta.wav", "WAV");
+    addSample(repo, "pad_gamma.wav", "WAV");
+
+    // Simulate a legacy catalog without samples_fts or ready marker.
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(dbFile.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(raw, "DROP TABLE samples_fts; DELETE FROM smart_meta WHERE key IN ('search_fts_v1','search_fts_last_id');",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+
+    CHECK_FALSE(repo.searchIndexComplete());
+    // Queries still return exact results via LIKE fallback.
+    CHECK(count(repo, "100%") == 1);
+    CHECK(count(repo, "kick_alpha") == 1);
+    CHECK(count(repo, "snare|pad") == 2);
+
+    // Re-run createTables() to recreate virtual table, then rebuild via refreshSearchIndex().
+    // First test cancellation at the first check, then resume to completion.
+    repo.createTables();
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(dbFile.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(raw, "DELETE FROM samples_fts; DELETE FROM smart_meta WHERE key IN ('search_fts_v1','search_fts_last_id');",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    CHECK_FALSE(repo.searchIndexComplete());
+    CHECK_FALSE(repo.refreshSearchIndex([] { return true; }));
+    CHECK_FALSE(repo.searchIndexComplete());
+    REQUIRE(repo.refreshSearchIndex([] { return false; }));
+    REQUIRE(repo.searchIndexComplete());
+    CHECK(count(repo, "100%") == 1);
+    CHECK(count(repo, "kick_alpha") == 1);
+    CHECK(count(repo, "snare|pad") == 2);
+    LibraryFilter f;
+    f.text = "kick_alpha";
+    CHECK(repo.explainQueryIds(f).contains("samples_fts"));
+}
+
+TEST_CASE("LibraryQueryRunner executes paged and virtual queries on a background thread",
+          "[search][async][database]")
+{
+    TestDirectory t;
+    const auto dbFile = t.dir.getChildFile("async-query.sqlite");
+    Database db(dbFile);
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto k1 = addSample(repo, "kick_01.wav", "WAV");
+    const auto k2 = addSample(repo, "kick_02.wav", "WAV");
+    addSample(repo, "snare_01.wav", "WAV");
+
+    LibraryQueryRunner runner(dbFile);
+
+    std::atomic<bool> pagedDone { false };
+    LibraryQueryResult pagedResult;
+    LibraryQueryRequest pagedReq;
+    pagedReq.generation = 1;
+    pagedReq.filter.text = "kick";
+    pagedReq.pageSize = 100;
+    runner.request(pagedReq, [&](LibraryQueryResult res)
+    {
+        pagedResult = std::move(res);
+        pagedDone = true;
+    });
+    REQUIRE(pumpUntil([&] { return pagedDone.load(); }, 5000));
+    CHECK(pagedResult.error.isEmpty());
+    CHECK(pagedResult.generation == 1);
+    CHECK(pagedResult.catalogCount == 2);
+    REQUIRE(pagedResult.pageSamples.size() == 2);
+
+    std::atomic<bool> virtualDone { false };
+    LibraryQueryResult virtualResult;
+    LibraryQueryRequest virtualReq;
+    virtualReq.generation = 2;
+    virtualReq.filter.text = "kick";
+    virtualReq.pageSize = 0;
+    runner.request(virtualReq, [&](LibraryQueryResult res)
+    {
+        virtualResult = std::move(res);
+        virtualDone = true;
+    });
+    REQUIRE(pumpUntil([&] { return virtualDone.load(); }, 5000));
+    CHECK(virtualResult.error.isEmpty());
+    CHECK(virtualResult.generation == 2);
+    CHECK(virtualResult.virtualIds == std::vector<int64_t>{ k1, k2 });
+}
+
+#include "ui/library/LibrarySessionController.h"
+
+TEST_CASE("LibrarySessionController manages catalog lifecycle and supersedes stale async queries",
+          "[search][async][database]")
+{
+    TestDirectory t;
+    const auto dbFile = t.dir.getChildFile("session-controller.sqlite");
+    Database db(dbFile);
+    SampleRepository repo(db);
+    repo.createTables();
+    addSample(repo, "kick_session.wav", "WAV");
+    addSample(repo, "snare_session.wav", "WAV");
+
+    LibrarySessionController session;
+    session.attachCatalog(repo, dbFile);
+    REQUIRE(session.hasAsyncQueryRunner());
+
+    session.filter.text = "kick";
+    const auto syncRes = session.runSyncQuery(repo, false, 0);
+    REQUIRE(syncRes.error.isEmpty());
+    REQUIRE(syncRes.pageSamples.size() == 1);
+    REQUIRE(syncRes.pageSamples.front().fileName == "kick_session.wav");
+
+    int firstCount = 0;
+    int secondCount = 0;
+    std::atomic<bool> secondArrived { false };
+
+    session.filter.text = "kick";
+    session.requestAsyncQuery(repo, false, 0, [&](LibraryQueryResult) { ++firstCount; });
+    session.filter.text = "snare";
+    session.requestAsyncQuery(repo, false, 0, [&](LibraryQueryResult res)
+    {
+        ++secondCount;
+        CHECK(res.pageSamples.size() == 1);
+        CHECK(res.pageSamples.front().fileName == "snare_session.wav");
+        secondArrived = true;
+    });
+
+    REQUIRE(pumpUntil([&] { return secondArrived.load(); }, 5000));
+    CHECK(firstCount == 0);
+    CHECK(secondCount == 1);
+
+    session.detachCatalog();
+    CHECK_FALSE(session.hasAsyncQueryRunner());
 }

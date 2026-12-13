@@ -249,7 +249,8 @@ void PreviewOutput::getNextAudioBlock(const juce::AudioSourceChannelInfo& info)
     // comes from the untouched original sampler/container.
     auto& activeTransport = (matchedActive != nullptr && matchedActive->load() && matchedTransport != nullptr)
         ? *matchedTransport : transport;
-    const bool midiEnabled = midi.load();
+    const bool midiEnabled = midi.load(std::memory_order_acquire);
+    const PreviewRoute currentRoute = route.load(std::memory_order_acquire);
     if (midiEnabled)
     {
         for (const auto meta : messages)
@@ -257,18 +258,26 @@ void PreviewOutput::getNextAudioBlock(const juce::AudioSourceChannelInfo& info)
             const auto msg = meta.getMessage();
             if (msg.isNoteOn() && msg.getVelocity() > 0)
             {
-                if (activeTransport.isPlaying()) activeTransport.stop();
+                if (activeTransport.isPlaying())
+                {
+                    if (deferTransportStop.load(std::memory_order_acquire))
+                    {
+                        transportMutedByMidi.store(true, std::memory_order_release);
+                        stopTransportRequested.store(true, std::memory_order_release);
+                    }
+                    else
+                    {
+                        activeTransport.stop();
+                    }
+                }
                 break;
             }
         }
     }
-    const bool trackerSong = trackerSongMode.load() && tracker.hasModule();
-    const bool trackerMidi = trackerSampleMidi.load() && midiEnabled;
-    const bool discMidi = this->discMidi.load() && midiEnabled;
-    const bool kitEnabled = sf2Mode.load() && midiEnabled;
-    const bool externalEnabled = externalMode.load() && midiEnabled;
-    const bool sliceEnabled = rexMode.load() && midiEnabled;
+    const bool trackerSong = (currentRoute == PreviewRoute::TrackerSong) && tracker.hasModule();
+    const bool sliceEnabled = (currentRoute == PreviewRoute::RexSlice) && midiEnabled;
     const bool auditionEnabled = audition.hasAudio();
+    const bool transportMuted = transportMutedByMidi.load(std::memory_order_acquire);
     // Chunk both paths: JUCE's resampler can otherwise resize its internal buffer for
     // callbacks larger than prepareToPlay's block size, even though our MIDI scratch fits.
     for (int offset = 0; offset < info.numSamples;)
@@ -286,19 +295,45 @@ void PreviewOutput::getNextAudioBlock(const juce::AudioSourceChannelInfo& info)
         }
         else
         {
-            activeTransport.getNextAudioBlock({info.buffer,info.startSample+offset,count});
-            if (kitEnabled) sf2.render(midiBuffer,0,count,messages);
-            else if (externalEnabled) external.render(midiBuffer,0,count,messages);
-            // REX mixes whole-loop audition internally, so boost only its MIDI voices there.
-            else if (sliceEnabled) rex.render(midiBuffer,0,count,messages,midiPreviewGain);
-            else if (trackerMidi) sampleVoices.render(midiBuffer,0,count,messages);
-            else if (discMidi) sampleVoices.render(midiBuffer,0,count,messages);
-            else if (midiEnabled) sampler.render(midiBuffer,0,count,messages);
-            else midiBuffer.clear();
-            if (! sliceEnabled && midiEnabled) midiBuffer.applyGain(0,count,midiPreviewGain);
+            if (transportMuted)
+                info.buffer->clear(info.startSample + offset, count);
+            else
+                activeTransport.getNextAudioBlock({info.buffer,info.startSample+offset,count});
+            if (midiEnabled)
+            {
+                switch (currentRoute)
+                {
+                    case PreviewRoute::Sf2Kit:
+                        sf2.render(midiBuffer, 0, count, messages);
+                        break;
+                    case PreviewRoute::ExternalKit:
+                        external.render(midiBuffer, 0, count, messages);
+                        break;
+                    // REX mixes whole-loop audition internally, so boost only its MIDI voices there.
+                    case PreviewRoute::RexSlice:
+                        rex.render(midiBuffer, 0, count, messages, midiPreviewGain);
+                        break;
+                    case PreviewRoute::TrackerSampleMidi:
+                    case PreviewRoute::DiscMidi:
+                        sampleVoices.render(midiBuffer, 0, count, messages);
+                        break;
+                    case PreviewRoute::Transport:
+                    case PreviewRoute::MidiSampler:
+                        sampler.render(midiBuffer, 0, count, messages);
+                        break;
+                    case PreviewRoute::TrackerSong:
+                        midiBuffer.clear();
+                        break;
+                }
+                if (! sliceEnabled) midiBuffer.applyGain(0, count, midiPreviewGain);
+            }
+            else
+            {
+                midiBuffer.clear();
+            }
         }
         if (auditionEnabled) audition.render(midiBuffer,0,count);
-        if (trackerSong || midiEnabled || kitEnabled || externalEnabled || sliceEnabled || trackerMidi || discMidi || auditionEnabled)
+        if (trackerSong || midiEnabled || auditionEnabled)
         {
             for (int ch = 0; ch < info.buffer->getNumChannels(); ++ch)
                 info.buffer->addFrom(ch,info.startSample+offset,midiBuffer,juce::jmin(ch,1),0,count,gain.load());
@@ -313,8 +348,8 @@ void PreviewOutput::getNextAudioBlock(const juce::AudioSourceChannelInfo& info)
     if (info.buffer->getNumChannels() > 1)
         lastOutputPeak = juce::jmax(lastOutputPeak.load(),
             info.buffer->getMagnitude(1, info.startSample, info.numSamples));
-    if (! midiEnabled && ! kitEnabled && ! externalEnabled && ! sliceEnabled && ! auditionEnabled
-        && ! trackerSong && ! trackerMidi && ! discMidi && ! (hover != nullptr && hover->isPlaying())) return;
+    if (! midiEnabled && ! auditionEnabled && ! trackerSong
+        && ! (hover != nullptr && hover->isPlaying())) return;
     // Smooth safety knee for dense chords; no hard clipping at the hardware output.
     for (int ch = 0; ch < info.buffer->getNumChannels(); ++ch)
         for (int i = info.startSample; i < info.startSample+info.numSamples; ++i)
