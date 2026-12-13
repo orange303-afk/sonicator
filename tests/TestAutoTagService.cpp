@@ -246,7 +246,7 @@ TEST_CASE("AutoTag writes Crash rather than Percussion for a crash file", "[auto
 TEST_CASE("AutoTag proposes learned prototype tag when adaptive classifier matches", "[autotag][service][adaptive]")
 {
     AutoFixture f;
-    const auto unnamed = f.add("Samples/synth_sound.wav");
+    const auto unnamed = f.add("Samples/unnamed_sound.wav");
     const auto padTag = f.tag("Pad");
     REQUIRE(padTag > 0);
 
@@ -324,5 +324,101 @@ TEST_CASE("Sound Design proposes the category tag instead of an instrument tag",
     REQUIRE(leadTag > 0); // a built-in tag, seeded with the catalog
     REQUIRE(f.tagged(footsteps, leadTag) == 0);
     REQUIRE(f.tagged(impact, leadTag) == 0);
+}
+
+TEST_CASE("AutoTag proposes multi-choice global model tags, creates missing tags, and learns suppressions", "[autotag][service][ml]")
+{
+    const juce::String twoClassGlobalModel = R"({
+      "schema": "model.v1",
+      "featureSchema": 2,
+      "generatedAt": "2026-12-01T00:00:00.000Z",
+      "featureIndices": [0, 1],
+      "mu": [0.0, 0.0],
+      "sd": [1.0, 1.0],
+      "model": {
+        "kind": "M2",
+        "labels": ["brass", "kick"],
+        "W": [[2.0, 0.0], [1.4, 0.0]],
+        "b": [0.0, 0.0],
+        "temperature": 1.0
+      },
+      "similarityMap": [[0.0, 0.0], [0.5, 0.72], [1.0, 0.96]],
+      "groups": { "brass": "melodic", "kick": "percussion" },
+      "datasets": []
+    })";
+
+    AutoFixture f;
+    // File inside a Genre folder with no instrument token in filename -> gets Genre + model suggestions.
+    const auto id = f.add("House/mystery_01.wav");
+    std::vector<float> cachedV2(84, 0.0f);
+    cachedV2[0] = 1.0f;
+    MlFeedbackRepository::SampleVector sv;
+    sv.sampleId = id;
+    sv.fileHash = "hash-House/mystery_01.wav";
+    sv.featureVersion = 2;
+    sv.inBandShare = 1.0f;
+    sv.values = cachedV2;
+    f.repo->storeSampleVector(sv);
+
+    auto& adaptive = AcousticClassifierService::getSharedAdaptiveClassifier();
+    adaptive.clear();
+    REQUIRE(adaptive.loadGlobalModel(twoClassGlobalModel));
+
+    AutoTagService service(*f.repo);
+    REQUIRE(service.startSelected({ id }));
+    REQUIRE(service.waitUntilFinished(20000));
+    AutoTagResult prepared;
+    REQUIRE(service.takeResult(prepared));
+
+    const AutoTagProposal* houseProp = nullptr;
+    const AutoTagProposal* brassProp = nullptr;
+    const AutoTagProposal* kickProp = nullptr;
+    for (const auto& p : prepared.proposals)
+    {
+        if (p.canonicalType == "House") houseProp = &p;
+        if (p.canonicalType == "Brass") brassProp = &p;
+        if (p.canonicalType == "Kick") kickProp = &p;
+    }
+    REQUIRE(houseProp != nullptr);
+    REQUIRE(brassProp != nullptr);
+    REQUIRE(kickProp != nullptr);
+    CHECK(brassProp->suggestedByModel);
+    CHECK(kickProp->suggestedByModel);
+    CHECK(brassProp->included);
+    CHECK_FALSE(kickProp->included); // runner-up stays unselected multi-choice alternative
+    CHECK(brassProp->tagId == 0);    // Brass is not in default 26 tags -> created on apply
+
+    // User rejects Kick and accepts Brass (+ House).
+    REQUIRE(service.startApply({ *brassProp }, { *kickProp }));
+    REQUIRE(service.waitUntilFinished(20000));
+    const auto applyRes = service.applyResult();
+    REQUIRE(applyRes.applied == 1);
+    const auto brassTagId = f.tag("Brass");
+    const auto kickTagId = f.tag("Kick");
+    REQUIRE(brassTagId > 0);
+    CHECK(f.tagged(id, brassTagId) == 1);
+    CHECK(f.tagged(id, kickTagId) == 0);
+
+    // Suppression prevents re-proposing Kick on the next AutoTag run.
+    const auto suppressed = f.repo->suppressedTagIds(id);
+    REQUIRE(std::find(suppressed.begin(), suppressed.end(), kickTagId) != suppressed.end());
+
+    AutoTagService second(*f.repo);
+    REQUIRE(second.startSelected({ id }));
+    REQUIRE(second.waitUntilFinished(20000));
+    AutoTagResult rePrepared;
+    REQUIRE(second.takeResult(rePrepared));
+    bool kickReProposed = false;
+    for (const auto& p : rePrepared.proposals)
+        if (p.canonicalType == "Kick") kickReProposed = true;
+    CHECK_FALSE(kickReProposed);
+
+    // Schema-2 feedback vector was preserved (not downgraded to schema 1).
+    const auto fb = f.repo->feedbackFor(id);
+    REQUIRE(fb.has_value());
+    CHECK(fb->featureSchema == 2);
+    CHECK(fb->featuresV2.size() == 84);
+
+    adaptive.clear();
 }
 

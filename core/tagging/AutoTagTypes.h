@@ -6,7 +6,7 @@
 namespace sonicator {
 // Bump when a token, compound rule or evidence rule changes. A proposal prepared by an older
 // rule set must not be applied without preparing it again.
-inline constexpr int autoTagRulesVersion = 4;
+inline constexpr int autoTagRulesVersion = 5;
 
 enum class AutoTagRule { None, FilenameToken, FilenameCompound, MetadataType, SmartType, ManualType, Gear, Genre, Structure, Folder, Review, Category };
 juce::String autoTagRuleKey(AutoTagRule);
@@ -20,8 +20,11 @@ struct AutoTagProposal
     AutoTagRule rule = AutoTagRule::None;
     juce::String reason;         // human-readable evidence, e.g. filename token "snare"
     juce::String source;         // filename, wav_smpl, asd_warp, smart …
+    float confidence = 0.0f;     // model confidence / calibrated precision when suggested by ML
+    bool suggestedByModel = false;
     bool alreadyAssigned = false;
-    bool included = true;       // review control; already-assigned rows are never applied
+    bool included = true;        // review control; already-assigned rows are never applied
+    bool initiallyIncluded = true;
     int64_t fileSize = 0, fileModified = 0; // revalidated before applying
 };
 
@@ -53,6 +56,7 @@ struct AutoTagOptions
     int extractorVersion = smartExtractorsVersion;
     int resolverVersion = smartResolverVersion;
     int dspVersion = smartDspVersion;
+    bool allowCreateMissingTags = false;
     std::map<juce::String, int64_t> tagIds; // canonical type -> existing tag id
 };
 

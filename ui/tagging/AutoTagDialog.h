@@ -12,8 +12,8 @@ namespace sonicator
 {
 class RoundTagMenu;
 // Reviewable AutoTag proposals. One table row is one file; the Tags cell holds every proposed tag
-// as a pill. Alt-click a pill to drop it from this apply, click a pill (or the +) to open the round
-// tag menu and add or drop proposals for that file. Nothing is written until Apply selected.
+// as a pill. Click a pill to toggle whether that tag will be applied (including alternative model
+// choices), or click + / right-click to open the round tag menu. Nothing is written until Apply.
 class AutoTagDialog final : public juce::Component, private juce::Timer
 {
 public:

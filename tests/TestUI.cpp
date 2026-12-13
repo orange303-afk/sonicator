@@ -712,16 +712,21 @@ TEST_CASE("AutoTag tag pills respond to alt-click and open the round menu", "[ui
                                 now, 1, false);
     };
 
-    // Alt-click the second row's pill: that tag leaves the apply set.
+    // Clicking the second row's pill directly toggles it out of the apply set.
     table->getModel()->cellClicked(1, 4, eventAt(juce::ModifierKeys(
-        juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier)));
+        juce::ModifierKeys::leftButtonModifier)));
     auto* selected = dynamic_cast<juce::Label*>(dialog.findChildWithID("autoTagSelectedLabel"));
     REQUIRE(selected != nullptr);
     REQUIRE(selected->getText().contains("1 of 2"));
 
-    // A plain click on the same pill opens the round menu anchored at the cell.
+    // Clicking it again toggles it back in.
     table->getModel()->cellClicked(1, 4, eventAt(juce::ModifierKeys(
-        juce::ModifierKeys::leftButtonModifier)));
+        juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier)));
+    REQUIRE(selected->getText().contains("2 of 2"));
+
+    // Right-clicking (or clicking +) opens the round menu anchored at the cell.
+    table->getModel()->cellClicked(1, 4, eventAt(juce::ModifierKeys(
+        juce::ModifierKeys::rightButtonModifier)));
     auto* ring = dynamic_cast<RoundTagMenu*>(dialog.findChildWithID("autoTagRoundMenu"));
     REQUIRE(ring != nullptr);
     REQUIRE(ring->isOpen());

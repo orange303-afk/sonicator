@@ -157,8 +157,8 @@ TEST_CASE("AutoTag prefers a manual Type override over the filename", "[autotag]
 
     // A manual Type with no AutoTag category is authoritative too: do not fall back to the name.
     auto unsupported = input("/lib/kick.wav");
-    SmartOverride synth; synth.textValue = "Synth";
-    unsupported.typeOverride = synth;
+    SmartOverride unknownType; unknownType.textValue = "Frobnicator";
+    unsupported.typeOverride = unknownType;
     REQUIRE(skipCode(unsupported) == "unsupported-type");
 }
 
@@ -176,17 +176,49 @@ TEST_CASE("AutoTag prefers a resolved smart Type over the filename", "[autotag][
     fromName.result = resolved("percussion", "filename");
     REQUIRE(proposalType(fromName) == "Tom");
 }
-TEST_CASE("AutoTag skips unsupported instrument classes and missing tags", "[autotag][rules]")
+TEST_CASE("AutoTag supports expanded instrument vocabulary and missing tag policy", "[autotag][rules]")
 {
-    REQUIRE(skipCode(input("/lib/synth_01.wav")) == "unsupported-type");
-    REQUIRE(skipCode(input("/lib/trumpet.wav")) == "unsupported-type");
-    REQUIRE(skipCode(input("/lib/violin.wav")) == "unsupported-type");
+    auto expandedOptions = options();
+    int64_t nextId = 100;
+    for (auto extra : { "Synth", "Brass", "Strings", "Chord", "Piano", "Organ", "Stab", "Bell", "Impact", "Foley", "Synth" })
+        expandedOptions.tagIds[extra] = nextId++;
+
+    auto evalType = [&](const juce::String& path, const AutoTagOptions& opts)
+    {
+        const auto dec = AutoTagRules::evaluate(input(path), opts);
+        return dec.proposal ? dec.proposal->canonicalType : juce::String();
+    };
+    CHECK(evalType("/lib/synth_01.wav", expandedOptions) == "Synth");
+    CHECK(evalType("/lib/trumpet.wav", expandedOptions) == "Brass");
+    CHECK(evalType("/lib/violin.wav", expandedOptions) == "Strings");
+    CHECK(evalType("/lib/piano_chord.wav", expandedOptions) == "Piano");
+    CHECK(evalType("/lib/organ_01.wav", expandedOptions) == "Organ");
+    CHECK(evalType("/lib/bell_02.wav", expandedOptions) == "Bell");
+    CHECK(evalType("/lib/impact_boom.wav", expandedOptions) == "Impact");
+    CHECK(evalType("/lib/foley_steps.wav", expandedOptions) == "Foley");
+    CHECK(evalType("/lib/KickDrum_01.wav", expandedOptions) == "Kick");
+    CHECK(evalType("/lib/SubBass_01.wav", expandedOptions) == "Sub");
+    CHECK(evalType("/lib/808_Snare.wav", expandedOptions) == "Snare");
+
     auto missing = options();
     missing.tagIds.erase("Pad");
     auto pad = input("/lib/pad.wav");
     const auto decision = AutoTagRules::evaluate(pad, missing);
     REQUIRE_FALSE(decision.proposal.has_value());
     REQUIRE(decision.skip->code == "tag-missing");
+
+    missing.allowCreateMissingTags = true;
+    const auto creatable = AutoTagRules::evaluate(pad, missing);
+    REQUIRE(creatable.proposal.has_value());
+    CHECK(creatable.proposal->canonicalType == "Pad");
+    CHECK(creatable.proposal->tagId == 0);
+
+    auto modelInput = input("/lib/audio_01.wav");
+    modelInput.candidates.push_back(typeCandidate("global_model", "brass", smartDspVersion));
+    const auto modelDec = AutoTagRules::evaluate(modelInput, expandedOptions);
+    REQUIRE(modelDec.proposal.has_value());
+    CHECK(modelDec.proposal->canonicalType == "Brass");
+    CHECK(modelDec.proposal->suggestedByModel);
 }
 TEST_CASE("AutoTag evaluation is deterministic and explains its evidence", "[autotag][rules]")
 {

@@ -28,6 +28,9 @@ struct SmartCollection
     // Sound Design: what the file name and folder say about the UCS category. Computed for every
     // collection, applied only while the module is on.
     ucs::Suggestion category;
+    // Cached schema-2 feature vector from the single bounded decode, stored in sample_vectors when
+    // publishing so AutoTag and Find Similar reuse it without decoding the file again.
+    std::optional<MlFeedbackRepository::SampleVector> sampleVector;
 };
 
 // Sound Design: true when a confident, non-musical category makes an automatically guessed musical

@@ -39,6 +39,9 @@ public:
     void setSampleTag(const std::vector<int64_t>& sampleIds, int64_t tagId, bool assigned);
     void recordTagEvidence(int64_t sampleId, int64_t tagId, bool confirmed);
     void recordTagEvidence(const std::vector<int64_t>& sampleIds, int64_t tagId, bool confirmed);
+    // Records an explicit rejection/suppression of a model suggestion without touching sample_tags
+    // or existing ml_tag_evidence (if the tag isn't assigned).
+    void suppressTag(int64_t sampleId, int64_t tagId);
     juce::StringArray confirmedTagNames(int64_t sampleId) const;
     std::vector<int64_t> suppressedTagIds(int64_t sampleId) const;
 

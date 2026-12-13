@@ -38,6 +38,7 @@ public:
     bool startSelected(const std::vector<int64_t>& sampleIds);
     bool startFolder(const juce::String& folder);
     bool startApply(std::vector<AutoTagProposal> proposals);
+    bool startApply(std::vector<AutoTagProposal> proposals, std::vector<AutoTagProposal> rejected);
     void cancel();
     AutoTagProgress progress() const;
     bool takeResult(AutoTagResult&);
@@ -62,6 +63,7 @@ private:
     juce::String folder;
     std::vector<int64_t> selectedIds;
     std::vector<AutoTagProposal> toApply;
+    std::vector<AutoTagProposal> toReject;
     mutable std::mutex stateMutex;
     AutoTagProgress state;
     mutable std::mutex resultMutex;

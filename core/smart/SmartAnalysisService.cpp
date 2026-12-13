@@ -10,6 +10,7 @@
 #include "TonalCandidates.h"
 #include "WavMetadata.h"
 #include "core/dsp/AnalysisAudio.h"
+#include "core/dsp/FeatureExtractorV2.h"
 #include "core/ucs/UcsCatalog.h"
 #include "core/ucs/UcsModel.h"
 #include "core/smart/SampleClass.h"
@@ -38,6 +39,11 @@ juce::String extractionSourceForCandidate(const juce::String& source, const juce
     if (source == "info" || source == "id3" || source == "metadata") return container;
     if (source == "dsp" || source == "dsp_acoustic" || source == "ml_classifier") return "dsp";
     return "other";
+}
+bool isBroadFolderType(const juce::String& type)
+{
+    const auto lower = type.trim().toLowerCase();
+    return lower == "percussion" || lower == "808" || lower == "cymbal";
 }
 bool hasContainerTypeMetadata(const std::vector<SmartCandidate>& candidates)
 {
@@ -383,7 +389,9 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
         // confirmed as a one-shot; publishing a pitch would be a guess.
         const bool needPitch = pitchEligible
                                && (structureOneShot || (metadataStructure.isEmpty() && needRhythm));
-        const bool needAcoustic = ! hasContainerTypeMetadata(out.candidates) && metadataType.isEmpty();
+        const bool needAcoustic = ! hasContainerTypeMetadata(out.candidates)
+            && (metadataType.isEmpty()
+                || (metadataResolved.typeSource == "folder" && isBroadFolderType(metadataType)));
         if (! needRhythm && ! needKey && ! needPitch && ! needAcoustic)
         {
             // Metadata already answers every field the DSP could add. Record that the pass was
@@ -415,13 +423,30 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
         bool anyRan = false, anyError = false;
         juce::String dspError;
 
-        if (ucs::AudioModel::get().loaded())
-            out.category = ucs::inferCategory(
-                record.filePath,
-                AcousticClassifierService::featureVector(audio.buffer, audio.sampleRate));
+        const bool needUcsAudio = ucs::AudioModel::get().loaded();
+        const auto& adaptive = AcousticClassifierService::getSharedAdaptiveClassifier();
+        const bool needAdaptiveV2 = adaptive.hasV2TypePrototypes() || adaptive.hasGlobalModel();
+        FeatureVectorV2 v2;
+        if (needUcsAudio || (needAcoustic && needAdaptiveV2) || record.fileHash.isNotEmpty())
+        {
+            v2 = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
+            if (v2.ok() && record.fileHash.isNotEmpty())
+            {
+                MlFeedbackRepository::SampleVector sv;
+                sv.sampleId = record.id;
+                sv.fileHash = record.fileHash;
+                sv.featureVersion = FeatureExtractorV2::version();
+                sv.inBandShare = v2.inBandShare;
+                sv.values = v2.values;
+                out.sampleVector = std::move(sv);
+            }
+        }
+
+        if (needUcsAudio)
+            out.category = ucs::inferCategory(record.filePath, v2.ok() ? v2.values : std::vector<float>{});
 
         auto acousticCandidates = AcousticClassifierService::analyzeBuffer(
-            audio.buffer, audio.sampleRate, file, out.candidates);
+            audio.buffer, audio.sampleRate, file, out.candidates, v2.ok() ? v2.values : std::vector<float>{});
         if (! acousticCandidates.empty())
         {
             anyRan = true;
@@ -619,6 +644,17 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
         {
             repo.setUcsCategoryPairs({ { sampleId, collection.category.catId } },
                                      SampleRepository::UcsSource::inferred);
+        }
+        catch (...) {}
+    }
+    if (collection.sampleVector.has_value() && ! collection.sampleVector->values.empty())
+    {
+        try
+        {
+            auto sv = *collection.sampleVector;
+            sv.sampleId = sampleId;
+            if (sv.fileHash.isEmpty()) sv.fileHash = record->fileHash;
+            if (sv.fileHash.isNotEmpty()) repo.storeSampleVector(sv);
         }
         catch (...) {}
     }

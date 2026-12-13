@@ -340,6 +340,7 @@ public:
     // suggestions never call these, so they cannot become training examples.
     void recordTagEvidence(int64_t sampleId, int64_t tagId, bool confirmed);
     void recordTagEvidence(const std::vector<int64_t>& sampleIds, int64_t tagId, bool confirmed);
+    void suppressTag(int64_t sampleId, int64_t tagId);
     juce::StringArray confirmedTagNames(int64_t sampleId) const;
     std::vector<int64_t> suppressedTagIds(int64_t sampleId) const;
     std::vector<FeedbackRecord> allFeedback() const;

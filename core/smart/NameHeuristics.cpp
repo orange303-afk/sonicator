@@ -12,13 +12,14 @@ constexpr Alias typeAliases[] = {
     { "kick", "kick|kickdrum|kik|bd|bassdrum|bdl|bdr" },
     { "snare", "snare|snr|sd|snaredrum|snrl|snrr|sdl|sdr" },
     { "rim", "rim|rimshot|sidestick" },
-    { "clap", "clap|claps|handclap" },
+    { "clap", "clap|claps|handclap|clp" },
     { "snap", "snap|snaps|fingersnap" },
     { "click", "click|clicks|tick" },
     { "blip", "blip|blips|bleep" },
     { "zap", "zap|zaps|laser" },
     { "glitch", "glitch|stutter" },
-    { "hat", "hihat|hat|hats|openhat|closedhat|hh|hhl|hhr" },
+    { "fill", "fill|fills|drumfill" },
+    { "hat", "hihat|hat|hats|openhat|closedhat|hh|hhl|hhr|ohh|chh|ophat|clhat|openhh|closedhh" },
     { "shaker", "shaker|shakers" },
     { "tamb", "tamb|tambourine" },
     { "cowbell", "cowbell|cbell" },
@@ -80,32 +81,40 @@ juce::StringArray splitTokens(const juce::String& text)
     if (current.isNotEmpty()) out.add(current);
     return out;
 }
-// "bd07" and "snare01" carry an index; try the letter/digit runs when the whole token is not an
-// alias. A token of one run ("bdroom", "abdx") has nothing to split and stays unmatched.
-juce::String typeForToken(const juce::String& token);
-juce::String typeForSplitToken(const juce::String& token)
+// Splits camelCase and letter/digit runs inside a single token for Type/Compound analysis, leaving
+// key signatures and BPM expressions intact in the outer token list.
+juce::StringArray splitTypeSubtokens(const juce::String& token)
 {
-    bool hasLetter = false, hasDigit = false;
-    for (auto c : token)
-    {
-        if (juce::CharacterFunctions::isLetter(c)) hasLetter = true;
-        else if (juce::CharacterFunctions::isDigit(c)) hasDigit = true;
-    }
-    if (! hasLetter || ! hasDigit) return {};
+    if (token.isEmpty()) return {};
+    if (token.containsChar('#')) return { token };
+    juce::StringArray out;
     juce::String run;
-    bool lastWasDigit = false;
     for (int i = 0; i < token.length(); ++i)
     {
-        const bool isDigit = juce::CharacterFunctions::isDigit(token[i]);
-        if (i > 0 && isDigit != lastWasDigit && run.isNotEmpty())
+        const auto c = token[i];
+        if (! run.isEmpty())
         {
-            if (auto type = typeForToken(run); type.isNotEmpty()) return type;
-            run.clear();
+            const auto prev = run[run.length() - 1];
+            const bool prevDigit = juce::CharacterFunctions::isDigit(prev);
+            const bool currDigit = juce::CharacterFunctions::isDigit(c);
+            const bool prevLower = juce::CharacterFunctions::isLowerCase(prev);
+            const bool prevUpper = juce::CharacterFunctions::isUpperCase(prev);
+            const bool currUpper = juce::CharacterFunctions::isUpperCase(c);
+            const bool nextLower = (i + 1 < token.length())
+                && juce::CharacterFunctions::isLowerCase(token[i + 1]);
+            const bool boundary = (prevDigit != currDigit)
+                || (prevLower && currUpper)
+                || (prevUpper && currUpper && nextLower);
+            if (boundary)
+            {
+                out.add(run);
+                run.clear();
+            }
         }
-        run += juce::String::charToString(token[i]);
-        lastWasDigit = isDigit;
+        run += juce::String::charToString(c);
     }
-    return run.isNotEmpty() ? typeForToken(run) : juce::String();
+    if (run.isNotEmpty()) out.add(run);
+    return out;
 }
 juce::String typeForToken(const juce::String& token)
 {
@@ -143,19 +152,98 @@ bool hasModeSuffix(const juce::String& token)
         || lower.endsWith("m7") || lower.endsWith("dim") || lower.endsWith("aug")
         || lower.endsWith("m");
 }
-void appendTypeCandidate(const juce::String& token, const juce::String& source,
-                         std::vector<SmartCandidate>& out)
+struct TypeCompound { const char* first; const char* second; const char* canonical; };
+constexpr TypeCompound compoundTypeRules[] = {
+    { "bass", "drum", "kick" },
+    { "kick", "drum", "kick" },
+    { "snare", "drum", "snare" },
+    { "sub", "bass", "sub" },
+    { "reese", "bass", "reese" },
+    { "acid", "bass", "acid" },
+    { "drum", "fill", "fill" },
+    { "open", "hat", "hat" },
+    { "closed", "hat", "hat" },
+    { "pedal", "hat", "hat" },
+    { "synth", "bass", "bass" },
+    { "synth", "lead", "lead" },
+    { "synth", "pad", "pad" },
+    { "synth", "stab", "stab" },
+    { "synth", "chord", "chord" },
+    { "guitar", "riff", "guitar" },
+    { "guitar", "chord", "guitar" },
+    { "bass", "riff", "bass" },
+    { "piano", "chord", "piano" },
+    { "vocal", "chop", "vocal" },
+    { "vox", "chop", "vocal" }
+};
+void appendTypeCandidates(const juce::StringArray& rawTokens, const juce::String& source,
+                          std::vector<SmartCandidate>& out)
 {
-    auto type = typeForToken(token);
-    if (type.isEmpty()) type = typeForSplitToken(token);
-    if (type.isEmpty()) return;
-    SmartCandidate c; c.field = SmartField::Type; c.source = source;
-    c.textValue = type; c.detail = token; out.push_back(c);
+    juce::StringArray tokens;
+    for (const auto& t : rawTokens)
+    {
+        if (auto direct = typeForToken(t); direct.isNotEmpty())
+        {
+            tokens.add(t);
+            continue;
+        }
+        const auto subs = splitTypeSubtokens(t);
+        for (const auto& s : subs) tokens.add(s);
+    }
+
+    std::vector<bool> consumed((size_t) tokens.size(), false);
+    std::vector<SmartCandidate> pending;
+    bool hasConcreteInstrument = false;
+
+    for (int i = 0; i + 1 < tokens.size(); ++i)
+    {
+        if (consumed[(size_t) i] || consumed[(size_t) (i + 1)]) continue;
+        const auto first = tokens[i].toLowerCase();
+        const auto second = tokens[(size_t) (i + 1)].toLowerCase();
+        for (const auto& rule : compoundTypeRules)
+        {
+            if (first == rule.first && second == rule.second)
+            {
+                SmartCandidate c;
+                c.field = SmartField::Type;
+                c.source = source;
+                c.textValue = rule.canonical;
+                c.detail = tokens[i] + " " + tokens[(size_t) (i + 1)];
+                pending.push_back(std::move(c));
+                hasConcreteInstrument = true;
+                consumed[(size_t) i] = consumed[(size_t) (i + 1)] = true;
+                break;
+            }
+        }
+    }
+
+    for (int i = 0; i < tokens.size(); ++i)
+    {
+        if (consumed[(size_t) i]) continue;
+        const auto& token = tokens[i];
+        const auto type = typeForToken(token);
+        if (type.isEmpty()) continue;
+        if (type != "808") hasConcreteInstrument = true;
+        SmartCandidate c;
+        c.field = SmartField::Type;
+        c.source = source;
+        c.textValue = type;
+        c.detail = token;
+        pending.push_back(std::move(c));
+    }
+
+    for (auto& c : pending)
+    {
+        // "808" alongside a specific instrument (e.g. 808_Kick_01, 808_Bass) names the machine
+        // character rather than a conflicting type; drop "808" when another instrument is present.
+        if (hasConcreteInstrument && c.textValue == "808") continue;
+        out.push_back(std::move(c));
+    }
 }
 void collectTypesOnly(const juce::String& text, const juce::String& source,
                       std::vector<SmartCandidate>& out)
 {
-    for (const auto& token : splitTokens(text)) appendTypeCandidate(token, source, out);
+    appendTypeCandidates(splitTokens(text), source, out);
 }
 void collect(const juce::String& text, const juce::String& source, std::vector<SmartCandidate>& out)
 {
@@ -167,10 +255,10 @@ void collect(const juce::String& text, const juce::String& source, std::vector<S
             tokens.set(i, tokens[i] + tokens[(size_t) i + 1]);
             tokens.remove((size_t) i + 1);
         }
+    appendTypeCandidates(tokens, source, out);
     for (int i = 0; i < tokens.size(); ++i)
     {
         const auto& token = tokens[(size_t) i];
-        appendTypeCandidate(token, source, out);
         if (token.equalsIgnoreCase("one") && i + 1 < tokens.size()
             && tokens[(size_t) i + 1].equalsIgnoreCase("shot"))
         {
@@ -186,6 +274,19 @@ void collect(const juce::String& text, const juce::String& source, std::vector<S
             c.textValue = token.startsWithIgnoreCase("loop") ? "loop"
                          : (token.startsWithIgnoreCase("phrase") ? "phrase" : "one-shot");
             c.detail = token; out.push_back(c);
+        }
+        else
+        {
+            for (const auto& sub : splitTypeSubtokens(token))
+            {
+                if (sub.equalsIgnoreCase("loop") || sub.equalsIgnoreCase("loops")
+                    || sub.equalsIgnoreCase("oneshot"))
+                {
+                    SmartCandidate c; c.field = SmartField::Structure; c.source = source;
+                    c.textValue = sub.startsWithIgnoreCase("loop") ? "loop" : "one-shot";
+                    c.detail = sub; out.push_back(c);
+                }
+            }
         }
         // 128bpm / 128BPM
         auto lower = token.toLowerCase();

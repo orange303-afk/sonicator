@@ -25,11 +25,12 @@ int typeSourceCategory(const SmartCandidate& c)
         || source == "aiff_basc" || source == "wav_acid" || source == "id3") return 0;
     if (source == "filename") return 1;
     if (source == "folder") return 2;
-    if (source == "dsp_acoustic") return 3;
-    if (source == "user_adaptive" || source == "global_adaptive" || source == "global_model") return 4;
-    if (source == "ml_classifier") return 5;
-    if (source == "dsp") return 6;
-    return 7;
+    if (source == "user_adaptive") return 3;
+    if (source == "dsp_acoustic") return 4;
+    if (source == "global_adaptive" || source == "global_model") return 5;
+    if (source == "ml_classifier") return 6;
+    if (source == "dsp") return 7;
+    return 8;
 }
 juce::String formatNumber(double value, int decimals = 2)
 {
@@ -80,6 +81,36 @@ juce::String agreementNote(const std::vector<SmartCandidate>& list)
 {
     return sourceGroups(list) > 1 ? " (independent sources agree)" : " (single source)";
 }
+bool isAcousticOrLearnedSource(const juce::String& source)
+{
+    return source == "user_adaptive" || source == "dsp_acoustic"
+        || source == "global_model" || source == "global_adaptive"
+        || source == "ml_classifier";
+}
+bool folderUmbrellaAcceptsSubtype(const juce::String& umbrella, const juce::String& subtype)
+{
+    const auto u = umbrella.trim().toLowerCase();
+    const auto s = subtype.trim().toLowerCase();
+    if (u == "percussion")
+    {
+        for (auto member : { "kick", "snare", "hat", "clap", "rim", "tom", "shaker", "tamb",
+                             "snap", "cowbell", "bongo", "conga", "timbale", "agogo", "clave",
+                             "djembe", "tabla", "crash", "ride", "cymbal", "cabasa", "triangle" })
+            if (s == member) return true;
+    }
+    else if (u == "808")
+    {
+        for (auto member : { "kick", "bass", "sub", "snare", "hat", "clap", "tom", "cowbell",
+                             "rim", "clave", "conga", "cymbal", "percussion" })
+            if (s == member) return true;
+    }
+    else if (u == "cymbal")
+    {
+        for (auto member : { "crash", "ride", "hat" })
+            if (s == member) return true;
+    }
+    return false;
+}
 void resolveText(const std::vector<SmartCandidate>& all,
                  SmartField field,
                  juce::String& value,
@@ -99,7 +130,23 @@ void resolveText(const std::vector<SmartCandidate>& all,
     }
 
     // Genre is no longer mixed into Type: a folder that names a genre never decides a sample type.
-    const auto primaryList = list;
+    // A broad umbrella folder ("Percussion", "808", "Cymbal") can also be refined when an acoustic
+    // or learned classifier identifies a compatible concrete subtype without filename/container conflict.
+    auto primaryList = list;
+    if (field == SmartField::Type && primaryList.front().source == "folder")
+    {
+        const auto umbrella = primaryList.front().textValue;
+        const bool hasSpecificAcoustic = std::any_of(primaryList.begin(), primaryList.end(),
+            [&](const SmartCandidate& c)
+            {
+                return isAcousticOrLearnedSource(c.source)
+                    && folderUmbrellaAcceptsSubtype(umbrella, c.textValue);
+            });
+        if (hasSpecificAcoustic)
+        {
+            std::erase_if(primaryList, [](const SmartCandidate& c) { return c.source == "folder"; });
+        }
+    }
 
     std::set<juce::String> distinct;
     for (const auto& c : primaryList)

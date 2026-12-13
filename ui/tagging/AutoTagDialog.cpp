@@ -4,6 +4,7 @@
 #include "ui/shell/Theme.h"
 #include <algorithm>
 #include <limits>
+#include <set>
 
 namespace sonicator
 {
@@ -86,11 +87,12 @@ public:
                                             : owner.result.proposals[entry.second];
                 const auto colour = plus ? theme::muted : owner.tagColour(proposal.tagId);
                 const bool included = plus || proposal.included;
-                g.setColour((plus ? theme::raised : colour).withAlpha(included ? 0.22f : 0.07f));
+                const bool alternative = ! plus && ! proposal.alreadyAssigned && ! proposal.included;
+                g.setColour((plus ? theme::raised : colour).withAlpha(included ? 0.24f : (alternative ? 0.05f : 0.07f)));
                 g.fillRoundedRectangle(r.toFloat(), 9.0f);
-                g.setColour((plus ? theme::line : colour).withAlpha(included ? 0.65f : 0.22f));
+                g.setColour((plus ? theme::line : colour).withAlpha(included ? 0.72f : (alternative ? 0.38f : 0.22f)));
                 g.drawRoundedRectangle(r.toFloat(), 9.0f, 1.0f);
-                g.setColour(included ? theme::text : theme::muted.withAlpha(0.65f));
+                g.setColour(included ? theme::text : theme::muted.withAlpha(alternative ? 0.85f : 0.65f));
                 g.drawText(plus ? "+" : proposal.canonicalType, r.reduced(pillPadding, 0),
                            juce::Justification::centred, false);
             }
@@ -480,9 +482,14 @@ void AutoTagDialog::openTagMenuFromCell(int row, const juce::MouseEvent& event)
     for (const auto& entry : pills)
     {
         if (! entry.first.contains(event.getPosition())) continue;
-        if (entry.second != plusMark && event.mods.isAltDown())
+        if (entry.second == plusMark || event.mods.isPopupMenu())
         {
-            auto& proposal = result.proposals[entry.second];
+            openTagMenuForRow(row, getLocalPoint(nullptr, event.getScreenPosition()));
+            return;
+        }
+        auto& proposal = result.proposals[entry.second];
+        if (! proposal.alreadyAssigned)
+        {
             proposal.included = ! proposal.included;
             proposals.updateContent();
             updateSelectionLabel();
@@ -550,10 +557,25 @@ void AutoTagDialog::beginApply()
     ++previewGeneration;
     if (stopPreviewCallback) stopPreviewCallback();
     std::vector<AutoTagProposal> chosen;
+    std::set<int64_t> acceptedSamples;
     for (const auto& proposal : result.proposals)
-        if (proposal.included && ! proposal.alreadyAssigned) chosen.push_back(proposal);
+    {
+        if (proposal.included && ! proposal.alreadyAssigned)
+        {
+            chosen.push_back(proposal);
+            acceptedSamples.insert(proposal.sampleId);
+        }
+    }
     if (chosen.empty()) return;
-    if (! service.startApply(std::move(chosen)))
+    std::vector<AutoTagProposal> rejected;
+    for (const auto& proposal : result.proposals)
+    {
+        if (proposal.alreadyAssigned || proposal.included || ! proposal.suggestedByModel || proposal.tagId <= 0)
+            continue;
+        if (proposal.initiallyIncluded || acceptedSamples.count(proposal.sampleId) != 0)
+            rejected.push_back(proposal);
+    }
+    if (! service.startApply(std::move(chosen), std::move(rejected)))
     {
         progress.setText("AutoTag application could not start.", juce::dontSendNotification);
         return;

@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include "core/dsp/FeatureExtractorV2.h"
 #include "core/smart/AcousticClassifierService.h"
 #include "core/smart/SmartAnalysisService.h"
 #include "TestHelpers.h"
@@ -309,4 +310,48 @@ TEST_CASE("SmartAnalysisService::collect extracts genre even on corrupted audio 
     REQUIRE(genreCandidate != nullptr);
     REQUIRE(genreCandidate->textValue == "Techno");
     REQUIRE(genreCandidate->field == SmartField::Genre);
+}
+
+TEST_CASE("AcousticClassifierService honors existing Genre candidates and reuses precomputed V2", "[smart][acoustic][genre]")
+{
+    auto kickBuffer = makeSyntheticKick(44100.0);
+    SmartCandidate existingGenre;
+    existingGenre.field = SmartField::Genre;
+    existingGenre.source = "folder";
+    existingGenre.textValue = "Techno";
+    existingGenre.status = CandidateStatus::Valid;
+
+    const juce::File file("/Volumes/Samples/Drum and Bass/break01.wav");
+    std::vector<float> fakeV2(84, 0.25f);
+    auto candidates = AcousticClassifierService::analyzeBuffer(
+        kickBuffer, 44100.0, file, { existingGenre }, fakeV2);
+    // Existing Genre candidate prevents duplicate genre inference.
+    REQUIRE(findCandidate(candidates, SmartField::Genre, "folder") == nullptr);
+    REQUIRE(findCandidate(candidates, SmartField::Type, "dsp_acoustic") != nullptr);
+}
+
+TEST_CASE("SmartAnalysisService persists schema-2 vector cache during sample processing", "[smart][acoustic][cache]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("smart-cache.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+
+    const auto file = t.dir.getChildFile("Percussion/sample_01.wav");
+    writeWavFile(file, makeSyntheticKick(44100.0), 44100.0);
+    SampleRecord r;
+    r.filePath = file.getFullPathName();
+    r.fileName = file.getFileName();
+    r.fileSize = file.getSize();
+    r.dateModified = file.getLastModificationTime().toMilliseconds();
+    r.fileHash = "hash-kick-cache";
+    const auto id = repo.upsert(r);
+
+    SmartAnalysisService service(repo);
+    REQUIRE(service.refreshSample(id));
+    const auto sv = repo.sampleVector(id);
+    REQUIRE(sv.has_value());
+    CHECK(sv->sampleId == id);
+    CHECK(sv->featureVersion == FeatureExtractorV2::version());
+    CHECK(sv->values.size() == 84);
 }

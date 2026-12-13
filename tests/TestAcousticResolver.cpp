@@ -179,3 +179,38 @@ TEST_CASE("SmartResolver gives user_adaptive candidate priority over generic ml"
     CHECK(result.typeSource == "user_adaptive");
 }
 
+TEST_CASE("SmartResolver gives user_adaptive priority over heuristic dsp_acoustic", "[smart][resolver][acoustic]")
+{
+    auto dspRule = makeCandidate(SmartField::Type, "dsp_acoustic", "Kick", smartDspVersion);
+    auto userModel = makeCandidate(SmartField::Type, "user_adaptive", "Tom", smartDspVersion);
+
+    auto result = resolveSmart({ dspRule, userModel });
+    CHECK(result.type == "Tom");
+    CHECK(result.typeSource == "user_adaptive");
+    CHECK(result.typeState == SmartState::Ambiguous);
+}
+
+TEST_CASE("SmartResolver refines broad umbrella folder with compatible acoustic classification", "[smart][resolver][acoustic]")
+{
+    auto percFolder = makeCandidate(SmartField::Type, "folder", "percussion", smartExtractorsVersion);
+    auto globalHat = makeCandidate(SmartField::Type, "global_model", "Hat", smartDspVersion);
+    auto resPerc = resolveSmart({ percFolder, globalHat });
+    CHECK(resPerc.type == "Hat");
+    CHECK(resPerc.typeSource == "global_model");
+    CHECK(resPerc.typeState == SmartState::Resolved);
+
+    auto folder808 = makeCandidate(SmartField::Type, "folder", "808", smartExtractorsVersion);
+    auto kickDsp = makeCandidate(SmartField::Type, "dsp_acoustic", "Kick", smartDspVersion);
+    auto res808 = resolveSmart({ folder808, kickDsp });
+    CHECK(res808.type == "Kick");
+    CHECK(res808.typeSource == "dsp_acoustic");
+    CHECK(res808.typeState == SmartState::Resolved);
+
+    // Incompatible subtype keeps the folder and surfaces ambiguity cleanly.
+    auto incompatible = makeCandidate(SmartField::Type, "global_model", "Piano", smartDspVersion);
+    auto resIncompatible = resolveSmart({ percFolder, incompatible });
+    CHECK(resIncompatible.type == "percussion");
+    CHECK(resIncompatible.typeSource == "folder");
+    CHECK(resIncompatible.typeState == SmartState::Ambiguous);
+}
+

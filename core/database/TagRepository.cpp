@@ -225,6 +225,23 @@ void TagRepository::recordTagEvidence(const std::vector<int64_t>& sampleIds, int
     }
 }
 
+void TagRepository::suppressTag(int64_t sampleId, int64_t tagId)
+{
+    if (sampleId <= 0 || tagId <= 0) return;
+    std::lock_guard lock(detail::DatabaseAccess::mutex(db));
+    auto* handle = detail::DatabaseAccess::handle(db);
+    detail::Statement exists(handle, "SELECT 1 FROM tags WHERE id=?");
+    exists.integer(1, tagId);
+    if (! exists.step()) return;
+    detail::Statement suppress(handle,
+        "INSERT INTO ml_tag_suppressions(sample_id,tag_id,created_at) VALUES(?,?,?)"
+        " ON CONFLICT(sample_id,tag_id) DO NOTHING");
+    suppress.integer(1, sampleId);
+    suppress.integer(2, tagId);
+    suppress.integer(3, juce::Time::currentTimeMillis());
+    suppress.step();
+}
+
 juce::StringArray TagRepository::confirmedTagNames(int64_t sampleId) const
 {
     std::lock_guard lock(detail::DatabaseAccess::mutex(db));

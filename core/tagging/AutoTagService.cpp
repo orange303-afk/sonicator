@@ -14,12 +14,74 @@ constexpr size_t maxSkippedRows = 10'000;
 AutoTagOptions optionsFromRepository(SampleRepository& repo)
 {
     AutoTagOptions options;
+    options.allowCreateMissingTags = true;
     const auto tags = repo.tags();
     for (const auto& tag : tags)
     {
         options.tagIds[tag.name] = tag.id;
     }
     return options;
+}
+int64_t findTagIdInOptions(const AutoTagOptions& options, const juce::String& label)
+{
+    for (const auto& pair : options.tagIds)
+        if (pair.first.equalsIgnoreCase(label))
+            return pair.second;
+    return 0;
+}
+std::vector<float> cachedFeaturesV2(SampleRepository& repo,
+                                    const SampleRecord& record,
+                                    const std::optional<SampleRepository::FeedbackRecord>& feedback)
+{
+    if (feedback.has_value() && feedback->featureSchema >= 2 && ! feedback->featuresV2.empty())
+        return feedback->featuresV2;
+    if (const auto sv = repo.sampleVector(record.id))
+    {
+        const bool hashOk = record.fileHash.isEmpty() || sv->fileHash == record.fileHash;
+        if (sv->featureVersion == FeatureExtractorV2::version() && ! sv->values.empty() && hashOk)
+            return sv->values;
+    }
+    return {};
+}
+std::vector<float> loadOrExtractFeaturesV2(SampleRepository& repo,
+                                           const SampleRecord& record,
+                                           const std::optional<SampleRepository::FeedbackRecord>& feedback)
+{
+    auto cached = cachedFeaturesV2(repo, record, feedback);
+    if (! cached.empty()) return cached;
+
+    const juce::File file(record.filePath);
+    if (! file.existsAsFile()) return {};
+    AnalysisAudioOptions opts;
+    opts.maxSeconds = 15.0;
+    const auto audio = readAnalysisAudio(file, opts);
+    if (audio.buffer.getNumSamples() <= 0 || audio.sampleRate <= 0.0) return {};
+    const auto vector = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
+    if (! vector.ok()) return {};
+    if (record.fileHash.isNotEmpty())
+    {
+        try
+        {
+            MlFeedbackRepository::SampleVector sv;
+            sv.sampleId = record.id;
+            sv.fileHash = record.fileHash;
+            sv.featureVersion = FeatureExtractorV2::version();
+            sv.inBandShare = vector.inBandShare;
+            sv.values = vector.values;
+            repo.storeSampleVector(sv);
+        }
+        catch (...) {}
+    }
+    return vector.values;
+}
+juce::String reasonForModelPrediction(const juce::String& source, float score)
+{
+    const auto pct = " (" + juce::String(juce::roundToInt(juce::jlimit(0.0f, 1.0f, score) * 100.0f)) + "%)";
+    if (source == "local_tag" || source == "user_adaptive")
+        return "learned from your own confirmed tags" + pct;
+    if (source == "global_model" || source == "global_adaptive")
+        return "acoustic model" + pct;
+    return "learned from acoustically similar contributed tags" + pct;
 }
 int64_t fileModified(const juce::File& file)
 {
@@ -93,12 +155,17 @@ bool AutoTagService::startFolder(const juce::String& path)
 }
 bool AutoTagService::startApply(std::vector<AutoTagProposal> proposals)
 {
-    if (proposals.empty()) return false;
+    return startApply(std::move(proposals), {});
+}
+bool AutoTagService::startApply(std::vector<AutoTagProposal> proposals, std::vector<AutoTagProposal> rejected)
+{
+    if (proposals.empty() && rejected.empty()) return false;
     if (! begin(Job::Apply, "Applying AutoTag proposals")) return false;
     toApply = std::move(proposals);
+    toReject = std::move(rejected);
     {
         std::lock_guard lock(stateMutex);
-        state.total = (int) toApply.size();
+        state.total = (int) (toApply.empty() ? toReject.size() : toApply.size());
     }
     if (startThread()) return true;
     std::lock_guard lock(stateMutex);
@@ -226,15 +293,18 @@ void AutoTagService::prepare()
             if (proposalsToProcess.empty() && decision.proposal.has_value())
                 proposalsToProcess.push_back(*decision.proposal);
 
+            const juce::File file(record->filePath);
+            const auto size = file.getSize();
+            const auto modified = fileModified(file);
+            const bool recordHasFingerprint = record->fileSize > 0 && record->dateModified > 0;
+            const bool fileChanged = ! file.existsAsFile()
+                || (recordHasFingerprint && (size != record->fileSize || modified != record->dateModified));
+
+            bool hasPrimaryTag = false;
+            std::set<juce::String> proposedLabelsLower;
             if (! proposalsToProcess.empty())
             {
-                const juce::File file(record->filePath);
-                const auto size = file.getSize();
-                const auto modified = fileModified(file);
-                const bool recordHasFingerprint = record->fileSize > 0 && record->dateModified > 0;
-                if (! file.existsAsFile()
-                    || (recordHasFingerprint
-                        && (size != record->fileSize || modified != record->dateModified)))
+                if (fileChanged)
                 {
                     AutoTagSkip changed;
                     changed.sampleId = id;
@@ -251,6 +321,9 @@ void AutoTagService::prepare()
                 {
                     for (auto& proposal : proposalsToProcess)
                     {
+                        if (proposal.rule != AutoTagRule::Gear && proposal.rule != AutoTagRule::Genre)
+                            hasPrimaryTag = true;
+                        proposedLabelsLower.insert(proposal.canonicalType.toLowerCase());
                         proposal.fileSize = size;
                         proposal.fileModified = modified;
                         if (result.proposals.size() < maxProposals)
@@ -260,106 +333,222 @@ void AutoTagService::prepare()
                     }
                 }
             }
-            else
-            {
-                const bool skipHasConflict = decision.skip.has_value()
-                    && (decision.skip->code == "conflicting-types" || decision.skip->code == "override-conflict");
 
+            const bool isBare808 = decision.skip.has_value()
+                && decision.skip->code == "ambiguous-types"
+                && decision.skip->candidates == std::vector<juce::String>{ "Bass", "Kick" };
+            const bool skipHasConflict = decision.skip.has_value()
+                && ((decision.skip->code == "conflicting-types")
+                    || (decision.skip->code == "override-conflict")
+                    || (decision.skip->code == "ambiguous-types" && ! isBare808));
+
+            auto& adaptive = AcousticClassifierService::getSharedAdaptiveClassifier();
+            const bool hasSchemaTwoModel = adaptive.hasGlobalModel()
+                || adaptive.hasSharedTagModel() || adaptive.hasV2TagPrototypes();
+            const bool hasSchemaOneModel = adaptive.hasTagPrototypes();
+
+            if (! fileChanged && ! skipHasConflict && ! hasPrimaryTag
+                && (! isBare808 || hasSchemaTwoModel)
+                && (hasSchemaTwoModel || hasSchemaOneModel))
+            {
                 bool adaptiveProposed = false;
-                if (! skipHasConflict)
+                const auto feedback = repo.feedbackFor(id);
+                std::set<int64_t> assigned;
+                for (const auto& assignedTag : repo.tagsForSample(id))
+                    assigned.insert(assignedTag.id);
+                const auto suppressed = repo.suppressedTagIds(id);
+                std::set<int64_t> suppressedSet(suppressed.begin(), suppressed.end());
+
+                if (hasSchemaTwoModel)
                 {
-                    auto& adaptive = AcousticClassifierService::getSharedAdaptiveClassifier();
-                    const bool schemaTwo = adaptive.hasSharedTagModel() || adaptive.hasV2TagPrototypes();
-                    if (schemaTwo || adaptive.hasTagPrototypes())
+                    const auto features = loadOrExtractFeaturesV2(repo, *record, feedback);
+                    if (! features.empty())
                     {
-                        std::vector<float> features;
-                        const auto feedback = repo.feedbackFor(id);
-                        if (schemaTwo)
+                        struct CandidateSuggestion
                         {
-                            if (feedback.has_value() && feedback->featureSchema >= 2)
-                                features = feedback->featuresV2;
-                            if (features.empty())
+                            juce::String label;
+                            float score = 0.0f;
+                            juce::String source;
+                            bool fromTagHead = false;
+                        };
+                        std::map<juce::String, CandidateSuggestion> merged;
+                        const auto recordCandidate = [&](const juce::String& canonical, float score,
+                                                         const juce::String& source, bool fromTagHead)
+                        {
+                            if (canonical.isEmpty() || score <= 0.0f) return;
+                            if (! plausibleTag(canonical, features)) return;
+                            const auto lower = canonical.toLowerCase();
+                            if (proposedLabelsLower.count(lower) != 0) return;
+                            auto& slot = merged[lower];
+                            if (slot.label.isEmpty() || score > slot.score)
                             {
-                                const juce::File file(record->filePath);
-                                if (file.existsAsFile())
-                                {
-                                    AnalysisAudioOptions opts;
-                                    opts.maxSeconds = 30.0;
-                                    const auto audio = readAnalysisAudio(file, opts);
-                                    if (audio.buffer.getNumSamples() > 0 && audio.sampleRate > 0.0)
-                                    {
-                                        const auto vector = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
-                                        if (vector.ok()) features = vector.values;
-                                    }
-                                }
+                                slot.label = canonical;
+                                slot.score = score;
+                                slot.source = source;
+                                slot.fromTagHead = fromTagHead;
+                            }
+                        };
+
+                        if (adaptive.hasSharedTagModel() || adaptive.hasV2TagPrototypes())
+                        {
+                            for (const auto& pred : adaptive.predictTagsV2(features, 3))
+                            {
+                                if (pred.score < adaptive.tagAcceptThreshold()) continue;
+                                auto canonical = AutoTagRules::canonicalTypeForToken(pred.label);
+                                if (canonical.isEmpty()) canonical = pred.label;
+                                recordCandidate(canonical, pred.score, pred.source, true);
                             }
                         }
-                        else
+
+                        float topTypeScore = 0.0f;
+                        if (adaptive.hasGlobalModel() || adaptive.hasV2TypePrototypes())
                         {
-                            if (feedback.has_value()) features = feedback->features;
-                            if (features.empty())
+                            const int limit = isBare808 ? 8 : 3;
+                            for (const auto& pred : adaptive.predictTypeV2(features, limit))
                             {
-                                const juce::File file(record->filePath);
-                                if (file.existsAsFile())
-                                {
-                                    AnalysisAudioOptions opts;
-                                    opts.maxSeconds = 30.0;
-                                    const auto audio = readAnalysisAudio(file, opts);
-                                    if (audio.buffer.getNumSamples() > 0 && audio.sampleRate > 0.0)
-                                        features = AdaptiveClassifier::extractFeatures(audio.buffer, audio.sampleRate);
-                                }
-                            }
-                        }
-                        if (! features.empty())
-                        {
-                            const auto tagPreds = schemaTwo ? adaptive.predictTagsV2(features, 3)
-                                                            : adaptive.predictTags(features, 3);
-                            const float threshold = schemaTwo ? adaptive.tagAcceptThreshold() : 0.85f;
-                            std::set<int64_t> assigned;
-                            for (const auto& assignedTag : repo.tagsForSample(id))
-                                assigned.insert(assignedTag.id);
-                            const auto suppressed = repo.suppressedTagIds(id);
-                            std::set<int64_t> suppressedSet(suppressed.begin(), suppressed.end());
-                            int added = 0;
-                            for (const auto& pred : tagPreds)
-                            {
-                                if (added >= 3) break;
-                                if (pred.score < threshold) continue;
-                                const auto tagLabel = pred.label;
-                                if (! plausibleTag(tagLabel, features)) continue;
-                                int64_t targetTagId = 0;
-                                for (const auto& pair : options.tagIds)
-                                    if (pair.first.equalsIgnoreCase(tagLabel))
-                                    {
-                                        targetTagId = pair.second;
-                                        break;
-                                    }
-                                if (targetTagId <= 0 || assigned.count(targetTagId) != 0
-                                    || suppressedSet.count(targetTagId) != 0)
+                                auto canonical = AutoTagRules::canonicalTypeForToken(pred.label);
+                                if (canonical.isEmpty()) continue;
+                                if (isBare808 && ! canonical.equalsIgnoreCase("Kick")
+                                    && ! canonical.equalsIgnoreCase("Bass"))
                                     continue;
-                                const juce::File file(record->filePath);
-                                AutoTagProposal prop;
-                                prop.sampleId = id;
-                                prop.filePath = record->filePath;
-                                prop.fileName = record->fileName;
-                                prop.canonicalType = tagLabel;
-                                prop.tagId = targetTagId;
-                                prop.rule = AutoTagRule::SmartType;
-                                prop.source = pred.source;
-                                prop.reason = pred.source == "local_tag"
-                                    ? "learned from your own confirmed tags"
-                                    : "learned from acoustically similar contributed tags";
-                                prop.fileSize = file.getSize();
-                                prop.fileModified = fileModified(file);
-                                ++result.newAssignments;
-                                result.proposals.push_back(std::move(prop));
-                                ++added;
+                                topTypeScore = std::max(topTypeScore, pred.score);
+                                recordCandidate(canonical, pred.score, pred.source, false);
                             }
-                            adaptiveProposed = added > 0;
                         }
+
+                        std::vector<CandidateSuggestion> ordered;
+                        for (const auto& [key, item] : merged)
+                        {
+                            juce::ignoreUnused(key);
+                            if (! item.fromTagHead)
+                            {
+                                if (isBare808)
+                                {
+                                    // Bare 808 file with a V2 model: always present Kick/Bass choice.
+                                }
+                                else if (topTypeScore < 0.50f)
+                                {
+                                    continue;
+                                }
+                                else if (item.score < 0.35f
+                                         && (item.score < topTypeScore - 0.25f || item.score < 0.25f))
+                                {
+                                    continue;
+                                }
+                            }
+                            ordered.push_back(item);
+                        }
+                        if (isBare808)
+                        {
+                            auto ensureOption = [&](const juce::String& name)
+                            {
+                                const bool present = std::any_of(ordered.begin(), ordered.end(),
+                                    [&](const CandidateSuggestion& c)
+                                    {
+                                        return c.label.equalsIgnoreCase(name);
+                                    });
+                                if (! present) ordered.push_back({ name, 0.25f, "global_model", false });
+                            };
+                            ensureOption("Kick");
+                            ensureOption("Bass");
+                        }
+                        std::sort(ordered.begin(), ordered.end(),
+                            [](const CandidateSuggestion& a, const CandidateSuggestion& b)
+                            {
+                                if (std::abs(a.score - b.score) > 1e-6f) return a.score > b.score;
+                                return a.label.compareIgnoreCase(b.label) < 0;
+                            });
+
+                        int added = 0;
+                        bool firstIncludedAssigned = false;
+                        for (const auto& item : ordered)
+                        {
+                            if (added >= 3) break;
+                            const int64_t targetTagId = findTagIdInOptions(options, item.label);
+                            if (targetTagId <= 0 && ! options.allowCreateMissingTags) continue;
+                            if (targetTagId > 0
+                                && (assigned.count(targetTagId) != 0 || suppressedSet.count(targetTagId) != 0))
+                                continue;
+
+                            AutoTagProposal prop;
+                            prop.sampleId = id;
+                            prop.filePath = record->filePath;
+                            prop.fileName = record->fileName;
+                            prop.canonicalType = item.label;
+                            prop.tagId = targetTagId;
+                            prop.rule = AutoTagRule::SmartType;
+                            prop.source = item.source;
+                            prop.confidence = item.score;
+                            prop.suggestedByModel = true;
+                            prop.reason = reasonForModelPrediction(item.source, item.score);
+                            const bool autoInclude = ! firstIncludedAssigned
+                                || item.source == "local_tag" || item.source == "user_adaptive";
+                            prop.included = autoInclude;
+                            prop.initiallyIncluded = autoInclude;
+                            if (autoInclude) firstIncludedAssigned = true;
+                            prop.fileSize = size;
+                            prop.fileModified = modified;
+                            if (result.proposals.size() < maxProposals)
+                                result.proposals.push_back(std::move(prop));
+                            else
+                                result.truncated = true;
+                            ++added;
+                        }
+                        adaptiveProposed = added > 0;
                     }
                 }
-                if (! adaptiveProposed && decision.skip.has_value())
+                else if (hasSchemaOneModel)
+                {
+                    std::vector<float> features;
+                    if (feedback.has_value()) features = feedback->features;
+                    if (features.empty())
+                    {
+                        AnalysisAudioOptions opts;
+                        opts.maxSeconds = 30.0;
+                        const auto audio = readAnalysisAudio(file, opts);
+                        if (audio.buffer.getNumSamples() > 0 && audio.sampleRate > 0.0)
+                            features = AdaptiveClassifier::extractFeatures(audio.buffer, audio.sampleRate);
+                    }
+                    if (! features.empty())
+                    {
+                        const auto tagPreds = adaptive.predictTags(features, 3);
+                        int added = 0;
+                        for (const auto& pred : tagPreds)
+                        {
+                            if (added >= 3) break;
+                            if (pred.score < 0.85f) continue;
+                            if (! plausibleTag(pred.label, features)) continue;
+                            if (proposedLabelsLower.count(pred.label.toLowerCase()) != 0) continue;
+                            const int64_t targetTagId = findTagIdInOptions(options, pred.label);
+                            if (targetTagId <= 0 || assigned.count(targetTagId) != 0
+                                || suppressedSet.count(targetTagId) != 0)
+                                continue;
+                            AutoTagProposal prop;
+                            prop.sampleId = id;
+                            prop.filePath = record->filePath;
+                            prop.fileName = record->fileName;
+                            prop.canonicalType = pred.label;
+                            prop.tagId = targetTagId;
+                            prop.rule = AutoTagRule::SmartType;
+                            prop.source = pred.source;
+                            prop.confidence = pred.score;
+                            prop.suggestedByModel = true;
+                            prop.reason = reasonForModelPrediction(pred.source, pred.score);
+                            prop.included = true;
+                            prop.initiallyIncluded = true;
+                            prop.fileSize = size;
+                            prop.fileModified = modified;
+                            if (result.proposals.size() < maxProposals)
+                                result.proposals.push_back(std::move(prop));
+                            else
+                                result.truncated = true;
+                            ++added;
+                        }
+                        adaptiveProposed = added > 0;
+                    }
+                }
+
+                if (! adaptiveProposed && proposalsToProcess.empty() && decision.skip.has_value())
                 {
                     if (decision.skip->code == "no-evidence")
                     {
@@ -372,6 +561,65 @@ void AutoTagService::prepare()
                         std::lock_guard lock(stateMutex);
                         ++state.skipped;
                     }
+                }
+            }
+            else if (! fileChanged && hasPrimaryTag && adaptive.hasV2TagPrototypes())
+            {
+                // Supplementary personal learned tags when cached V2 features exist (zero decode).
+                const auto feedback = repo.feedbackFor(id);
+                const auto features = cachedFeaturesV2(repo, *record, feedback);
+                if (! features.empty())
+                {
+                    std::set<int64_t> assigned;
+                    for (const auto& assignedTag : repo.tagsForSample(id))
+                        assigned.insert(assignedTag.id);
+                    const auto suppressed = repo.suppressedTagIds(id);
+                    std::set<int64_t> suppressedSet(suppressed.begin(), suppressed.end());
+                    int added = 0;
+                    for (const auto& pred : adaptive.predictTagsV2(features, 3))
+                    {
+                        if (added >= 2) break;
+                        if (pred.source != "local_tag" || pred.score < adaptive.tagAcceptThreshold())
+                            continue;
+                        if (! plausibleTag(pred.label, features)) continue;
+                        if (proposedLabelsLower.count(pred.label.toLowerCase()) != 0) continue;
+                        const int64_t targetTagId = findTagIdInOptions(options, pred.label);
+                        if (targetTagId <= 0 || assigned.count(targetTagId) != 0
+                            || suppressedSet.count(targetTagId) != 0)
+                            continue;
+                        AutoTagProposal prop;
+                        prop.sampleId = id;
+                        prop.filePath = record->filePath;
+                        prop.fileName = record->fileName;
+                        prop.canonicalType = pred.label;
+                        prop.tagId = targetTagId;
+                        prop.rule = AutoTagRule::SmartType;
+                        prop.source = pred.source;
+                        prop.confidence = pred.score;
+                        prop.suggestedByModel = true;
+                        prop.reason = reasonForModelPrediction(pred.source, pred.score);
+                        prop.fileSize = size;
+                        prop.fileModified = modified;
+                        if (result.proposals.size() < maxProposals)
+                            result.proposals.push_back(std::move(prop));
+                        else
+                            result.truncated = true;
+                        ++added;
+                    }
+                }
+            }
+            else if (! fileChanged && proposalsToProcess.empty() && decision.skip.has_value())
+            {
+                if (decision.skip->code == "no-evidence")
+                {
+                    ++result.noEvidence;
+                }
+                else
+                {
+                    if (result.skipped.size() < maxSkippedRows) result.skipped.push_back(*decision.skip);
+                    ++result.skippedCount;
+                    std::lock_guard lock(stateMutex);
+                    ++state.skipped;
                 }
             }
             ++result.checked;
@@ -402,12 +650,17 @@ void AutoTagService::prepare()
         for (auto& proposal : result.proposals)
         {
             const auto found = assigned.find(proposal.sampleId);
-            if (found == assigned.end()) continue;
-            for (const auto& tag : found->second)
-                if (tag.id == proposal.tagId || (proposal.tagId <= 0 && tag.name.equalsIgnoreCase(proposal.canonicalType)))
-                { proposal.alreadyAssigned = true; break; }
-            proposal.included = ! proposal.alreadyAssigned;
-            if (proposal.alreadyAssigned) ++result.alreadyAssigned;
+            if (found != assigned.end())
+            {
+                for (const auto& tag : found->second)
+                    if (tag.id == proposal.tagId || (proposal.tagId <= 0 && tag.name.equalsIgnoreCase(proposal.canonicalType)))
+                    { proposal.alreadyAssigned = true; break; }
+            }
+            if (proposal.alreadyAssigned)
+            {
+                proposal.included = false;
+                ++result.alreadyAssigned;
+            }
         }
         result.newAssignments = (int) result.proposals.size() - result.alreadyAssigned;
     }
@@ -556,6 +809,16 @@ void AutoTagService::apply()
         if (onApplyBatch) onApplyBatch(snapshot);
     }
     result.errors += result.rejected;
+    for (const auto& rej : toReject)
+    {
+        if (cancelled) break;
+        if (rej.sampleId > 0 && rej.tagId > 0)
+        {
+            try { repo.suppressTag(rej.sampleId, rej.tagId); }
+            catch (...) {}
+        }
+    }
+    toReject.clear();
     if (result.applied > 0)
     {
         std::vector<int64_t> appliedIds;
@@ -573,16 +836,23 @@ void AutoTagService::apply()
             if (! f.existsAsFile()) continue;
 
             std::vector<float> features;
+            std::vector<float> featuresV2;
             int featureSchema = 0;
-            if (const auto feedback = repo.feedbackFor(id))
+            bool storedTypeConfirmed = false;
+            const auto feedback = repo.feedbackFor(id);
+            if (feedback.has_value())
             {
                 features = feedback->features;
+                featuresV2 = feedback->featuresV2;
                 featureSchema = feedback->featureSchema;
+                storedTypeConfirmed = feedback->typeConfirmed;
             }
+            if (featuresV2.empty())
+                featuresV2 = cachedFeaturesV2(repo, *record, std::nullopt);
             const bool needV1 = features.empty();
-            const bool needV2 = featureSchema < 2;
+            const bool needV2 = featureSchema < 2 || featuresV2.empty();
             AnalysisAudio audio;
-            if (needV1 || needV2)
+            if (needV1 || featuresV2.empty())
             {
                 AnalysisAudioOptions opts;
                 opts.maxSeconds = 30.0;
@@ -594,6 +864,11 @@ void AutoTagService::apply()
                 features = AdaptiveClassifier::extractFeatures(audio.buffer, audio.sampleRate);
                 if (features.empty()) continue;
             }
+            if (featuresV2.empty() && audio.ok())
+            {
+                const auto vector = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
+                if (vector.ok()) featuresV2 = vector.values;
+            }
 
             const auto sampleTags = repo.tagsForSample(id);
             juce::StringArray allTagNames;
@@ -603,14 +878,16 @@ void AutoTagService::apply()
             const auto tagNames = repo.confirmedTagNames(id);
 
             juce::String type;
-            bool typeConfirmed = false;
+            bool typeConfirmed = storedTypeConfirmed;
             const auto currentOverrides = repo.smartOverrides(id);
             const auto it = currentOverrides.find(SmartField::Type);
             if (it != currentOverrides.end() && ! it->second.cleared && ! it->second.notApplicable)
             {
                 type = it->second.textValue;
-                typeConfirmed = type.isNotEmpty();
+                typeConfirmed = typeConfirmed || type.isNotEmpty();
             }
+            else if (feedback.has_value() && storedTypeConfirmed && feedback->targetType.isNotEmpty())
+                type = feedback->targetType;
             else if (const auto res = repo.smartResult(id))
                 type = res->type;
 
@@ -619,18 +896,25 @@ void AutoTagService::apply()
             // only its tag list refreshes.
             const bool userRow = repo.hasUserFeedback(id);
             repo.recordFeedback(id, type, tagNames, features, SampleRepository::FeedbackOrigin::approved);
-            std::vector<float> featuresV2;
-            if (needV2 && audio.ok())
+            if (needV2 && ! featuresV2.empty())
             {
-                const auto vector = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
-                if (vector.ok())
+                repo.setFeedbackV2(id, featuresV2);
+                if (record->fileHash.isNotEmpty())
                 {
-                    featuresV2 = vector.values;
-                    repo.setFeedbackV2(id, featuresV2);
+                    try
+                    {
+                        MlFeedbackRepository::SampleVector sv;
+                        sv.sampleId = id;
+                        sv.fileHash = record->fileHash;
+                        sv.featureVersion = FeatureExtractorV2::version();
+                        sv.values = featuresV2;
+                        repo.storeSampleVector(sv);
+                    }
+                    catch (...) {}
                 }
             }
             const auto groupKey = record->fileHash;
-            if (userRow)
+            if (userRow && ! needV2)
                 AcousticClassifierService::getSharedAdaptiveClassifier()
                     .updatePrototypeEvidence(id, tagNames, groupKey);
             else

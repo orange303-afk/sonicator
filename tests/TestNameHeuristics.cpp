@@ -132,3 +132,27 @@ TEST_CASE("Multiple keys in one name are all kept", "[smart][names]")
     auto keys = only(extractNameCandidates("/lib/Amin_to_Cmaj_transition.wav"), SmartField::Key);
     REQUIRE(keys.size() >= 2);
 }
+
+TEST_CASE("CamelCase, compound pairs and 808 combinations resolve cleanly", "[smart][names]")
+{
+    auto typesOf = [](const juce::String& path)
+    {
+        juce::StringArray types;
+        for (const auto& c : only(extractNameCandidates(path), SmartField::Type))
+            types.addIfNotAlreadyThere(c.textValue);
+        return types;
+    };
+    CHECK(typesOf("/lib/KickDrum_01.wav") == juce::StringArray { "kick" });
+    CHECK(typesOf("/lib/SubBass_Cmin.wav") == juce::StringArray { "sub" });
+    CHECK(typesOf("/lib/MPCKick_128bpm.wav") == juce::StringArray { "kick" });
+    CHECK(typesOf("/lib/808_Kick_01.wav") == juce::StringArray { "kick" });
+    CHECK(typesOf("/lib/808_Bass_01.wav") == juce::StringArray { "bass" });
+    CHECK(typesOf("/lib/808_Snare_01.wav") == juce::StringArray { "snare" });
+    CHECK(typesOf("/lib/808_01.wav") == juce::StringArray { "808" });
+    CHECK(typesOf("/lib/GuitarRiff_120bpm.wav") == juce::StringArray { "guitar" });
+    CHECK(typesOf("/lib/ohh_01.wav") == juce::StringArray { "hat" });
+    CHECK(typesOf("/lib/chh_01.wav") == juce::StringArray { "hat" });
+    CHECK(typesOf("/lib/clp_02.wav") == juce::StringArray { "clap" });
+    CHECK(typesOf("/lib/DrumFill_01.wav") == juce::StringArray { "fill" });
+    CHECK(typesOf("/lib/SynthBass_01.wav") == juce::StringArray { "bass" });
+}

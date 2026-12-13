@@ -27,13 +27,13 @@ constexpr Alias instrumentAliases[] = {
     { "Kick", "kick|kicks|kickdrum|kik|bd|bassdrum|k|kickl|kickr|bdl|bdr" },
     { "Snare", "snare|snares|snr|sd|snaredrum|snrl|snrr|sdl|sdr" },
     { "Rim", "rim|rimshot|rimshots|sidestick" },
-    { "Clap", "clap|claps|handclap" },
+    { "Clap", "clap|claps|handclap|clp" },
     { "Snap", "snap|snaps|fingersnap" },
     { "Click", "click|clicks|tick" },
     { "Blip", "blip|blips|bleep" },
     { "Zap", "zap|zaps|laser" },
     { "Glitch", "glitch|stutter" },
-    { "Hat", "hat|hats|hihat|hh|hhl|hhr|openhat|closedhat" },
+    { "Hat", "hat|hats|hihat|hh|hhl|hhr|openhat|closedhat|ohh|chh|ophat|clhat|openhh|closedhh" },
     { "Shaker", "shaker|shakers" },
     { "Tamb", "tamb|tambourine|tambourines" },
     { "Cowbell", "cowbell|cbell" },
@@ -48,12 +48,22 @@ constexpr Alias instrumentAliases[] = {
     { "Percussion", "perc|percussion|djembe|tabla|triangle|cabasa|guiro|cymbal|cymbals|splash" },
     { "Bass", "bass|bassline" },
     { "Sub", "sub|subbass" },
-    { "Lead", "lead|leads|arp|arpeggio|pluck|plucks|stab|riff" },
-    { "Pad", "pad|pads|atmos|atmosphere|texture|textures|drone|ambient" },
-    { "Keys", "keys|piano|organ|rhodes|wurli|clav" },
-    { "Guitar", "guitar|gtr" },
+    { "Lead", "lead|leads|arp|arpeggio|arps|pluck|plucks|riff|riffs" },
+    { "Pad", "pad|pads|atmos|atmosphere|texture|textures|drone|ambient|ambience" },
+    { "Keys", "keys|rhodes|wurli|wurlitzer|clav|clavinet" },
+    { "Piano", "piano|pianos|pno|grand|upright|klavier" },
+    { "Organ", "organ|organs|hammond" },
+    { "Synth", "synth|synths|synthesizer|polysynth|poly" },
+    { "Chord", "chord|chords" },
+    { "Stab", "stab|stabs" },
+    { "Brass", "brass|trumpet|sax|saxophone|horn|horns" },
+    { "Strings", "string|strings|violin|cello|viola" },
+    { "Bell", "bell|bells|chime|chimes|glockenspiel" },
+    { "Guitar", "guitar|guitars|gtr" },
     { "Vocal", "vocal|vocals|vox|choir|acapella" },
-    { "FX", "fx|sfx|effect|effects|noise|sweep|impact|foley" },
+    { "Impact", "impact|impacts|boom|booms|slam|slams" },
+    { "Foley", "foley" },
+    { "FX", "fx|sfx|effect|effects|noise|noises|sweep|sweeps" },
     { "Fill", "fill|fills|drumfill" },
     { "Riser", "riser|risers" },
     { "Upfilter", "upfilter|upfilters|uplifter|uplift" },
@@ -89,8 +99,13 @@ constexpr CategoryAlias genreAliases[] = {
     { "Pop", "pop" },
     { "Rock", "rock" }
 };
-constexpr const char* unsupportedTokens = "synth|chords|chord|poly|brass|trumpet|sax|saxophone|horn|horns|"
-                                          "strings|string|violin|cello|viola";
+constexpr const char* unsupportedTokens = "";
+bool isModelSuggestionSource(const juce::String& source)
+{
+    return source == "global_model" || source == "global_adaptive"
+        || source == "user_adaptive" || source == "ml_classifier"
+        || source == "local_tag" || source == "shared_tag";
+}
 juce::String canonicalFromAliases(const juce::String& token)
 {
     if (token.isEmpty()) return {};
@@ -116,7 +131,20 @@ constexpr Compound compoundRules[] = {
     { "snare", "drum", "snaredrum", "Snare" },
     { "sub", "bass", "subbass", "Sub" },
     { "808", "kick", "808kick", "Kick" },
-    { "808", "bass", "808bass", "Bass" }
+    { "808", "bass", "808bass", "Bass" },
+    { "drum", "fill", "drumfill", "Fill" },
+    { "open", "hat", "openhat", "Hat" },
+    { "closed", "hat", "closedhat", "Hat" },
+    { "pedal", "hat", "pedalhat", "Hat" },
+    { "synth", "bass", "synthbass", "Bass" },
+    { "synth", "lead", "synthlead", "Lead" },
+    { "synth", "pad", "synthpad", "Pad" },
+    { "synth", "stab", "synthstab", "Stab" },
+    { "synth", "chord", "synthchord", "Chord" },
+    { "guitar", "riff", "guitarriff", "Guitar" },
+    { "guitar", "chord", "guitarchord", "Guitar" },
+    { "bass", "riff", "bassriff", "Bass" },
+    { "piano", "chord", "pianochord", "Piano" }
 };
 struct TokenEvidence
 {
@@ -237,30 +265,76 @@ juce::StringArray AutoTagRules::splitTokens(const juce::String& text)
     juce::StringArray out;
     for (const auto& token : raw)
     {
-        out.add(token);
-        bool hasLetter = false, hasDigit = false;
-        for (auto c : token)
+        if (canonicalFromAliases(token).isNotEmpty())
         {
-            if (juce::CharacterFunctions::isLetter(c)) hasLetter = true;
-            else if (juce::CharacterFunctions::isDigit(c)) hasDigit = true;
+            out.add(token);
+            continue;
         }
-        if (hasLetter && hasDigit)
+        bool knownGear = false;
+        for (const auto& gear : gearAliases)
+            for (const auto& candidate : juce::StringArray::fromTokens(gear.tokens, "|", ""))
+                if (token.equalsIgnoreCase(candidate)) { knownGear = true; break; }
+        if (knownGear)
         {
-            juce::String sub;
-            bool lastDigit = false;
-            for (int i = 0; i < token.length(); ++i)
+            out.add(token);
+            continue;
+        }
+
+        // Split camelCase transitions ("KickDrum" -> Kick, Drum; "SubBass" -> Sub, Bass;
+        // "MPCKick" -> MPC, Kick) only when the whole token isn't already a known alias.
+        bool hasCamel = false;
+        juce::StringArray camelParts;
+        juce::String part;
+        for (int i = 0; i < token.length(); ++i)
+        {
+            const auto c = token[i];
+            if (! part.isEmpty())
             {
-                const auto c = token[i];
-                const bool isDigit = juce::CharacterFunctions::isDigit(c);
-                if (i > 0 && isDigit != lastDigit && sub.isNotEmpty())
+                const auto prev = part[part.length() - 1];
+                const bool prevLower = juce::CharacterFunctions::isLowerCase(prev);
+                const bool prevUpper = juce::CharacterFunctions::isUpperCase(prev);
+                const bool currUpper = juce::CharacterFunctions::isUpperCase(c);
+                const bool nextLower = (i + 1 < token.length())
+                    && juce::CharacterFunctions::isLowerCase(token[i + 1]);
+                if ((prevLower && currUpper) || (prevUpper && currUpper && nextLower))
                 {
-                    out.add(sub);
-                    sub.clear();
+                    camelParts.add(part);
+                    part.clear();
+                    hasCamel = true;
                 }
-                sub += juce::String::charToString(c);
-                lastDigit = isDigit;
             }
-            if (sub.isNotEmpty()) out.add(sub);
+            part += juce::String::charToString(c);
+        }
+        if (part.isNotEmpty()) camelParts.add(part);
+
+        const juce::StringArray sourceParts = hasCamel ? camelParts : juce::StringArray(token);
+        for (const auto& piece : sourceParts)
+        {
+            out.add(piece);
+            bool hasLetter = false, hasDigit = false;
+            for (auto c : piece)
+            {
+                if (juce::CharacterFunctions::isLetter(c)) hasLetter = true;
+                else if (juce::CharacterFunctions::isDigit(c)) hasDigit = true;
+            }
+            if (hasLetter && hasDigit)
+            {
+                juce::String sub;
+                bool lastDigit = false;
+                for (int i = 0; i < piece.length(); ++i)
+                {
+                    const auto c = piece[i];
+                    const bool isDigit = juce::CharacterFunctions::isDigit(c);
+                    if (i > 0 && isDigit != lastDigit && sub.isNotEmpty())
+                    {
+                        out.add(sub);
+                        sub.clear();
+                    }
+                    sub += juce::String::charToString(c);
+                    lastDigit = isDigit;
+                }
+                if (sub.isNotEmpty()) out.add(sub);
+            }
         }
     }
     return out;
@@ -329,7 +403,9 @@ AutoTagDecision AutoTagRules::evaluate(const AutoTagInput& in, const AutoTagOpti
             folderProvenance = true;
             continue;
         }
-        const bool isAcoustic = (candidate.source == "dsp_acoustic" || candidate.source == "ml_classifier" || candidate.source == "user_adaptive");
+        const bool isAcoustic = (candidate.source == "dsp_acoustic" || candidate.source == "ml_classifier"
+                                 || candidate.source == "user_adaptive" || candidate.source == "global_model"
+                                 || candidate.source == "global_adaptive");
         const bool versionOk = isAcoustic
             ? (candidate.extractorVersion == options.extractorVersion
                || candidate.extractorVersion == options.dspVersion
@@ -439,9 +515,6 @@ AutoTagDecision AutoTagRules::evaluate(const AutoTagInput& in, const AutoTagOpti
         if (filename.classes.size() > 1)
             return skip(in, "ambiguous-types", "the filename names more than one instrument",
                         { joinClasses(filename.classes) });
-        if (filename.ambiguous808 && ! filename.classes.empty())
-            return skip(in, "ambiguous-types", "808 is not enough to choose between kick and bass",
-                        { "Bass", "Kick" });
     }
     if (manualUnknown && ! evidenceClasses.empty())
         return skip(in, "override-conflict",
@@ -556,8 +629,8 @@ AutoTagDecision AutoTagRules::evaluate(const AutoTagInput& in, const AutoTagOpti
             return skip(in, "conflicting-types", "evidence points at different instrument types",
                         { joinClasses(all) });
         const auto proposed = *evidenceClasses.begin();
-        const auto mapped = options.tagIds.find(proposed);
-        if (mapped == options.tagIds.end() || mapped->second <= 0)
+        const auto existingTagId = tagIdFor(options, proposed);
+        if (existingTagId <= 0 && ! options.allowCreateMissingTags)
             return skip(in, "tag-missing", "the catalog has no tag named " + quote(proposed), { proposed });
         AutoTagDecision decision;
         AutoTagProposal proposal;
@@ -565,10 +638,11 @@ AutoTagDecision AutoTagRules::evaluate(const AutoTagInput& in, const AutoTagOpti
         proposal.filePath = in.filePath;
         proposal.fileName = juce::File(in.filePath).getFileName();
         proposal.canonicalType = proposed;
-        proposal.tagId = mapped->second;
+        proposal.tagId = existingTagId;
         proposal.rule = rule;
         proposal.reason = reason;
         proposal.source = source;
+        proposal.suggestedByModel = isModelSuggestionSource(source);
         decision.proposals.push_back(proposal);
         decision.proposal = std::move(proposal);
         appendExtraTags(decision);

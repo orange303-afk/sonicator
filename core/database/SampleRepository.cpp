@@ -1784,6 +1784,10 @@ void SampleRepository::recordTagEvidence(const std::vector<int64_t>& sampleIds, 
 {
     tagsRepo.recordTagEvidence(sampleIds, tagId, confirmed);
 }
+void SampleRepository::suppressTag(int64_t sampleId, int64_t tagId)
+{
+    tagsRepo.suppressTag(sampleId, tagId);
+}
 juce::StringArray SampleRepository::confirmedTagNames(int64_t sampleId) const
 {
     return tagsRepo.confirmedTagNames(sampleId);

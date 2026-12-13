@@ -64,7 +64,8 @@ std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
     const juce::AudioBuffer<float>& buffer,
     double sampleRate,
     const juce::File& file,
-    const std::vector<SmartCandidate>& existingCandidates)
+    const std::vector<SmartCandidate>& existingCandidates,
+    const std::vector<float>& precomputedV2)
 {
     std::vector<SmartCandidate> candidates;
 
@@ -78,11 +79,19 @@ std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
             bool fromV2 = false;
             if (adaptive.hasV2TypePrototypes() || adaptive.hasGlobalModel())
             {
-                const auto vector = FeatureExtractorV2::extract(buffer, sampleRate);
-                if (vector.ok())
+                if (! precomputedV2.empty())
                 {
-                    features = vector.values;
+                    features = precomputedV2;
                     fromV2 = true;
+                }
+                else
+                {
+                    const auto vector = FeatureExtractorV2::extract(buffer, sampleRate);
+                    if (vector.ok())
+                    {
+                        features = vector.values;
+                        fromV2 = true;
+                    }
                 }
             }
             if (features.empty()) features = AdaptiveClassifier::extractFeatures(buffer, sampleRate);
@@ -156,15 +165,23 @@ std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
         }
 
         // A global prototype is a fallback, not a second opinion: adding it beside a filename or
-        // DSP type would turn a confident answer into "ambiguous" for no gain.
+        // DSP type would turn a confident answer into "ambiguous" for no gain. Broad umbrella
+        // folder names ("percussion", "808", "cymbal") are allowed to be refined by it.
         if (adaptiveCandidate)
         {
+            const auto isBroadUmbrellaFolder = [](const SmartCandidate& c)
+            {
+                if (c.source != "folder") return false;
+                const auto t = c.textValue.trim().toLowerCase();
+                return t == "percussion" || t == "808" || t == "cymbal";
+            };
             bool otherType = false;
             for (const auto& candidate : candidates)
                 if (candidate.field == SmartField::Type && candidate.textValue.isNotEmpty())
                     otherType = true;
             for (const auto& candidate : existingCandidates)
-                if (candidate.field == SmartField::Type && candidate.textValue.isNotEmpty())
+                if (candidate.field == SmartField::Type && candidate.textValue.isNotEmpty()
+                    && ! isBroadUmbrellaFolder(candidate))
                     otherType = true;
             const bool globalCandidate = adaptiveCandidate->source == "global_adaptive"
                 || adaptiveCandidate->source == "global_model";
@@ -176,7 +193,7 @@ std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
     bool hasGenre = false;
     for (const auto& c : existingCandidates)
     {
-        if (c.field == SmartField::Type && (c.source == "path" || c.source == "id3" || c.source == "metadata"))
+        if (c.field == SmartField::Genre && (c.source == "folder" || c.source == "path" || c.source == "id3" || c.source == "info" || c.source == "metadata"))
         {
             hasGenre = true;
             break;
