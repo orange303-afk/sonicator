@@ -1,4 +1,5 @@
 #include "ContainerValidation.h"
+#include "core/mpc/MpcSndAudioFormat.h"
 #include <limits>
 namespace sonicator {
 juce::String validateContainer(const juce::File& file, AssetCompatibility* compatibility)
@@ -8,6 +9,14 @@ juce::String validateContainer(const juce::File& file, AssetCompatibility* compa
         if (compatibility != nullptr) *compatibility = verdict;
         return message;
     };
+    if (file.getFileExtension().equalsIgnoreCase(".snd"))
+    {
+        const auto probe = probeMpcSndFile(file);
+        if (probe.isMpcSnd)
+            return probe.truncated ? fail(probe.detail, AssetCompatibility::invalid) : juce::String();
+        return fail(probe.detail.isNotEmpty() ? probe.detail : "Unsupported .snd file",
+                    AssetCompatibility::unsupported);
+    }
     auto stream = file.createInputStream();
     if (! stream) return fail("Cannot open audio file", AssetCompatibility::unknown);
     char header[12] {};

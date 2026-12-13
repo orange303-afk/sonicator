@@ -16,7 +16,7 @@ TEST_CASE("FormatRegistry classifies audio, instrument, tracker, disc, and Reaso
 
     SECTION("Indexed PCM/compressed audio extensions")
     {
-        for (const char* ext : { "wav", "WAV", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf" })
+        for (const char* ext : { "wav", "WAV", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd" })
         {
             const auto file = fakeFile(juce::String("sample.") + ext);
             REQUIRE(registry.classify(file) == sonicator::FormatKind::AudioPcm);
@@ -39,6 +39,8 @@ TEST_CASE("FormatRegistry classifies audio, instrument, tracker, disc, and Reaso
             { "krz", sonicator::FormatKind::FileInstrument },
             { "k25", sonicator::FormatKind::FileInstrument },
             { "k26", sonicator::FormatKind::FileInstrument },
+            { "xpm", sonicator::FormatKind::FileInstrument },
+            { "pgm", sonicator::FormatKind::FileInstrument },
             { "mod", sonicator::FormatKind::Tracker },
             { "xm",  sonicator::FormatKind::Tracker },
             { "s3m", sonicator::FormatKind::Tracker },
@@ -97,12 +99,15 @@ TEST_CASE("FormatRegistry registers CafAudioFormat ahead of JUCE basic formats a
 
     bool hasEbl = false;
     bool hasVoc = false;
+    bool hasMpcSnd = false;
     for (int i = 0; i < manager.getNumKnownFormats(); ++i)
     {
         const auto name = manager.getKnownFormat(i)->getFormatName();
         if (name.containsIgnoreCase("E-MU") || name.containsIgnoreCase("EBL")) hasEbl = true;
         if (name.containsIgnoreCase("VOC") || name.containsIgnoreCase("Creative")) hasVoc = true;
+        if (name.containsIgnoreCase("Akai MPC")) hasMpcSnd = true;
     }
     REQUIRE(hasEbl);
     REQUIRE(hasVoc);
+    REQUIRE(hasMpcSnd);
 }

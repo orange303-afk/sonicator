@@ -230,6 +230,7 @@ add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/emu/EblReader.cpp core/emu/EblAudioFormat.cpp
     core/voc/VocAudioFormat.cpp
     core/caf/CafAudioFormat.cpp
+    core/mpc/MpcSndAudioFormat.cpp core/mpc/MpcProgram.cpp core/mpc/MpcInstrument.cpp
     core/kurzweil/KrzFile.cpp core/kurzweil/KrzInstrument.cpp
     core/sfz/SfzInstrument.cpp
     core/export/AudioExporter.cpp core/export/SelectionExporter.cpp core/export/ExternalFileDrag.cpp

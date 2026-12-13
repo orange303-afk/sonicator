@@ -17,6 +17,7 @@ bool hasDecodableAudioExtension(const juce::String& extensionWithoutDot)
         || extension == "aifc" || extension == "mp3" || extension == "flac"
         || extension == "ogg" || extension == "oga" || extension == "m4a"
         || extension == "aac" || extension == "caf" || extension == "w64"
+        || extension == "snd"
         || extension == "ebl"; // E-mu EBL is decoded through the shared format manager
 }
 RhythmExtraction rhythmCandidatesFrom(const RhythmAnalysis& analysis, bool truncated,

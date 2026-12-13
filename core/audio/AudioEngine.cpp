@@ -444,7 +444,9 @@ bool AudioEngine::previewFileInstrument(const juce::File& file)
     const auto extension = file.getFileExtension().toLowerCase();
     const auto format = extension == ".exs" ? FileInstrumentFormat::exs24
         : (extension == ".krz" || extension == ".k25" || extension == ".k26" ? FileInstrumentFormat::krz
-        : (extension == ".sfz" ? FileInstrumentFormat::sfz : FileInstrumentFormat::nki));
+        : (extension == ".sfz" ? FileInstrumentFormat::sfz
+        : (extension == ".xpm" ? FileInstrumentFormat::mpcXpm
+        : (extension == ".pgm" ? FileInstrumentFormat::mpcPgm : FileInstrumentFormat::nki))));
     juce::String error;
     if (! loadFileInstrument(file, format, externalInstrument, error))
     {

@@ -7,6 +7,7 @@
 #include "core/sampler/FileInstrument.h"
 #include "core/reason/ReasonPatch.h"
 #include "core/kurzweil/KrzFile.h"
+#include "core/mpc/MpcProgram.h"
 #include "core/sfz/SfzInstrument.h"
 #include <cmath>
 namespace sonicator {
@@ -107,6 +108,28 @@ SampleRecord analyzeMetadataAsset(const juce::File& file, CancelCheck cancel)
         if (! isExs24File(file))
         {
             r.error = "Not a supported EXS24 instrument"; r.compatibility = AssetCompatibility::invalid; return r;
+        }
+    }
+    else if (r.format == "XPM")
+    {
+        juce::String detail;
+        if (! isMpcXpmFile(file, &detail))
+        {
+            r.error = detail.isNotEmpty() ? detail : "Not a recognised Akai MPC .xpm program";
+            r.compatibility = detail.containsIgnoreCase("not yet supported")
+                ? AssetCompatibility::unsupported
+                : AssetCompatibility::invalid;
+            return r;
+        }
+    }
+    else if (r.format == "PGM")
+    {
+        juce::String detail;
+        if (! isMpcPgmFile(file, &detail))
+        {
+            r.error = detail.isNotEmpty() ? detail : "Not a recognised Akai MPC .pgm program";
+            r.compatibility = AssetCompatibility::invalid;
+            return r;
         }
     }
     else if (r.format == "CUE")

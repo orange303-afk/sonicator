@@ -5,6 +5,7 @@ and magic-signature sampling; counts and sizes are from that walk. This document
 plan: nothing here is implemented.
 
 Formats Sonicator already reads: WAV/AIFF/FLAC/MP3/OGG, CAF (linear PCM, µ-law, A-law, Apple IMA4),
+Akai MPC `.xpm` / `.pgm` / `.snd` (see `docs/MPC.md`),
 Kurzweil `.krz/.k25/.k26`, E-mu `.ebl`, SF2, EXS24, NKI (external samples), REX2, MOD/XM/S3M, disc
 images (ISO/BIN/CUE), Reason `.repatch`.
 
@@ -69,6 +70,10 @@ blocks. A reader is a few hundred lines; the sample becomes a normal audio sourc
 format-manager registration as EBL. Effort: one stage, small. **Cheap win, vintage material.**
 
 ### 4. Sampler programs that point at WAVs the library already has
+
+*Status 2026-12-14: `.xpm` (Drum & Keygroup XML), `.pgm` (MPC500/1000/2500, MPC2000/2000XL, MPC3000),
+and Akai MPC `.snd` (MPC60/3000/2000/2000XL, rejecting headerless DOS `.snd` and Sun/NeXT `.snd`)
+implemented — see `docs/MPC.md`.*
 
 `.xpm` (MPC), `.akp` (Akai S5k/S6k), `.sxt` (NN-XT), `.pgm` (MPC1000). Each is a program that
 names samples; the WAVs are already in the library, so the work is mapping + path resolution +

@@ -1,6 +1,7 @@
 #include "FileInstrument.h"
 #include "core/audio/SonicatorFormats.h"
 #include "core/kurzweil/KrzInstrument.h"
+#include "core/mpc/MpcInstrument.h"
 #include "core/sfz/SfzInstrument.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
@@ -411,6 +412,8 @@ bool loadFileInstrument(const juce::File& file, FileInstrumentFormat format,
 {
     if (format == FileInstrumentFormat::krz) return loadKrzInstrument(file, instrument, error);
     if (format == FileInstrumentFormat::sfz) return loadSfzInstrument(file, instrument, error);
+    if (format == FileInstrumentFormat::mpcXpm) return loadMpcXpmInstrument(file, instrument, error);
+    if (format == FileInstrumentFormat::mpcPgm) return loadMpcPgmInstrument(file, instrument, error);
     error.clear();
     instrument = {};
     instrument.file = file;

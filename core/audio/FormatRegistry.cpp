@@ -1,6 +1,7 @@
 #include "FormatRegistry.h"
 #include "core/caf/CafAudioFormat.h"
 #include "core/emu/EblAudioFormat.h"
+#include "core/mpc/MpcSndAudioFormat.h"
 #include "core/voc/VocAudioFormat.h"
 
 namespace sonicator {
@@ -20,7 +21,7 @@ FormatRegistry::FormatRegistry()
     entries = {
         {
             "audio-pcm", FormatKind::AudioPcm,
-            { "wav", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf" },
+            { "wav", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd" },
             true, false, true
         },
         {
@@ -35,7 +36,7 @@ FormatRegistry::FormatRegistry()
         },
         {
             "file-instrument", FormatKind::FileInstrument,
-            { "exs", "nki", "sfz", "krz", "k25", "k26" },
+            { "exs", "nki", "sfz", "krz", "k25", "k26", "xpm", "pgm" },
             true, true, false
         },
         {
@@ -116,6 +117,7 @@ void FormatRegistry::registerAudioFormats(juce::AudioFormatManager& manager) con
     manager.registerBasicFormats();
     manager.registerFormat(new EblAudioFormat(), false);
     manager.registerFormat(new VocAudioFormat(), false);
+    manager.registerFormat(new MpcSndAudioFormat(), false);
 }
 
 } // namespace sonicator
