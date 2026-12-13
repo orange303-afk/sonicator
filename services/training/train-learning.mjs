@@ -216,6 +216,7 @@ export function main(argv = process.argv.slice(2)) {
   const artifactText = `${JSON.stringify(artifact, null, 2)}\n`;
   const artifactSha = sha256(artifactText);
 
+  mkdirSync(out, { recursive: true });
   let candidateFile = null;
   if (typeCandidate !== null) {
     candidateFile = join(out, "global_model_candidate.json");
@@ -265,7 +266,6 @@ export function main(argv = process.argv.slice(2)) {
     },
   };
 
-  mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "learning_model.json"), artifactText, "utf8");
   writeFileSync(join(out, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
 

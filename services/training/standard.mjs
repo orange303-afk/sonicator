@@ -1,4 +1,4 @@
-// Names that ship with the app. Keep in step with core/database/SampleRepository.cpp (tags) and
+// Names that ship with the app. Keep in step with core/database/CatalogDbInternal.h (tags) and
 // core/smart/NameHeuristics.cpp (types); the test reads both files and fails on drift.
 export const STANDARD_TAGS = [
   "Kick", "Snare", "Clap", "Hat", "Percussion", "Bass", "Sub", "Lead", "Pad", "Keys", "Guitar",
