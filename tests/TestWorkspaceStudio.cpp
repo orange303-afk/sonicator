@@ -509,6 +509,14 @@ TEST_CASE("Resting the pointer on the magnifier lists the search syntax", "[ui][
     // And a second pause brings it back, so the hint is never a one-shot.
     search->mouseMove(move(*search, { 5.0f, 16.0f }));
     REQUIRE(pumpUntil([&] { return help->isVisible(); }, 4000));
+    // Internal relayouts (such as async query chip updates) keep the field in place and must not
+    // dismiss the open card; an actual window resize does.
+    app.resized();
+    REQUIRE(help->isVisible());
+    app.setSize(900, 620);
+    REQUIRE_FALSE(help->isVisible());
+    search->mouseMove(move(*search, { 5.0f, 16.0f }));
+    REQUIRE(pumpUntil([&] { return help->isVisible(); }, 4000));
     search->mouseExit(move(*search, { 5.0f, 16.0f }));
     REQUIRE_FALSE(help->isVisible());
 }

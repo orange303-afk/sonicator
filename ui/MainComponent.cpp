@@ -3271,14 +3271,15 @@ void MainComponent::paint(juce::Graphics& g)
 }
 void MainComponent::resized()
 {
+    const auto currentBounds = getLocalBounds();
+    const bool windowResized = (currentBounds != lastResizedBounds);
+    lastResizedBounds = currentBounds;
+    const auto previousSearchBounds = search.getBounds();
     if (roundTagMenu != nullptr)
     {
         roundTagMenu->setBounds(getLocalBounds());
         roundTagMenu->close();
     }
-    // The card is anchored to the field, so a new layout starts it over rather than leaving it at
-    // coordinates that no longer mean anything.
-    hideSearchSyntaxHelp();
     if (embeddedSettingsHost != nullptr)
         embeddedSettingsHost->setBounds(getLocalBounds());
     if (embeddedDialogHost != nullptr)
@@ -3292,6 +3293,10 @@ void MainComponent::resized()
                              .withSizeKeepingCentre(92, studio::controlHeight));
     header.removeFromRight(studio::spacingWide);
     search.setBounds(header.withSizeKeepingCentre(header.getWidth(), 32));
+    // Only a real geometry change invalidates the syntax card's anchor; internal relayouts from
+    // async query/chip refreshes leave the field in place and must not flicker or close it.
+    if (windowResized || search.getBounds() != previousSearchBounds)
+        hideSearchSyntaxHelp();
     selectionStatus.setBounds(r.removeFromBottom(24).reduced(12,1));
     // One model decides the split; the dividers only edit its preference. Effective sizes are
     // recomputed here, so shrinking the window never writes a smaller value back to settings.

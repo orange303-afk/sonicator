@@ -283,6 +283,7 @@ private:
     void pollSpectralAnalysis();
     // The syntax reference that rests under the search field while the pointer is on its magnifier.
     std::unique_ptr<SearchSyntaxCard> searchSyntaxHelp;
+    juce::Rectangle<int> lastResizedBounds;
     void showSearchSyntaxHelp();
     void hideSearchSyntaxHelp();
     // The round tag menu overlay and the screen anchor its "All tags…" fallback opens at.
