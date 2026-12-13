@@ -154,9 +154,12 @@ TEST_CASE("Plugin scale and panel sizes survive editor reopen and a new instance
         std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
         auto* main = dynamic_cast<MainComponent*>(editor->findChildWithID("pluginMain"));
         REQUIRE(main != nullptr);
+        juce::TextButton* settingsButton = nullptr;
         for (auto* child : main->getChildren())
             if (auto* button = dynamic_cast<juce::TextButton*>(child))
-                if (button->getButtonText() == "Settings") button->onClick();
+                if (button->getButtonText() == "Settings") { settingsButton = button; break; }
+        REQUIRE(settingsButton != nullptr);
+        settingsButton->onClick();
         auto* scale = dynamic_cast<juce::ComboBox*>(findDescendantWithID(*main, "settingsScale"));
         REQUIRE(scale != nullptr);
         scale->setSelectedId(125, juce::sendNotificationSync);
