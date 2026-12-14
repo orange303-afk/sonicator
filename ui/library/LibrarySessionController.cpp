@@ -23,7 +23,7 @@ void LibrarySessionController::detachCatalog()
     ++libraryQueryGeneration;
     libraryQueryRunner.reset();
     folderIndexRunner.reset();
-    attachedDbPath = {};
+    attachedDbPath = juce::File();
 }
 
 LibraryQueryRequest LibrarySessionController::makeQueryRequest(bool includeUcs, int64_t selectedSampleId)
