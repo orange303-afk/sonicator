@@ -401,7 +401,8 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
             return out;
         }
         const auto extension = file.getFileExtension().trimCharactersAtStart(".");
-        if (record.isDiscEntry() || ! hasDecodableAudioExtension(extension))
+        if (record.isDiscEntry()
+            || (! hasDecodableAudioExtension(extension) && ! hasDecodableAudioExtension(record.format)))
         {
             extraction.status = "unsupported";
             out.extractions.push_back(std::move(extraction));

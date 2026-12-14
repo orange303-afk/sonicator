@@ -1,4 +1,5 @@
 #include "TrackerDocument.h"
+#include "TrackerDsmReader.h"
 #include "TrackerModReader.h"
 #include "TrackerModuleReaders.h"
 #include <cstring>
@@ -81,6 +82,14 @@ std::unique_ptr<TrackerDocument> TrackerDocument::open(const juce::File& file, j
         parsed = parseXm(bytes, data, error);
     else if (bytes.size() >= 48 && std::memcmp(bytes.data() + 44, "SCRM", 4) == 0)
         parsed = parseS3m(bytes, data, error);
+    else if (bytes.size() >= 5 && std::memcmp(bytes.data(), "DMDL", 4) == 0)
+        parsed = parseXmpModule(bytes, TrackerFormat::mdl, data, error);
+    else if (isDsmHeader(bytes.data(), bytes.size()))
+        parsed = parseDsm(bytes, data, error);
+    else if (bytes.size() >= 497
+             && ((bytes[0] == 'i' && bytes[1] == 'f') || (bytes[0] == 'J' && bytes[1] == 'N'))
+             && bytes[110] <= 64 && bytes[111] <= 128 && bytes[240] == 0xFF)
+        parsed = parseXmpModule(bytes, TrackerFormat::c669, data, error);
     else
         parsed = parseMod(bytes, data, error);
     if (! parsed) return nullptr;

@@ -1,5 +1,6 @@
 #include "DragMetadata.h"
 #include "RiffChunks.h"
+#include "core/audio/ContentSniffer.h"
 #include "core/audio/SonicatorFormats.h"
 #include "AudioExporter.h"
 #include "core/smart/KeyNames.h"
@@ -85,10 +86,13 @@ bool hasDragMetadata(const DragMetadata& metadata)
 bool canMaterialiseWithMetadata(const juce::File& source)
 {
     const auto extension = extensionOf(source);
-    return extension == ".wav" || extension == ".wave" || extension == ".aif"
+    if (extension == ".wav" || extension == ".wave" || extension == ".aif"
         || extension == ".aiff" || extension == ".aifc" || extension == ".mp3"
         || extension == ".flac" || extension == ".ogg" || extension == ".caf"
-        || extension == ".w64";
+        || extension == ".w64" || extension == ".iff" || extension == ".8svx"
+        || extension == ".16sv" || extension == ".svx")
+        return true;
+    return sniffFileContent(source).kind == FormatKind::AudioPcm;
 }
 
 void pruneDragCache(const juce::File& cacheDir, const juce::File& keep, const int maxAgeDays)

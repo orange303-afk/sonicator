@@ -1,5 +1,6 @@
 #include "EmbeddedSamples.h"
 #include <algorithm>
+#include "core/audio/ContentSniffer.h"
 #include "core/sf2/Sf2Bank.h"
 #include "core/tracker/TrackerDocument.h"
 #include <xmp.h>
@@ -110,11 +111,15 @@ EmbeddedSampleSet::EmbeddedSampleSet() = default;
 EmbeddedSampleSet::~EmbeddedSampleSet() = default;
 bool isEmbeddedSampleSource(const juce::File& file)
 {
-    return file.hasFileExtension("mod;xm;s3m;xi;sf2;krz;k25;k26");
+    return file.hasFileExtension("mod;xm;s3m;xi;mdl;669;dsm;sf2;krz;k25;k26")
+        || sniffFileContent(file).kind == FormatKind::Tracker;
 }
 bool isTrackerModuleSource(const juce::File& file)
 {
-    return file.hasFileExtension("mod;xm;s3m");
+    if (file.hasFileExtension("mod;xm;s3m;mdl;669;dsm"))
+        return true;
+    const auto sniff = sniffFileContent(file);
+    return sniff.kind == FormatKind::Tracker && sniff.container != SniffedContainer::xi;
 }
 std::vector<juce::File> embeddedSources(const std::vector<juce::File>& files)
 {
@@ -139,7 +144,8 @@ bool EmbeddedSampleSet::open(const juce::File& file, juce::String& error)
         error = "File is missing";
         return false;
     }
-    if (file.hasFileExtension("mod;xm;s3m;xi"))
+    if (file.hasFileExtension("mod;xm;s3m;xi;mdl;669;dsm")
+        || sniffFileContent(file).kind == FormatKind::Tracker)
     {
         auto document = TrackerDocument::open(file, error);
         if (document == nullptr) return false;
@@ -152,8 +158,10 @@ bool EmbeddedSampleSet::open(const juce::File& file, juce::String& error)
         }
         kind = Kind::tracker;
         tracker = std::move(document);
-        // An XI instrument has no song; its root key is the extraction reference instead.
-        if (tracker->info().format != TrackerFormat::xi)
+        // An XI instrument or native-parsed DSIK DSM has no libxmp song; fallback playbackRatio
+        // uses 1.0 (or rootKey for XI).
+        if (tracker->info().format != TrackerFormat::xi
+            && tracker->info().format != TrackerFormat::dsm)
             firstNotes = firstNotesPerSample(file, (int) tracker->slots().size());
         return true;
     }
@@ -204,7 +212,7 @@ bool EmbeddedSampleSet::open(const juce::File& file, juce::String& error)
         kurzweil = std::move(loaded);
         return true;
     }
-    error = "Extract samples supports only MOD, XM, S3M, SF2 and Kurzweil banks";
+    error = "Extract samples supports only MOD, XM, S3M, XI, MDL, 669, DSM, SF2 and Kurzweil banks";
     return false;
 }
 SampleAudioPtr EmbeddedSampleSet::read(int index, juce::String& error) const

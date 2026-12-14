@@ -226,11 +226,13 @@ add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/diagnostics/Diagnostics.cpp
     core/settings/ShortcutPreferences.cpp core/database/Database.cpp core/database/CatalogDbInternal.cpp core/database/CatalogSchemaMigrator.cpp core/database/CollectionRepository.cpp core/database/TagRepository.cpp core/database/DuplicateRepository.cpp core/database/SmartMetadataRepository.cpp core/database/MlFeedbackRepository.cpp core/database/CatalogPaths.cpp core/database/CatalogCompatibility.cpp core/database/PathRelocation.cpp core/database/SearchSyntax.cpp core/database/CollectionFilter.cpp core/database/SampleRepository.cpp core/database/FolderIndex.cpp core/settings/AppSettings.cpp core/jobs/JobCoordinator.cpp
     core/files/FileDisposal.cpp core/files/DuplicateCleanup.cpp
-    core/scanner/FileScanner.cpp core/dsp/BasicAnalyzer.cpp core/dsp/RhythmAnalyzer.cpp core/dsp/AnalysisAudio.cpp core/dsp/TonalAnalyzer.cpp core/dsp/AcousticFeatures.cpp core/dsp/FastAcousticRules.cpp core/dsp/FeatureExtractorV2.cpp core/dsp/FeatureJson.cpp core/audio/AudioEngine.cpp core/audio/MidiSampler.cpp core/audio/FormatRegistry.cpp core/audio/SonicatorFormats.cpp core/audio/PreviewReaderSource.cpp core/audio/SampleAudition.cpp core/audio/HoverAudition.cpp core/audio/ContainerValidation.cpp
+    core/scanner/FileScanner.cpp core/dsp/BasicAnalyzer.cpp core/dsp/RhythmAnalyzer.cpp core/dsp/AnalysisAudio.cpp core/dsp/TonalAnalyzer.cpp core/dsp/AcousticFeatures.cpp core/dsp/FastAcousticRules.cpp core/dsp/FeatureExtractorV2.cpp core/dsp/FeatureJson.cpp core/audio/AudioEngine.cpp core/audio/MidiSampler.cpp core/audio/FormatRegistry.cpp core/audio/ContentSniffer.cpp core/audio/SonicatorFormats.cpp core/audio/PreviewReaderSource.cpp core/audio/SampleAudition.cpp core/audio/HoverAudition.cpp core/audio/ContainerValidation.cpp
     core/emu/EblReader.cpp core/emu/EblAudioFormat.cpp
     core/voc/VocAudioFormat.cpp
+    core/iff/IffAudioFormat.cpp
     core/caf/CafAudioFormat.cpp
     core/mpc/MpcSndAudioFormat.cpp core/mpc/MpcProgram.cpp core/mpc/MpcInstrument.cpp
+    core/akai/AkpProgram.cpp core/akai/AkpInstrument.cpp
     core/kurzweil/KrzFile.cpp core/kurzweil/KrzInstrument.cpp
     core/sfz/SfzInstrument.cpp
     core/export/AudioExporter.cpp core/export/SelectionExporter.cpp core/export/ExternalFileDrag.cpp
@@ -239,11 +241,12 @@ add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/tagging/TaggingService.cpp core/tagging/AutoTagRules.cpp core/tagging/AutoTagService.cpp
     core/smart/SmartTypes.cpp core/smart/KeyNames.cpp core/smart/SampleClass.cpp core/smart/SmartResolver.cpp core/smart/NameHeuristics.cpp core/smart/WavMetadata.cpp core/smart/AiffMetadata.cpp core/smart/AbletonAsd.cpp core/smart/Rex2Metadata.cpp core/smart/SmartAnalysisService.cpp core/smart/AssetAnalyzer.cpp core/smart/RhythmCandidates.cpp core/smart/TonalCandidates.cpp core/smart/GenreContextExtractor.cpp core/smart/AcousticClassifierService.cpp
     core/sf2/Sf2Bank.cpp core/sf2/Sf2KitSampler.cpp
-    core/reason/ReasonPatch.cpp
+    core/reason/ReasonPatch.cpp core/reason/SxtProgram.cpp core/reason/SxtInstrument.cpp
     core/ableton/AbletonPacks.cpp
     core/sampler/FileInstrument.cpp core/sampler/ExternalKitSampler.cpp
     core/tracker/TrackerFormats.cpp core/tracker/TrackerModReader.cpp core/tracker/TrackerXmReader.cpp
     core/tracker/TrackerS3mReader.cpp core/tracker/TrackerXiReader.cpp
+    core/tracker/TrackerXmpReader.cpp core/tracker/TrackerDsmReader.cpp
     core/tracker/TrackerDocument.cpp core/tracker/TrackerSongRenderer.cpp
     core/audio/SampleVoicePlayer.cpp
     core/audio/StereoPair.cpp

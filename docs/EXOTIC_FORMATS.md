@@ -5,9 +5,10 @@ and magic-signature sampling; counts and sizes are from that walk. This document
 plan: nothing here is implemented.
 
 Formats Sonicator already reads: WAV/AIFF/FLAC/MP3/OGG, CAF (linear PCM, µ-law, A-law, Apple IMA4),
-Akai MPC `.xpm` / `.pgm` / `.snd` (see `docs/MPC.md`),
-Kurzweil `.krz/.k25/.k26`, E-mu `.ebl`, SF2, EXS24, NKI (external samples), REX2, MOD/XM/S3M, disc
-images (ISO/BIN/CUE), Reason `.repatch`.
+Amiga IFF `8SVX`/`16SV` (see `docs/IFF.md`), Akai MPC `.xpm` / `.pgm` / `.snd` (see `docs/MPC.md`),
+Akai S5000/S6000 `.akp` (see `docs/AKP.md`), Reason NN-XT `.sxt` (see `docs/SXT.md`),
+Kurzweil `.krz/.k25/.k26`, E-mu `.ebl`, SF2, EXS24, NKI (external samples), REX2, MOD/XM/S3M/XI/MDL/669/DSM,
+disc images (ISO/BIN/CUE), Reason `.repatch`, plus magic-byte content sniffing for damaged/omitted extensions.
 
 ## Inventory (what is actually in the library)
 
@@ -52,7 +53,7 @@ one stage, comparable to NKI. **Recommended next format.**
 
 ### 2. XI + the remaining tracker family — 2 700 files of PCM
 
-*Status 2026-11-13: XI implemented — see `docs/XI.md` (2 615/2 621 open).*
+*Status 2026-12-14: XI, `.mdl` (Digitrakker via `libxmp`, while NI Reaktor `.mdl` macros are rejected honestly as `unsupported` — 80/80 in `D:\Samples`), `.669` (Composer 669 via `libxmp`, 7/7 in `D:\Samples`), and `.dsm` (DSIK `RIFF/DSMF` native sample reader) implemented.*
 
 FastTracker II `.xi` carries one instrument with keymap, loop and 8/16-bit PCM. The project has
 its own MOD/XM/S3M readers, so `.xi` needs a fourth reader but shares `TrackerDocument`,
@@ -72,8 +73,8 @@ format-manager registration as EBL. Effort: one stage, small. **Cheap win, vinta
 ### 4. Sampler programs that point at WAVs the library already has
 
 *Status 2026-12-14: `.xpm` (Drum & Keygroup XML), `.pgm` (MPC500/1000/2500, MPC2000/2000XL, MPC3000),
-and Akai MPC `.snd` (MPC60/3000/2000/2000XL, rejecting headerless DOS `.snd` and Sun/NeXT `.snd`)
-implemented — see `docs/MPC.md`.*
+Akai MPC `.snd` (see `docs/MPC.md`), Akai S5000/S6000 `.akp` (see `docs/AKP.md`), and Reason NN-XT `.sxt`
+(see `docs/SXT.md`) implemented.*
 
 `.xpm` (MPC), `.akp` (Akai S5k/S6k), `.sxt` (NN-XT), `.pgm` (MPC1000). Each is a program that
 names samples; the WAVs are already in the library, so the work is mapping + path resolution +
@@ -93,10 +94,14 @@ reverse-engineering job of moderate size. Worth it only for those 18 banks.
 
 ### 6. Amiga IFF `8SVX`/`16SV` — 18 files
 
+*Status 2026-12-14: implemented (`core/iff/IffAudioFormat`, `docs/IFF.md`): uncompressed 8/16-bit PCM, Fibonacci & Exponential delta, planar stereo, multi-octave base trimming, loop points, and `ContainerValidation`.*
+
 `FORM/8SVX` + `VHDR` (rate, loop start/end, octaves) + `BODY`. Tiny reader, real loops, but the
 material is 1.2 MB in total. Do it only as a side effect of a general "classic formats" pass.
 
 ### 7. Content sniffing for damaged names
+
+*Status 2026-12-14: implemented (`core/audio/ContentSniffer`, `SniffedAudioFormat`): magic-byte detection for WAV, AIFF/AIFC, IFF 8SVX/16SV, FLAC, Ogg Vorbis, CAF, VOC, SF2, REX2, AKP, EXS24, XM, XI, MDL, and DSM, plus Microsoft `SZDD` LZSS decompression for compressed audio on damaged/missing extensions (`33 / 33` `SZDD` `.WA_` files decoded and `235` non-audio `*_` files ignored in `D:\Samples`).*
 
 The library has ~100 audio files whose extension was truncated by a broken archive
 (`.wa_`, `.ex_`, `.mi_`, `.vb_`, `.st_`, `.hl_`, `.dl_`). RIFF/FORM magic would recover them

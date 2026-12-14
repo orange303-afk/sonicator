@@ -1,6 +1,8 @@
 #include "FormatRegistry.h"
+#include "ContentSniffer.h"
 #include "core/caf/CafAudioFormat.h"
 #include "core/emu/EblAudioFormat.h"
+#include "core/iff/IffAudioFormat.h"
 #include "core/mpc/MpcSndAudioFormat.h"
 #include "core/voc/VocAudioFormat.h"
 
@@ -21,7 +23,7 @@ FormatRegistry::FormatRegistry()
     entries = {
         {
             "audio-pcm", FormatKind::AudioPcm,
-            { "wav", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd" },
+            { "wav", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd", "iff", "8svx", "16sv", "svx" },
             true, false, true
         },
         {
@@ -36,12 +38,12 @@ FormatRegistry::FormatRegistry()
         },
         {
             "file-instrument", FormatKind::FileInstrument,
-            { "exs", "nki", "sfz", "krz", "k25", "k26", "xpm", "pgm" },
+            { "exs", "nki", "sfz", "krz", "k25", "k26", "xpm", "pgm", "akp", "sxt" },
             true, true, false
         },
         {
             "tracker", FormatKind::Tracker,
-            { "mod", "xm", "s3m", "xi" },
+            { "mod", "xm", "s3m", "xi", "mdl", "669", "dsm" },
             true, true, false
         },
         {
@@ -76,11 +78,22 @@ const std::vector<FormatDescriptor>& FormatRegistry::descriptors() const
 const FormatDescriptor* FormatRegistry::descriptorFor(const juce::File& file) const
 {
     const auto ext = normalizedExtension(file);
-    if (ext.isEmpty()) return nullptr;
-    for (const auto& entry : entries)
+    if (ext.isNotEmpty())
     {
-        if (entry.extensions.contains(ext, false))
-            return &entry;
+        for (const auto& entry : entries)
+        {
+            if (entry.extensions.contains(ext, false))
+                return &entry;
+        }
+    }
+    const auto sniff = sniffFileContent(file);
+    if (sniff.valid())
+    {
+        for (const auto& entry : entries)
+        {
+            if (entry.kind == sniff.kind && entry.indexed)
+                return &entry;
+        }
     }
     return nullptr;
 }
@@ -118,6 +131,8 @@ void FormatRegistry::registerAudioFormats(juce::AudioFormatManager& manager) con
     manager.registerFormat(new EblAudioFormat(), false);
     manager.registerFormat(new VocAudioFormat(), false);
     manager.registerFormat(new MpcSndAudioFormat(), false);
+    manager.registerFormat(new IffAudioFormat(), false);
+    manager.registerFormat(new SniffedAudioFormat(), false);
 }
 
 } // namespace sonicator

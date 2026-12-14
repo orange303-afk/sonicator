@@ -1,7 +1,9 @@
 #include "BasicAnalyzer.h"
 #include "core/emu/EblReader.h"
+#include "core/audio/ContentSniffer.h"
 #include "core/audio/SonicatorFormats.h"
 #include "core/audio/ContainerValidation.h"
+#include "core/smart/RhythmCandidates.h"
 #include <array>
 #include <cmath>
 namespace sonicator {
@@ -18,6 +20,12 @@ SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) 
         if (headerName.isNotEmpty()) r.fileName = headerName;
     }
     r.format = file.getFileExtension().trimCharactersAtStart(".").toUpperCase();
+    if (r.format.isEmpty() || ! hasDecodableAudioExtension(r.format))
+    {
+        const auto sniff = sniffFileContent(file);
+        if (sniff.valid() && sniff.kind == FormatKind::AudioPcm)
+            r.format = sniff.canonicalFormat;
+    }
     r.fileSize = file.getSize(); r.dateModified = file.getLastModificationTime().toMilliseconds();
     r.dateCreated = file.getCreationTime().toMilliseconds();
     r.error = validateContainer(file, &r.compatibility);

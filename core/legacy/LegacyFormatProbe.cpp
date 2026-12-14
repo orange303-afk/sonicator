@@ -1,5 +1,7 @@
 #include "LegacyFormatProbe.h"
+#include "core/tracker/TrackerDsmReader.h"
 #include "core/tracker/TrackerModReader.h"
+#include <xmp.h>
 #include <cstring>
 namespace sonicator {
 namespace {
@@ -62,11 +64,85 @@ bool probeS3m(const std::vector<uint8_t>& head, int64_t fileSize, LegacyFormatPr
                + juce::String(patNum) + " patterns";
     return true;
 }
+
+bool probeMdl(const std::vector<uint8_t>& head, int64_t fileSize, LegacyFormatProbe& out)
+{
+    if (head.size() < 7 || fileSize < 16 || std::memcmp(head.data(), "DMDL", 4) != 0)
+        return false;
+    const uint8_t version = head[4];
+    if (version != 0x00 && version != 0x10 && version != 0x11)
+        return false;
+    xmp_test_info info {};
+    if (xmp_test_module_from_memory(head.data(), (long) head.size(), &info) != 0)
+        return false;
+    int channels = 0;
+    if (head.size() >= 5 + 6 + 91 && std::memcmp(head.data() + 5, "IN", 2) == 0)
+    {
+        const size_t chOffset = 5 + 6 + 59;
+        for (int i = 0; i < 32; ++i)
+        {
+            if (head[chOffset + (size_t) i] & 0x80u)
+                break;
+            ++channels;
+        }
+    }
+    out.format = TrackerFormat::mdl;
+    out.variant = "MDL";
+    out.channels = channels;
+    out.sampleSlots = -1;
+    out.detail = "MDL · " + (channels > 0 ? juce::String(channels) + " channels"
+                                          : juce::String("Digitrakker"));
+    return true;
+}
+
+bool probe669(const std::vector<uint8_t>& head, int64_t fileSize, LegacyFormatProbe& out)
+{
+    if (head.size() < 497 || fileSize < 497)
+        return false;
+    const bool standard = head[0] == 'i' && head[1] == 'f';
+    const bool extended = head[0] == 'J' && head[1] == 'N';
+    if (! standard && ! extended)
+        return false;
+    const int nos = head[110];
+    const int nop = head[111];
+    if (nos > 64 || nop > 128 || head[240] != 0xFF)
+        return false;
+    xmp_test_info info {};
+    if (xmp_test_module_from_memory(head.data(), (long) head.size(), &info) != 0)
+        return false;
+    out.format = TrackerFormat::c669;
+    out.variant = extended ? "669 (UNIS)" : "669";
+    out.channels = 8;
+    out.sampleSlots = nos;
+    out.detail = "669 · 8 channels · " + juce::String(nos) + " sample slots · "
+               + juce::String(nop) + " patterns";
+    return true;
+}
+
+bool probeDsm(const std::vector<uint8_t>& head, LegacyFormatProbe& out)
+{
+    if (! isDsmHeader(head.data(), head.size()))
+        return false;
+    int channels = 0;
+    int samples = 0;
+    if (head.size() >= 12 + 8 + 42 && std::memcmp(head.data() + 12, "SONG", 4) == 0)
+    {
+        samples = (int) (head[12 + 8 + 36] | ((uint16_t) head[12 + 8 + 37] << 8));
+        channels = (int) (head[12 + 8 + 40] | ((uint16_t) head[12 + 8 + 41] << 8));
+    }
+    out.format = TrackerFormat::dsm;
+    out.variant = "DSIK DSM";
+    out.channels = channels;
+    out.sampleSlots = samples > 0 ? samples : -1;
+    out.detail = "DSM · " + (channels > 0 ? juce::String(channels) + " channels"
+                                          : juce::String("DSIK module"));
+    return true;
+}
 } // namespace
 
 bool isLegacyTrackerExtension(const juce::File& file)
 {
-    return file.hasFileExtension("mod;xm;s3m;xi");
+    return file.hasFileExtension("mod;xm;s3m;xi;mdl;669;dsm");
 }
 
 LegacyFormatProbe probeLegacyTracker(const juce::File& file)
@@ -89,11 +165,25 @@ LegacyFormatProbe probeLegacyTracker(const juce::File& file)
         out.sampleExtraction = true;
         return out;
     }
-    if (probeXm(head, out) || probeS3m(head, size, out))
+    if (probeXm(head, out) || probeS3m(head, size, out)
+        || probeMdl(head, size, out) || probe669(head, size, out))
     {
         out.recognised = true;
         out.songPlayback = true;
         out.sampleExtraction = true;
+        return out;
+    }
+    if (probeDsm(head, out))
+    {
+        out.recognised = true;
+        out.songPlayback = false;
+        out.sampleExtraction = true;
+        return out;
+    }
+    if (head.size() >= 12 && head[0] == ':' && head[5] == '['
+        && std::memcmp(head.data() + 10, "KS", 2) == 0)
+    {
+        out.error = "Native Instruments Reaktor macro (.mdl) is unsupported (not a Digitrakker module)";
         return out;
     }
     ModHeader mod;

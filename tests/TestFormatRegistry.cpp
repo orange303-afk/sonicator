@@ -16,7 +16,8 @@ TEST_CASE("FormatRegistry classifies audio, instrument, tracker, disc, and Reaso
 
     SECTION("Indexed PCM/compressed audio extensions")
     {
-        for (const char* ext : { "wav", "WAV", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd" })
+        for (const char* ext : { "wav", "WAV", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd",
+                                 "iff", "8svx", "16sv", "svx" })
         {
             const auto file = fakeFile(juce::String("sample.") + ext);
             REQUIRE(registry.classify(file) == sonicator::FormatKind::AudioPcm);
@@ -41,10 +42,15 @@ TEST_CASE("FormatRegistry classifies audio, instrument, tracker, disc, and Reaso
             { "k26", sonicator::FormatKind::FileInstrument },
             { "xpm", sonicator::FormatKind::FileInstrument },
             { "pgm", sonicator::FormatKind::FileInstrument },
+            { "akp", sonicator::FormatKind::FileInstrument },
+            { "sxt", sonicator::FormatKind::FileInstrument },
             { "mod", sonicator::FormatKind::Tracker },
             { "xm",  sonicator::FormatKind::Tracker },
             { "s3m", sonicator::FormatKind::Tracker },
             { "xi",  sonicator::FormatKind::Tracker },
+            { "mdl", sonicator::FormatKind::Tracker },
+            { "669", sonicator::FormatKind::Tracker },
+            { "dsm", sonicator::FormatKind::Tracker },
             { "iso", sonicator::FormatKind::DiscImage },
             { "img", sonicator::FormatKind::DiscImage },
             { "bin", sonicator::FormatKind::DiscImage },
@@ -100,14 +106,21 @@ TEST_CASE("FormatRegistry registers CafAudioFormat ahead of JUCE basic formats a
     bool hasEbl = false;
     bool hasVoc = false;
     bool hasMpcSnd = false;
+    bool hasIff = false;
+    bool hasSniffer = false;
     for (int i = 0; i < manager.getNumKnownFormats(); ++i)
     {
         const auto name = manager.getKnownFormat(i)->getFormatName();
         if (name.containsIgnoreCase("E-MU") || name.containsIgnoreCase("EBL")) hasEbl = true;
         if (name.containsIgnoreCase("VOC") || name.containsIgnoreCase("Creative")) hasVoc = true;
         if (name.containsIgnoreCase("Akai MPC")) hasMpcSnd = true;
+        if (name.containsIgnoreCase("IFF")) hasIff = true;
+        if (name.containsIgnoreCase("Sniffed")) hasSniffer = true;
     }
     REQUIRE(hasEbl);
     REQUIRE(hasVoc);
     REQUIRE(hasMpcSnd);
+    REQUIRE(hasIff);
+    REQUIRE(hasSniffer);
+    REQUIRE(manager.getKnownFormat(manager.getNumKnownFormats() - 1)->getFormatName().containsIgnoreCase("Sniffed"));
 }

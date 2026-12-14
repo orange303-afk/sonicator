@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "core/audio/ContentSniffer.h"
 #include "core/audio/FormatRegistry.h"
 #include "core/audio/SonicatorFormats.h"
 #include "ContainerValidation.h"
@@ -442,11 +443,20 @@ bool AudioEngine::previewFileInstrument(const juce::File& file)
     detachRender();
     clearContainers();
     const auto extension = file.getFileExtension().toLowerCase();
-    const auto format = extension == ".exs" ? FileInstrumentFormat::exs24
-        : (extension == ".krz" || extension == ".k25" || extension == ".k26" ? FileInstrumentFormat::krz
-        : (extension == ".sfz" ? FileInstrumentFormat::sfz
-        : (extension == ".xpm" ? FileInstrumentFormat::mpcXpm
-        : (extension == ".pgm" ? FileInstrumentFormat::mpcPgm : FileInstrumentFormat::nki))));
+    FileInstrumentFormat format = FileInstrumentFormat::nki;
+    if (extension == ".exs") format = FileInstrumentFormat::exs24;
+    else if (extension == ".krz" || extension == ".k25" || extension == ".k26") format = FileInstrumentFormat::krz;
+    else if (extension == ".sfz") format = FileInstrumentFormat::sfz;
+    else if (extension == ".xpm") format = FileInstrumentFormat::mpcXpm;
+    else if (extension == ".pgm") format = FileInstrumentFormat::mpcPgm;
+    else if (extension == ".akp") format = FileInstrumentFormat::akp;
+    else if (extension == ".sxt") format = FileInstrumentFormat::sxt;
+    else if (extension != ".nki")
+    {
+        const auto sniff = sniffFileContent(file);
+        if (sniff.container == SniffedContainer::akp) format = FileInstrumentFormat::akp;
+        else if (sniff.container == SniffedContainer::exs24) format = FileInstrumentFormat::exs24;
+    }
     juce::String error;
     if (! loadFileInstrument(file, format, externalInstrument, error))
     {
@@ -546,6 +556,33 @@ bool AudioEngine::previewTracker(const juce::File& file)
     }
     if (! trackerSong.load(file, deviceSampleRate(), error))
     {
+        if (document->info().format == TrackerFormat::dsm)
+        {
+            trackerDocument = std::move(document);
+            playbackMode = PlaybackMode::Tracker;
+            trackerSampleChosen = false;
+            trackerSampleIdValue = invalidSampleId;
+            output.route.store(PreviewRoute::Transport, std::memory_order_release);
+            ++trackerGenerationValue;
+            loadedFile = file;
+            lastError.clear();
+            const auto& slots = trackerDocument->slots();
+            for (const auto& slot : slots)
+            {
+                if (! slot.empty && ! slot.fmInstrument && slot.error.isEmpty() && slot.frames > 0)
+                {
+                    if (selectTrackerSample(slot.slot))
+                    {
+                        attachRender();
+                        return true;
+                    }
+                }
+            }
+            if (lastError.isEmpty())
+                lastError = "DSM module has no playable samples";
+            attachRender();
+            return false;
+        }
         lastError = error.isNotEmpty() ? error : "Cannot start the tracker player";
         attachRender();
         return false;
@@ -572,7 +609,8 @@ const TrackerDocumentInfo& AudioEngine::trackerInfo() const
 bool AudioEngine::trackerHasSong() const
 {
     return isTrackerMode() && trackerDocument != nullptr
-        && trackerDocument->info().format != TrackerFormat::xi;
+        && trackerDocument->info().format != TrackerFormat::xi
+        && trackerSong.hasModule();
 }
 
 const std::vector<TrackerSampleSlot>& AudioEngine::trackerSlots() const

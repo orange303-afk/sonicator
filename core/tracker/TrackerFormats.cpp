@@ -9,6 +9,9 @@ juce::String trackerFormatName(TrackerFormat format)
         case TrackerFormat::xm: return "XM";
         case TrackerFormat::s3m: return "S3M";
         case TrackerFormat::xi: return "XI";
+        case TrackerFormat::mdl: return "MDL";
+        case TrackerFormat::c669: return "669";
+        case TrackerFormat::dsm: return "DSM";
     }
     return {};
 }

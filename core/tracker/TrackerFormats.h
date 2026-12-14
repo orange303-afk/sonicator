@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 namespace sonicator {
-enum class TrackerFormat { mod, xm, s3m, xi };
+enum class TrackerFormat { mod, xm, s3m, xi, mdl, c669, dsm };
 juce::String trackerFormatName(TrackerFormat);
 
 // How one decoded source is stored inside the container. The encoding decides both the numeric

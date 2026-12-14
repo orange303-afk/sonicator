@@ -1,4 +1,5 @@
 #include "ContainerValidation.h"
+#include "core/iff/IffAudioFormat.h"
 #include "core/mpc/MpcSndAudioFormat.h"
 #include <limits>
 namespace sonicator {
@@ -17,6 +18,14 @@ juce::String validateContainer(const juce::File& file, AssetCompatibility* compa
         return fail(probe.detail.isNotEmpty() ? probe.detail : "Unsupported .snd file",
                     AssetCompatibility::unsupported);
     }
+    if (file.hasFileExtension("iff;8svx;16sv;svx"))
+    {
+        const auto probe = probeIffFile(file);
+        if (! probe.isIffAudio)
+            return fail(probe.detail.isNotEmpty() ? probe.detail : "Unsupported IFF file",
+                        AssetCompatibility::unsupported);
+        return probe.truncated ? fail(probe.detail, AssetCompatibility::invalid) : juce::String();
+    }
     auto stream = file.createInputStream();
     if (! stream) return fail("Cannot open audio file", AssetCompatibility::unknown);
     char header[12] {};
@@ -24,7 +33,13 @@ juce::String validateContainer(const juce::File& file, AssetCompatibility* compa
     auto is = [](const char* bytes,const char* tag) { return std::memcmp(bytes,tag,4) == 0; };
     bool wav = (is(header,"RIFF") || is(header,"RIFX") || is(header,"RF64")) && is(header+8,"WAVE");
     bool aiff = is(header,"FORM") && (is(header+8,"AIFF") || is(header+8,"AIFC"));
+    bool iff = is(header,"FORM") && (is(header+8,"8SVX") || is(header+8,"16SV"));
     bool caf = is(header,"caff");
+    if (iff)
+    {
+        const auto probe = probeIffFile(file);
+        return probe.truncated ? fail(probe.detail, AssetCompatibility::invalid) : juce::String();
+    }
     if (! wav && ! aiff && ! caf) return {};
     if (caf)
     {

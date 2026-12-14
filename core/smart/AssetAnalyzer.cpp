@@ -1,11 +1,14 @@
 #include "AssetAnalyzer.h"
 #include "Rex2Metadata.h"
+#include "core/akai/AkpProgram.h"
+#include "core/audio/ContentSniffer.h"
 #include "core/legacy/LegacyFormatProbe.h"
 #include "core/disc/RawDiscSource.h"
 #include "core/disc/DiscImageProbe.h"
 #include "core/disc/CueSheet.h"
 #include "core/sampler/FileInstrument.h"
 #include "core/reason/ReasonPatch.h"
+#include "core/reason/SxtProgram.h"
 #include "core/kurzweil/KrzFile.h"
 #include "core/mpc/MpcProgram.h"
 #include "core/sfz/SfzInstrument.h"
@@ -45,6 +48,18 @@ SampleRecord analyzeMetadataAsset(const juce::File& file, CancelCheck cancel)
     r.dateCreated = file.getCreationTime().toMilliseconds();
     r.dateAnalyzed = juce::Time::currentTimeMillis();
     r.version = metadataOnlyVersion;
+    const auto sniff = (r.format == "REPATCH" || isLegacyTrackerExtension(file)
+                        || r.format == "RX2" || r.format == "SF2" || r.format == "KRZ"
+                        || r.format == "K25" || r.format == "K26" || r.format == "SFZ"
+                        || r.format == "EXS" || r.format == "XPM" || r.format == "PGM"
+                        || r.format == "AKP" || r.format == "SXT" || r.format == "CUE"
+                        || r.format == "ISO" || r.format == "IMG" || r.format == "BIN"
+                        || r.format == "MDX" || r.format == "NKI")
+        ? ContentSniffResult {}
+        : sniffFileContent(file);
+    if (sniff.valid() && sniff.kind != FormatKind::AudioPcm)
+        r.format = sniff.canonicalFormat;
+
     if (file.hasFileExtension("repatch"))
     {
         const auto patch=readReasonPatch(file, false);
@@ -53,12 +68,16 @@ SampleRecord analyzeMetadataAsset(const juce::File& file, CancelCheck cancel)
         r.compatibility=AssetCompatibility::supported; // recognised metadata card, not patch synthesis
         return r; // No full-file hash: a device patch carries no audio payload.
     }
-    else if (isLegacyTrackerExtension(file))
+    else if (isLegacyTrackerExtension(file) || sniff.kind == FormatKind::Tracker)
     {
         const auto probe = probeLegacyTracker(file);
         if (! probe.recognised)
         {
-            r.error = probe.error; r.compatibility = AssetCompatibility::invalid; return r;
+            r.error = probe.error;
+            r.compatibility = probe.error.containsIgnoreCase("unsupported")
+                ? AssetCompatibility::unsupported
+                : AssetCompatibility::invalid;
+            return r;
         }
         // The detected format wins over the extension: a renamed S3M is catalogued as S3M.
         r.format = trackerFormatName(probe.format);
@@ -128,6 +147,26 @@ SampleRecord analyzeMetadataAsset(const juce::File& file, CancelCheck cancel)
         if (! isMpcPgmFile(file, &detail))
         {
             r.error = detail.isNotEmpty() ? detail : "Not a recognised Akai MPC .pgm program";
+            r.compatibility = AssetCompatibility::invalid;
+            return r;
+        }
+    }
+    else if (r.format == "AKP")
+    {
+        juce::String detail;
+        if (! isAkpFile(file, &detail))
+        {
+            r.error = detail.isNotEmpty() ? detail : "Not a recognised Akai S5000/S6000 .akp program";
+            r.compatibility = AssetCompatibility::invalid;
+            return r;
+        }
+    }
+    else if (r.format == "SXT")
+    {
+        juce::String detail;
+        if (! isSxtFile(file, &detail))
+        {
+            r.error = detail.isNotEmpty() ? detail : "Not a recognised Reason NN-XT .sxt patch";
             r.compatibility = AssetCompatibility::invalid;
             return r;
         }
