@@ -23,10 +23,12 @@ const char* connectionPragmas(Database::AccessMode mode)
 {
     if (mode == Database::AccessMode::createOrOpen)
         return "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; "
-               "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-64000; PRAGMA temp_store=MEMORY;";
+               "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-64000; PRAGMA temp_store=MEMORY; "
+               "PRAGMA mmap_size=268435456;";
     // A read-only connection cannot run a journal pragma at all; the rest are connection-local.
     return "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; "
-           "PRAGMA cache_size=-64000; PRAGMA temp_store=MEMORY;";
+           "PRAGMA cache_size=-64000; PRAGMA temp_store=MEMORY; "
+           "PRAGMA mmap_size=268435456;";
 }
 }
 Database::Database(const juce::File& f, AccessMode requestedMode) : path(f), mode(requestedMode)

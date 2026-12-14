@@ -304,6 +304,8 @@ void SmartMetadataRepository::clearSmartOverride(int64_t sampleId, SmartField fi
         result.analyzedAt = juce::Time::currentTimeMillis();
         if (found || ! detail::readSmartCandidates(handle, sampleId).empty())
             detail::writeSmartResult(handle, sampleId, result);
+        else
+            detail::refreshEffectiveValues(handle, sampleId);
         detail::exec(handle, "COMMIT;");
     }
     catch (...)

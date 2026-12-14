@@ -604,3 +604,88 @@ TEST_CASE("A cancelled duplicate refresh rolls back and keeps the previous group
     CHECK(repo.duplicateCounts({ c }).at(c) == 2);
     CHECK(repo.duplicateCounts({ a }).at(a) == 2);
 }
+
+TEST_CASE("eff_structure denormalizes loop/one-shot filters cleanly across overrides and chunks",
+          "[database][smart]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("eff-struct.sqlite");
+    Database db(file);
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto idLoop = repo.upsert(sample("/lib/loop.wav", "loop.wav"));
+    const auto idShot = repo.upsert(sample("/lib/shot.wav", "shot.wav"));
+    const auto idOther = repo.upsert(sample("/lib/other.wav", "other.wav"));
+
+    SmartResult loopRes;
+    loopRes.pipelineState = SmartPipelineState::Complete;
+    loopRes.structure = "loop";
+    repo.setSmartResult(idLoop, loopRes);
+
+    SmartResult shotRes;
+    shotRes.pipelineState = SmartPipelineState::Complete;
+    shotRes.structure = "one-shot";
+    repo.setSmartResult(idShot, shotRes);
+
+    auto checkFilters = [&](int64_t expectedLoopCount, int64_t expectedShotCount, int64_t expectedOtherCount)
+    {
+        LibraryFilter f;
+        f.showLoops = true; f.showOneShots = false;
+        CHECK((int64_t) repo.queryIds(f).size() == expectedLoopCount);
+        f.showLoops = false; f.showOneShots = true;
+        CHECK((int64_t) repo.queryIds(f).size() == expectedShotCount);
+        f.showLoops = false; f.showOneShots = false;
+        CHECK((int64_t) repo.queryIds(f).size() == expectedOtherCount);
+    };
+    checkFilters(1, 1, 1);
+
+    // Clear smart_meta marker to simulate a pre-existing large catalog needing chunked backfill.
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(file.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+        execRaw(raw, "DELETE FROM smart_meta WHERE key IN ('eff_structure_v1','eff_structure_last_id');"
+                     "UPDATE samples SET eff_structure=NULL;");
+        sqlite3_close(raw);
+    }
+    REQUIRE_FALSE(repo.effStructureComplete());
+    checkFilters(1, 1, 1);
+
+    REQUIRE_FALSE(repo.refreshEffStructureChunk(2));
+    REQUIRE_FALSE(repo.effStructureComplete());
+    REQUIRE(repo.refreshEffStructureChunk(2));
+    REQUIRE(repo.effStructureComplete());
+    checkFilters(1, 1, 1);
+
+    // Manual override updates eff_structure and clearSmartOverride reverts it cleanly.
+    SmartOverride ov;
+    ov.textValue = "loop";
+    repo.setSmartOverride(idOther, SmartField::Structure, ov);
+    checkFilters(2, 1, 0);
+    repo.clearSmartOverride(idOther, SmartField::Structure);
+    checkFilters(1, 1, 1);
+}
+
+TEST_CASE("removeSamplesWithFormats matches formats case-insensitively and startup meta flags persist",
+          "[database]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("nocase-purge.sqlite");
+    Database db(file);
+    SampleRepository repo(db);
+    repo.createTables();
+
+    auto a = sample("/lib/a.cmb", "a.cmb"); a.format = "CMB";
+    auto b = sample("/lib/b.rfl", "b.rfl"); b.format = "rfl";
+    auto c = sample("/lib/c.wav", "c.wav"); c.format = "WAV";
+    repo.upsert(a); repo.upsert(b); repo.upsert(c);
+
+    REQUIRE_FALSE(repo.unsupportedPurgeComplete());
+    REQUIRE(repo.removeSamplesWithFormats({ "cmb", "RFL" }) == 2);
+    REQUIRE(repo.count() == 1);
+    repo.markUnsupportedPurgeComplete();
+    REQUIRE(repo.unsupportedPurgeComplete());
+
+#if JUCE_WINDOWS
+    REQUIRE(rawScalar(file, "SELECT value FROM smart_meta WHERE key='paths_normalised_win_v1'") == 1);
+#endif
+}

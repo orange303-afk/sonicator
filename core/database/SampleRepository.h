@@ -103,6 +103,12 @@ public:
     // Builds the additive FTS5 trigram index in chunks for large catalogs. Returns false if cancelled.
     bool refreshSearchIndex(const std::function<bool()>& cancel = {});
     bool searchIndexComplete() const;
+    // Backfills the additive samples.eff_structure column in chunks for existing large catalogs.
+    bool effStructureComplete() const;
+    bool refreshEffStructureChunk(int maxRows = 2000);
+    bool refreshEffStructure(const std::function<bool()>& cancel = {}, int chunkSize = 2000);
+    bool unsupportedPurgeComplete() const;
+    void markUnsupportedPurgeComplete();
     void setMissing(const std::vector<int64_t>& ids);
     int count(bool includeIgnored = false) const;
     int countInFolder(const juce::String& folder, bool includeDiscContents = true) const;

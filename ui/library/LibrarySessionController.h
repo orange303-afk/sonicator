@@ -44,6 +44,7 @@ public:
     juce::String pendingTreeSelection;
 
 private:
+    juce::File attachedDbPath;
     std::shared_ptr<std::atomic<uint64_t>> lifetimeGen = std::make_shared<std::atomic<uint64_t>>(0);
     std::unique_ptr<FolderIndexRunner> folderIndexRunner;
     std::unique_ptr<LibraryQueryRunner> libraryQueryRunner;

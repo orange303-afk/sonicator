@@ -7,12 +7,13 @@ LibrarySessionController::~LibrarySessionController()
     detachCatalog();
 }
 
-void LibrarySessionController::attachCatalog(SampleRepository& readRepo, const juce::File& dbPath)
+void LibrarySessionController::attachCatalog(SampleRepository&, const juce::File& dbPath)
 {
     detachCatalog();
+    attachedDbPath = dbPath;
     lastFolderIndex = {};
     pendingTreeSelection.clear();
-    folderIndexRunner = std::make_unique<FolderIndexRunner>(readRepo);
+    folderIndexRunner = std::make_unique<FolderIndexRunner>(dbPath);
     libraryQueryRunner = std::make_unique<LibraryQueryRunner>(dbPath);
 }
 
@@ -22,6 +23,7 @@ void LibrarySessionController::detachCatalog()
     ++libraryQueryGeneration;
     libraryQueryRunner.reset();
     folderIndexRunner.reset();
+    attachedDbPath = {};
 }
 
 LibraryQueryRequest LibrarySessionController::makeQueryRequest(bool includeUcs, int64_t selectedSampleId)
@@ -70,12 +72,14 @@ void LibrarySessionController::requestAsyncQuery(SampleRepository& readRepo,
         });
 }
 
-void LibrarySessionController::requestFolderIndex(SampleRepository& readRepo,
+void LibrarySessionController::requestFolderIndex(SampleRepository&,
                                                   const FolderIndexRequest& request,
                                                   std::function<void(FolderIndex)> onReady)
 {
+    if (folderIndexRunner == nullptr && attachedDbPath != juce::File())
+        folderIndexRunner = std::make_unique<FolderIndexRunner>(attachedDbPath);
     if (folderIndexRunner == nullptr)
-        folderIndexRunner = std::make_unique<FolderIndexRunner>(readRepo);
+        return;
     const auto expectedLife = lifetimeGen->load(std::memory_order_acquire);
     std::weak_ptr<std::atomic<uint64_t>> weakGen = lifetimeGen;
     folderIndexRunner->request(request,

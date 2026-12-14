@@ -434,7 +434,8 @@ void refreshEffectiveValues(sqlite3* h, int64_t sampleId)
         + ", eff_bpm=" + effectiveBpmSql()
         + ", eff_key_tonic=" + effectiveKeyTonicSql()
         + ", eff_key_mode=" + effectiveKeyModeSql()
-        + ", eff_genre=" + effectiveGenreSql() + " WHERE id=?").toRawUTF8());
+        + ", eff_genre=" + effectiveGenreSql()
+        + ", eff_structure=" + effectiveStructureSql() + " WHERE id=?").toRawUTF8());
     s.integer(1, sampleId);
     s.step();
 }
@@ -627,6 +628,12 @@ void clearInapplicableFieldValues(sqlite3* h)
 #if JUCE_WINDOWS
 void normaliseCatalogPaths(sqlite3* handle)
 {
+    if (hasMetaFlagLocked(handle, "paths_normalised_win_v1"))
+    {
+        Statement fastCheck(handle, "SELECT 1 FROM roots WHERE instr(path,'/')>0 LIMIT 1");
+        if (! fastCheck.step())
+            return;
+    }
     struct Column { const char* table; const char* column; };
     const Column columns[] {
         { "samples", "path" }, { "samples", "container_path" },
@@ -640,6 +647,7 @@ void normaliseCatalogPaths(sqlite3* handle)
                          " WHERE instr(" + column.column + ",'/')>0";
         exec(handle, sql.toRawUTF8());
     }
+    setMetaFlagLocked(handle, "paths_normalised_win_v1", 1);
 }
 #else
 void normaliseCatalogPaths(sqlite3*) {}
@@ -695,6 +703,26 @@ void backupDatabase(sqlite3* source, const juce::File& destination)
     }
 }
 
+bool hasMetaFlagLocked(sqlite3* handle, const char* key)
+{
+    Statement s(handle, "SELECT value FROM smart_meta WHERE key=?");
+    s.text(1, key);
+    return s.step() && s.integer(0) != 0;
+}
+
+void setMetaFlagLocked(sqlite3* handle, const char* key, int64_t value)
+{
+    Statement s(handle, "INSERT OR REPLACE INTO smart_meta(key,value) VALUES(?,?)");
+    s.text(1, key);
+    s.integer(2, value);
+    s.step();
+}
+
+bool hasReadyEffStructureLocked(sqlite3* handle)
+{
+    return hasMetaFlagLocked(handle, "eff_structure_v1");
+}
+
 bool hasSearchFtsTableLocked(sqlite3* handle)
 {
     Statement s(handle, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='samples_fts'");
@@ -704,8 +732,7 @@ bool hasSearchFtsTableLocked(sqlite3* handle)
 bool hasReadySearchFtsLocked(sqlite3* handle)
 {
     if (! hasSearchFtsTableLocked(handle)) return false;
-    Statement s(handle, "SELECT value FROM smart_meta WHERE key='search_fts_v1'");
-    return s.step() && s.integer(0) != 0;
+    return hasMetaFlagLocked(handle, "search_fts_v1");
 }
 
 void upsertSearchFtsLocked(sqlite3* handle, int64_t id, const juce::String& key)

@@ -374,6 +374,8 @@ private:
     std::atomic<bool> cancelCreatedDates { false };
     std::future<bool> searchIndexWork;
     std::atomic<bool> cancelSearchIndex { false };
+    std::future<bool> effStructureWork;
+    std::atomic<bool> cancelEffStructure { false };
     // Catalog rows for cleaned duplicates are removed off the message thread; the timer reloads.
     std::future<void> cleanupCatalogWork;
     juce::String pendingCleanupSummary;
@@ -432,6 +434,8 @@ private:
     bool autoTagPreparing = false, autoTagWasRunning = false;
     uint32_t lastRefreshMs = 0, lastSearchChange = 0, lastSessionSaveMs = 0;
     juce::String sessionSamplePath;
+    juce::String pendingRestoreSamplePath;
+    bool pendingInitialLoadStatus = false;
     bool sessionDirty = false, restoringSession = false, persistSessionState = false;
     // Set at the end of construction: the first load is not a user edit, and a callback
     // then would store an empty selection in the project before the restore has run.
@@ -464,8 +468,10 @@ private:
     void requestScan(bool reanalyze);
     void scanRoots(bool force, bool newOnly = false);
     void reloadLibrary();
+    void reloadLibraryInteractive();
     void requestAsyncLibraryQuery();
     void applyLibraryQueryResult(LibraryQueryResult&&);
+    void restoreSampleSelection(const juce::String& samplePath);
     void updateTagControls();
     void setCloudMode(bool show);
     void showLastCachedCloudMap();
@@ -565,6 +571,8 @@ private:
     void finishCreatedDateRefresh();
     void startSearchIndexRefresh();
     void finishSearchIndexRefresh();
+    void startEffStructureRefresh();
+    void finishEffStructureRefresh();
     void setIgnoreSymlinks(bool enabled);
     void finishCleanupCatalogUpdate();
     void showFavoriteContextMenu(const juce::String& path, juce::Point<int> screenPosition);

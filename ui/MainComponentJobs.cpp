@@ -1061,7 +1061,7 @@ void MainComponent::setIgnoreSymlinks(const bool enabled)
     if (enabled && readRepo != nullptr && ! readRepo->symlinkFlagsComplete())
         startSymlinkFlagRefresh();
     else
-        reloadLibrary();
+        reloadLibraryInteractive();
 }
 void MainComponent::startSymlinkFlagRefresh()
 {
@@ -1110,6 +1110,22 @@ void MainComponent::finishSearchIndexRefresh()
         || searchIndexWork.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
         return;
     (void) searchIndexWork.get();
+}
+void MainComponent::startEffStructureRefresh()
+{
+    if (embeddedUi || writeRepo == nullptr || effStructureWork.valid()) return;
+    cancelEffStructure = false;
+    effStructureWork = std::async(std::launch::async, [this, repo = writeRepo.get()]
+    {
+        return repo->refreshEffStructure([this] { return cancelEffStructure.load(); });
+    });
+}
+void MainComponent::finishEffStructureRefresh()
+{
+    if (! effStructureWork.valid()
+        || effStructureWork.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    (void) effStructureWork.get();
 }
 void MainComponent::finishSymlinkFlagRefresh()
 {

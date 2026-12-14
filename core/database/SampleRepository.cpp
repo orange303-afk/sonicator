@@ -19,8 +19,11 @@ using detail::effectiveGenreSql;
 using detail::effectiveStructureSql;
 using detail::foldForSearch;
 using detail::folderRange;
+using detail::hasMetaFlagLocked;
+using detail::hasReadyEffStructureLocked;
 using detail::hasReadySearchFtsLocked;
 using detail::hasSearchFtsTableLocked;
+using detail::setMetaFlagLocked;
 using detail::makePairKey;
 using detail::nativeFolder;
 using detail::nativePath;
@@ -101,7 +104,8 @@ juce::String ftsPhrase(const juce::String& folded)
     return "\"" + folded.replace("\"", "\"\"") + "\"";
 }
 FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredPath>& ignored,
-                         const TagIndex& tagIndex = {}, bool useFts = false)
+                         const TagIndex& tagIndex = {}, bool useFts = false,
+                         bool useEffStructure = false)
 {
     FilterSql sql;
     auto addText = [&](const juce::String& text, juce::String value)
@@ -517,14 +521,18 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
     {
         // One category asked for: only rows the analyzer confirmed as that one, so an unanswered
         // row never passes as a loop just because it is rhythmic.
-        sql.where += " AND " + effectiveStructureSql()
+        const juce::String expr = useEffStructure ? juce::String("samples.eff_structure")
+                                                  : effectiveStructureSql();
+        sql.where += " AND " + expr
                    + (filter.showLoops ? " IN ('loop')" : " IN ('one-shot','oneshot')");
     }
     else if (! filter.showLoops)
     {
         // Neither asked for: the rows that are neither, which keeps phrases and unclassified files
         // visible. NULL (no structure at all) is such a row.
-        sql.where += " AND COALESCE(" + effectiveStructureSql()
+        const juce::String expr = useEffStructure ? juce::String("samples.eff_structure")
+                                                  : effectiveStructureSql();
+        sql.where += " AND COALESCE(" + expr
                    + ", '') NOT IN ('loop','one-shot','oneshot')";
     }
     // Aliases created by duplicate cleanup or present on disk. The flag is written on analysis and
@@ -802,6 +810,76 @@ bool SampleRepository::refreshSearchIndex(const std::function<bool()>& cancel)
     detail::exec(db.handle,
         "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('search_fts_v1',1);");
     return true;
+}
+bool SampleRepository::effStructureComplete() const
+{
+    std::lock_guard lock(db.mutex);
+    return hasReadyEffStructureLocked(db.handle);
+}
+bool SampleRepository::refreshEffStructureChunk(int maxRows)
+{
+    const int limit = juce::jlimit(1, 20000, maxRows);
+    int64_t lastId = 0;
+    std::vector<int64_t> chunkIds;
+    {
+        std::lock_guard lock(db.mutex);
+        if (hasReadyEffStructureLocked(db.handle)) return true;
+        detail::Statement pos(db.handle, "SELECT value FROM smart_meta WHERE key='eff_structure_last_id'");
+        if (pos.step()) lastId = juce::jmax<int64_t>(0, pos.integer(0));
+        detail::Statement s(db.handle, "SELECT id FROM samples WHERE id>? ORDER BY id LIMIT ?");
+        s.integer(1, lastId); s.integer(2, limit);
+        while (s.step()) chunkIds.push_back(s.integer(0));
+        if (chunkIds.empty())
+        {
+            setMetaFlagLocked(db.handle, "eff_structure_v1", 1);
+            return true;
+        }
+    }
+    const bool finished = (int) chunkIds.size() < limit;
+    const int64_t minId = chunkIds.front();
+    const int64_t maxId = chunkIds.back();
+    std::lock_guard lock(db.mutex);
+    if (hasReadyEffStructureLocked(db.handle)) return true;
+    detail::exec(db.handle, "BEGIN IMMEDIATE;");
+    try
+    {
+        const auto sql = "UPDATE samples SET eff_structure=" + effectiveStructureSql()
+                       + " WHERE id>=? AND id<=?";
+        detail::Statement update(db.handle, sql.toRawUTF8());
+        update.integer(1, minId); update.integer(2, maxId);
+        update.step();
+        setMetaFlagLocked(db.handle, "eff_structure_last_id", maxId);
+        if (finished)
+            setMetaFlagLocked(db.handle, "eff_structure_v1", 1);
+        detail::exec(db.handle, "COMMIT;");
+    }
+    catch (...)
+    {
+        try { detail::exec(db.handle, "ROLLBACK;"); } catch (...) {}
+        throw;
+    }
+    return finished;
+}
+bool SampleRepository::refreshEffStructure(const std::function<bool()>& cancel, int chunkSize)
+{
+    const auto cancelled = [&cancel] { return cancel && cancel(); };
+    if (cancelled()) return false;
+    while (! cancelled())
+    {
+        if (refreshEffStructureChunk(chunkSize))
+            return true;
+    }
+    return false;
+}
+bool SampleRepository::unsupportedPurgeComplete() const
+{
+    std::lock_guard lock(db.mutex);
+    return hasMetaFlagLocked(db.handle, "purged_unsupported_v1");
+}
+void SampleRepository::markUnsupportedPurgeComplete()
+{
+    std::lock_guard lock(db.mutex);
+    setMetaFlagLocked(db.handle, "purged_unsupported_v1", 1);
 }
 void SampleRepository::setSymlinkFlags(const juce::StringArray& paths, const bool link)
 {
@@ -1134,7 +1212,7 @@ std::vector<juce::String> SampleRepository::errorPathsWithFormats(const juce::St
     if (formats.isEmpty()) return out;
     juce::String placeholders;
     for (int i = 0; i < formats.size(); ++i) placeholders << (i == 0 ? "?" : ",?");
-    const auto sql = "SELECT path FROM samples WHERE error<>'' AND format IN (" + placeholders + ")";
+    const auto sql = "SELECT path FROM samples WHERE format COLLATE NOCASE IN (" + placeholders + ") AND error<>''";
     std::lock_guard lock(db.mutex);
     detail::Statement select(db.handle, sql.toRawUTF8());
     for (int i = 0; i < formats.size(); ++i) select.text(i + 1, formats[i]);
@@ -1208,7 +1286,8 @@ LibraryPage SampleRepository::query(const LibraryFilter& filter, int limit, int 
     const auto tagIndex = foldedTagIndex(*this, filter.text);
     std::lock_guard lock(db.mutex);
     const auto parts = buildFilterSql(filter, ignoredPathsLocked(), tagIndex,
-                                      hasReadySearchFtsLocked(db.handle));
+                                      hasReadySearchFtsLocked(db.handle),
+                                      hasReadyEffStructureLocked(db.handle));
     LibraryPage result;
     {
         auto sql = "SELECT COUNT(*) FROM samples" + parts.where;
@@ -1231,7 +1310,8 @@ std::vector<int64_t> SampleRepository::queryIds(const LibraryFilter& filter) con
     const auto tagIndex = foldedTagIndex(*this, filter.text);
     std::lock_guard lock(db.mutex);
     const auto parts = buildFilterSql(filter, ignoredPathsLocked(), tagIndex,
-                                      hasReadySearchFtsLocked(db.handle));
+                                      hasReadySearchFtsLocked(db.handle),
+                                      hasReadyEffStructureLocked(db.handle));
     auto sql = "SELECT samples.id FROM samples" + parts.where
         + " ORDER BY " + orderClause(filter);
     detail::Statement s(db.handle, sql.toRawUTF8()); bindFilter(s, parts);
@@ -1244,7 +1324,8 @@ juce::String SampleRepository::explainQueryIds(const LibraryFilter& filter) cons
     const auto tagIndex = foldedTagIndex(*this, filter.text);
     std::lock_guard lock(db.mutex);
     const auto parts = buildFilterSql(filter, ignoredPathsLocked(), tagIndex,
-                                      hasReadySearchFtsLocked(db.handle));
+                                      hasReadySearchFtsLocked(db.handle),
+                                      hasReadyEffStructureLocked(db.handle));
     auto sql = "EXPLAIN QUERY PLAN SELECT samples.id FROM samples" + parts.where
         + " ORDER BY " + orderClause(filter);
     detail::Statement s(db.handle, sql.toRawUTF8()); bindFilter(s, parts);
@@ -1428,12 +1509,12 @@ int SampleRepository::removeSamplesWithFormats(const juce::StringArray& formats)
         if (hasSearchFtsTableLocked(db.handle))
         {
             const auto ftsSql = "DELETE FROM samples_fts WHERE rowid IN"
-                                " (SELECT id FROM samples WHERE UPPER(format) IN (" + placeholders + "))";
+                                " (SELECT id FROM samples WHERE format COLLATE NOCASE IN (" + placeholders + "))";
             detail::Statement removeFts(db.handle, ftsSql.toRawUTF8());
             for (int i = 0; i < cleaned.size(); ++i) removeFts.text(i + 1, cleaned[i]);
             removeFts.step();
         }
-        const auto sql = "DELETE FROM samples WHERE UPPER(format) IN (" + placeholders + ")";
+        const auto sql = "DELETE FROM samples WHERE format COLLATE NOCASE IN (" + placeholders + ")";
         detail::Statement remove(db.handle, sql.toRawUTF8());
         for (int i = 0; i < cleaned.size(); ++i) remove.text(i + 1, cleaned[i]);
         remove.step();

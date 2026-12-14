@@ -123,6 +123,9 @@ void normaliseCatalogPaths(sqlite3* handle);
 void ensureColumn(sqlite3* handle, const char* table, const char* column, const char* definition);
 void backupDatabase(sqlite3* source, const juce::File& destination);
 
+bool hasMetaFlagLocked(sqlite3* handle, const char* key);
+void setMetaFlagLocked(sqlite3* handle, const char* key, int64_t value);
+bool hasReadyEffStructureLocked(sqlite3* handle);
 bool hasSearchFtsTableLocked(sqlite3* handle);
 bool hasReadySearchFtsLocked(sqlite3* handle);
 void upsertSearchFtsLocked(sqlite3* handle, int64_t id, const juce::String& key);

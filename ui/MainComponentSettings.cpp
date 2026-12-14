@@ -929,6 +929,8 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     if (createdDateWork.valid()) createdDateWork.wait();
     cancelSearchIndex = true;
     if (searchIndexWork.valid()) searchIndexWork.wait();
+    cancelEffStructure = true;
+    if (effStructureWork.valid()) effStructureWork.wait();
     session.detachCatalog();
     // A description pass and a result set belong to the catalog they were read from.
     if (vectorPass != nullptr) { vectorPass->cancel(); vectorPass->waitUntilFinished(-1); vectorPass.reset(); }

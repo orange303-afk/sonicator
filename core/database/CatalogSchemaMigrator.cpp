@@ -34,12 +34,18 @@ void CatalogSchemaMigrator::createTables()
 {
     std::lock_guard lock(detail::DatabaseAccess::mutex(db));
     auto* handle = detail::DatabaseAccess::handle(db);
-    detail::Statement version(handle, "PRAGMA user_version");
-    const int current = version.step() ? (int) version.integer(0) : 0;
+    int current = 0;
+    {
+        detail::Statement version(handle, "PRAGMA user_version");
+        current = version.step() ? (int) version.integer(0) : 0;
+    }
     if (current > detail::schemaVersion)
         throw std::runtime_error(catalogNewerThanBuildMessage().toStdString());
-    detail::Statement tables(handle, "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('samples','roots')");
-    const int existingTables = tables.step() ? (int) tables.integer(0) : 0;
+    int existingTables = 0;
+    {
+        detail::Statement tables(handle, "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('samples','roots')");
+        existingTables = tables.step() ? (int) tables.integer(0) : 0;
+    }
     const bool upgrading = current < detail::schemaVersion && (current >= 1 || existingTables > 0);
     if (upgrading)
     {
@@ -286,13 +292,15 @@ void CatalogSchemaMigrator::createTables()
         detail::ensureColumn(handle, "samples", "eff_key_tonic", "INTEGER");
         detail::ensureColumn(handle, "samples", "eff_key_mode", "TEXT");
         detail::ensureColumn(handle, "samples", "eff_genre", "TEXT");
+        detail::ensureColumn(handle, "samples", "eff_structure", "TEXT");
         if (current < 18)
         {
             detail::exec(handle, ("UPDATE samples SET eff_type=" + detail::effectiveTypeSql()
                 + ", eff_bpm=" + detail::effectiveBpmSql()
                 + ", eff_key_tonic=" + detail::effectiveKeyTonicSql()
                 + ", eff_key_mode=" + detail::effectiveKeyModeSql()
-                + ", eff_genre=" + detail::effectiveGenreSql() + ";").toRawUTF8());
+                + ", eff_genre=" + detail::effectiveGenreSql()
+                + ", eff_structure=" + detail::effectiveStructureSql() + ";").toRawUTF8());
         }
         detail::exec(handle, "CREATE INDEX IF NOT EXISTS smart_results_pipeline"
                              " ON smart_results(pipeline_state, sample_id);");
@@ -304,6 +312,7 @@ void CatalogSchemaMigrator::createTables()
             " eff_key_tonic, eff_key_mode COLLATE NOCASE, id);"
             "CREATE INDEX IF NOT EXISTS samples_eff_genre ON samples((eff_genre IS NULL),"
             " eff_genre COLLATE NOCASE, id);"
+            "CREATE INDEX IF NOT EXISTS samples_eff_structure ON samples(eff_structure, id);"
             "CREATE INDEX IF NOT EXISTS samples_format ON samples(format COLLATE NOCASE, id);"
             "CREATE INDEX IF NOT EXISTS samples_duration ON samples(duration, id);"
             "CREATE INDEX IF NOT EXISTS samples_rate ON samples(rate, id);"
@@ -361,6 +370,7 @@ void CatalogSchemaMigrator::createTables()
                 "INSERT OR IGNORE INTO tag_usage(tag_id,use_count,last_used_at)"
                 " SELECT tag_id, MAX(1, seq), used_at FROM recent_tags;");
         }
+        if (current < detail::schemaVersion || ! detail::hasMetaFlagLocked(handle, "contribution_ids_v1"))
         {
             detail::Statement missing(handle,
                 "SELECT sample_id FROM ml_feedback_samples WHERE contribution_id='' LIMIT 500");
@@ -380,6 +390,7 @@ void CatalogSchemaMigrator::createTables()
                     assign.step();
                 }
             }
+            detail::setMetaFlagLocked(handle, "contribution_ids_v1", 1);
         }
         if (current < 22)
         {
@@ -395,19 +406,28 @@ void CatalogSchemaMigrator::createTables()
         detail::exec(handle,
             "CREATE VIRTUAL TABLE IF NOT EXISTS samples_fts USING fts5("
             "search_key, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');");
-        if (! detail::hasReadySearchFtsLocked(handle))
+        detail::Statement countRows(handle, "SELECT COUNT(*) FROM samples");
+        const int64_t totalRows = countRows.step() ? countRows.integer(0) : 0;
+        if (! detail::hasReadyEffStructureLocked(handle) && totalRows <= 5000)
         {
-            detail::Statement countRows(handle, "SELECT COUNT(*) FROM samples");
-            const int64_t totalRows = countRows.step() ? countRows.integer(0) : 0;
-            if (totalRows <= 5000)
+            if (totalRows > 0)
             {
                 detail::exec(handle,
-                    "DELETE FROM samples_fts;"
-                    "INSERT INTO samples_fts(rowid,search_key) SELECT id,search_key FROM samples;"
-                    "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('search_fts_v1',1);"
-                    "INSERT OR REPLACE INTO smart_meta(key,value)"
-                    " VALUES('search_fts_last_id',COALESCE((SELECT MAX(id) FROM samples),0));");
+                    ("UPDATE samples SET eff_structure=" + detail::effectiveStructureSql() + ";").toRawUTF8());
             }
+            detail::exec(handle,
+                "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('eff_structure_v1',1);"
+                "INSERT OR REPLACE INTO smart_meta(key,value)"
+                " VALUES('eff_structure_last_id',COALESCE((SELECT MAX(id) FROM samples),0));");
+        }
+        if (! detail::hasReadySearchFtsLocked(handle) && totalRows <= 5000)
+        {
+            detail::exec(handle,
+                "DELETE FROM samples_fts;"
+                "INSERT INTO samples_fts(rowid,search_key) SELECT id,search_key FROM samples;"
+                "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('search_fts_v1',1);"
+                "INSERT OR REPLACE INTO smart_meta(key,value)"
+                " VALUES('search_fts_last_id',COALESCE((SELECT MAX(id) FROM samples),0));");
         }
         detail::exec(handle, ("PRAGMA user_version=" + juce::String(detail::schemaVersion) + ";").toRawUTF8());
         detail::exec(handle, "COMMIT;");

@@ -47,7 +47,7 @@ inline void exec(sqlite3* db, const char* sql)
 class Statement
 {
 public:
-    Statement(sqlite3* d, const char* sql) : db(d), sqlText(sql),
+    Statement(sqlite3* d, const char* sql) : db(d),
         started(std::chrono::steady_clock::now())
     {
         logStatementStart(sql);
@@ -56,8 +56,9 @@ public:
     }
     ~Statement()
     {
-        logSlowStatement(sqlText, std::chrono::duration<double, std::milli>(
-                                      std::chrono::steady_clock::now() - started).count());
+        logSlowStatement(s != nullptr ? sqlite3_sql(s) : nullptr,
+                         std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - started).count());
         sqlite3_finalize(s);
     }
     void text(int i, const juce::String& v) { check(sqlite3_bind_text(s, i, v.toRawUTF8(), -1, SQLITE_TRANSIENT)); }
@@ -79,7 +80,6 @@ public:
 private:
     void check(int rc) { if (rc != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db)); }
     sqlite3* db;
-    const char* sqlText = nullptr;
     std::chrono::steady_clock::time_point started;
     sqlite3_stmt* s = nullptr;
 };

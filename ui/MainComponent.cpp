@@ -714,7 +714,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             case 16: filter.sort = LibrarySort::Category; break;
             default: filter.sort = LibrarySort::Name; break;
         }
-        filter.ascending = ascending; pageOffset = 0; reloadLibrary();
+        filter.ascending = ascending; pageOffset = 0; reloadLibraryInteractive();
     };
     addAndMakeVisible(folders); rootsLabel.setVisible(false);
     folders.setComponentID("folderTree");
@@ -813,7 +813,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         clearSimilarMode();
         selectedFolder = std::move(path); pageOffset = 0;
         sessionSamplePath.clear(); markSessionStateDirty();
-        reloadLibrary();
+        reloadLibraryInteractive();
     };
     folders.onDiscFolder = [this](const juce::String& image, DiscEntryId directory)
     {
@@ -845,7 +845,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         clearSimilarMode();
         selectedFolder = std::move(path); pageOffset = 0;
         sessionSamplePath.clear(); markSessionStateDirty();
-        reloadLibrary();
+        reloadLibraryInteractive();
     };
     favorites.onContextMenu = [this](const juce::String& path, bool, juce::Point<int> position)
     {
@@ -994,7 +994,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     tagFilter.onClick = [this] { showTagFilterMenu(); };
     starredButton.onClick = [this]
     {
-        filter.starredOnly = ! filter.starredOnly; pageOffset = 0; reloadLibrary();
+        filter.starredOnly = ! filter.starredOnly; pageOffset = 0; reloadLibraryInteractive();
     };
     hideEmpty.setComponentID("hideEmpty");
     filter.hideEmpty = appSettings.hideEmpty;
@@ -1004,7 +1004,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     hideEmpty.onClick = [this]
     {
         filter.hideEmpty = hideEmpty.getToggleState();
-        persistHideEmpty(); pageOffset = 0; reloadLibrary();
+        persistHideEmpty(); pageOffset = 0; reloadLibraryInteractive();
     };
     ignoreSymlinks.setComponentID("ignoreSymlinks");
     filter.ignoreSymlinks = appSettings.ignoreSymlinks;
@@ -1020,7 +1020,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     showLoops.onClick = [this]
     {
         filter.showLoops = showLoops.getToggleState();
-        persistStructureFilters(); pageOffset = 0; reloadLibrary();
+        persistStructureFilters(); pageOffset = 0; reloadLibraryInteractive();
     };
     showOneShots.setComponentID("showOneShots");
     filter.showOneShots = appSettings.showOneShots;
@@ -1030,7 +1030,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     showOneShots.onClick = [this]
     {
         filter.showOneShots = showOneShots.getToggleState();
-        persistStructureFilters(); pageOffset = 0; reloadLibrary();
+        persistStructureFilters(); pageOffset = 0; reloadLibraryInteractive();
     };
     typeFilter.setComponentID("typeFilter");
     typeFilter.setTooltip("Show one sample type, such as snare. Combines with tags, search and the "
@@ -1075,11 +1075,11 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         pageSize = selected == 1000000 ? 0 : selected;
         pageOffset = 0;
         try { settingsStore.update([this](AppSettings& saved) { saved.pageSize = pageSize; }); } catch (...) {}
-        reloadLibrary();
+        reloadLibraryInteractive();
         if (isShowing()) library.focusForNavigation();
     };
-    previousPage.onClick = [this] { pageOffset = juce::jmax(0,pageOffset-pageSize); reloadLibrary(); };
-    nextPage.onClick = [this] { pageOffset += pageSize; reloadLibrary(); };
+    previousPage.onClick = [this] { pageOffset = juce::jmax(0,pageOffset-pageSize); reloadLibraryInteractive(); };
+    nextPage.onClick = [this] { pageOffset += pageSize; reloadLibraryInteractive(); };
     preview.onFileSavedInPlace = [this](const juce::File& target, int64_t sampleId)
     { startCatalogSync(target, sampleId, false); };
     preview.onCopySaved = [this](const juce::File& copy, int64_t templateId)
@@ -1113,19 +1113,23 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             writeRepo->requireCompatibleSchema();
         else
             writeRepo->createTables();
-        if (! embeddedUi)
+        if (! embeddedUi && ! writeRepo->unsupportedPurgeComplete())
         {
             // Formats this build no longer indexes leave the catalog; the files stay on disk.
             if (purgeUnsupportedRows(*writeRepo) > 0)
                 writeRepo->refreshDuplicates();
+            writeRepo->markUnsupportedPurgeComplete();
         }
         readDb = std::make_unique<Database>(dbPath); readRepo = std::make_unique<SampleRepository>(*readDb);
         // The module can only show its column on a catalog this build has upgraded: the columns are
         // additive, so a catalog written by an older build (or opened by the plug-in before the
         // application ran) does not have them yet.
         applySoundDesignVisibility();
-        AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(*readRepo);
-        loadShippedGlobalPrototypes();
+        if (! persistSessionState)
+        {
+            AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(*readRepo);
+            loadShippedGlobalPrototypes();
+        }
         session.attachCatalog(*readRepo, dbPath);
         registerBackgroundJobs();
         // A catalog written before the flag existed needs one pass before the view can hide links.
@@ -1172,9 +1176,11 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
                                               : appSettings.lastSamplePath;
         applySessionSelection(initialFolder, initialSample);
         sessionDirty = false;
-        status.setText(catalogCount > 0
-            ? juce::String(catalogCount) + " samples loaded"
-            : "Ready. Add a folder to begin.",juce::dontSendNotification);
+        status.setText(pendingInitialLoadStatus
+            ? "Loading library..."
+            : (catalogCount > 0 ? juce::String(catalogCount) + " samples loaded"
+                                : "Ready. Add a folder to begin."),
+            juce::dontSendNotification);
     }
     catch (const std::exception& e)
     {
@@ -1210,6 +1216,11 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     if (writeRepo != nullptr && ! embeddedUi)
         featureV2Worker = std::make_unique<std::thread>([this, repo = writeRepo.get()]
         {
+            if (persistSessionState)
+            {
+                loadShippedGlobalPrototypes();
+                AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(*repo);
+            }
             backfillFeatureV2(*repo, [this] { return cancelFeatureV2.load(); });
             if (! cancelFeatureV2.load())
                 AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(*repo);
@@ -1267,6 +1278,8 @@ MainComponent::~MainComponent()
     if (createdDateWork.valid()) createdDateWork.wait();
     cancelSearchIndex = true;
     if (searchIndexWork.valid()) searchIndexWork.wait();
+    cancelEffStructure = true;
+    if (effStructureWork.valid()) effStructureWork.wait();
     session.detachCatalog();
     if (cleanupCatalogWork.valid()) cleanupCatalogWork.wait();
     if (folderGenreWork.valid()) folderGenreWork.wait();
@@ -1539,7 +1552,7 @@ void MainComponent::clearCategoryFilter()
     filter.categories.clear();
     updateCategoryFilterChip();
     pageOffset = 0;
-    reloadLibrary();
+    reloadLibraryInteractive();
 }
 MainComponent::UcsImportPlan MainComponent::planUcsImport(const std::vector<SampleRecord>& records) const
 {
@@ -1903,6 +1916,13 @@ void MainComponent::reloadLibrary()
     }
     catch (const std::exception& e) { status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification); }
 }
+void MainComponent::reloadLibraryInteractive()
+{
+    if (persistSessionState && session.hasAsyncQueryRunner())
+        requestAsyncLibraryQuery();
+    else
+        reloadLibrary();
+}
 void MainComponent::requestAsyncLibraryQuery()
 {
     if (! readRepo) return;
@@ -1994,6 +2014,25 @@ void MainComponent::applyLibraryQueryResult(LibraryQueryResult&& result)
     else if (selectedSampleId <= 0)
         selectionStatus.setText("No sample selected", juce::dontSendNotification);
     (void) shown;
+    if (pendingInitialLoadStatus)
+    {
+        pendingInitialLoadStatus = false;
+        const bool busy = (indexer != nullptr && indexer->progress().running)
+            || (smart != nullptr && smart->progress().running);
+        if (! busy && missingRoots().isEmpty() && engine.error().isEmpty())
+        {
+            status.setText(catalogCount > 0
+                ? juce::String(catalogCount) + " samples loaded"
+                : "Ready. Add a folder to begin.", juce::dontSendNotification);
+        }
+    }
+    if (pendingRestoreSamplePath.isNotEmpty())
+    {
+        auto toRestore = std::move(pendingRestoreSamplePath);
+        pendingRestoreSamplePath.clear();
+        const juce::ScopedValueSetter<bool> restoring(restoringSession, true);
+        restoreSampleSelection(toRestore);
+    }
     if (cloudVisible)
         updateCloudMatches();
 }
@@ -2661,8 +2700,21 @@ void MainComponent::applySessionSelection(const juce::String& folder, const juce
         selectedFolder = folder;
     pendingTreeSelection = selectedFolder;
     requestFolderTreeRefresh();
+    if (persistSessionState && session.hasAsyncQueryRunner() && ! embeddedUi)
+    {
+        pendingInitialLoadStatus = true;
+        pendingRestoreSamplePath = sample;
+        requestAsyncLibraryQuery();
+        return;
+    }
+    pendingInitialLoadStatus = false;
+    pendingRestoreSamplePath.clear();
     reloadLibrary();
-    if (sample.isEmpty()) return;
+    restoreSampleSelection(sample);
+}
+void MainComponent::restoreSampleSelection(const juce::String& sample)
+{
+    if (readRepo == nullptr || sample.isEmpty()) return;
     const auto record = readRepo->findByPath(sample);
     if (! record.has_value()) return;
     const bool inScope = selectedFolder.isEmpty()
@@ -3221,6 +3273,13 @@ void MainComponent::timerCallback()
         && ! folderGenreWork.valid() && ! cleanupCatalogWork.valid())
         startSearchIndexRefresh();
     finishSearchIndexRefresh();
+    if (! embeddedUi && writeRepo != nullptr && ! effStructureWork.valid()
+        && ! writeRepo->effStructureComplete()
+        && (indexer == nullptr || ! indexer->progress().running)
+        && (smart == nullptr || ! smart->progress().running)
+        && ! folderGenreWork.valid() && ! cleanupCatalogWork.valid())
+        startEffStructureRefresh();
+    finishEffStructureRefresh();
 }
 void MainComponent::lookAndFeelChanged()
 {

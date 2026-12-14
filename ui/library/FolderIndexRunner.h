@@ -2,19 +2,20 @@
 #include "core/database/FolderIndex.h"
 #include <juce_events/juce_events.h>
 #include <functional>
+#include <memory>
 
 namespace sonicator
 {
-// Builds the folder structure for the library and the favorites trees on a worker thread, so
-// neither start-up nor the end of a scan blocks the message thread. Requests made while a build
-// runs are coalesced: the newest one runs when the current one finishes, older ones are dropped.
+// Builds the folder structure for the library and the favorites trees on a worker thread using its
+// own read-only SQLite connection, so neither start-up nor background tree refreshes contend
+// with UI queries on `readRepo`. Requests coalesce latest-wins.
 class FolderIndexRunner final : private juce::Thread
 {
 public:
     using Callback = std::function<void(FolderIndex)>;
 
-    explicit FolderIndexRunner(SampleRepository& repository)
-        : juce::Thread("Folder index"), repo(repository) {}
+    explicit FolderIndexRunner(juce::File databaseFile)
+        : juce::Thread("Folder index"), dbFile(std::move(databaseFile)) {}
 
     ~FolderIndexRunner() override
     {
@@ -35,24 +36,61 @@ public:
 private:
     void run() override
     {
+        std::unique_ptr<Database> workerDb;
+        std::unique_ptr<SampleRepository> workerRepo;
+        auto closeWorkerDb = [&]
+        {
+            workerRepo.reset();
+            workerDb.reset();
+        };
+
         for (;;)
         {
             FolderIndexRequest inputs;
             Callback callback;
             {
                 const juce::ScopedLock lock(mutex);
-                if (! hasPending) { running = false; return; }
+                if (! hasPending)
+                {
+                    running = false;
+                    closeWorkerDb();
+                    return;
+                }
                 inputs = std::move(pending);
                 callback = std::move(pendingCallback);
                 pendingCallback = nullptr;
                 hasPending = false;
             }
 
-            auto index = buildFolderIndex(repo, inputs, [this] { return threadShouldExit(); });
             if (threadShouldExit())
             {
                 const juce::ScopedLock lock(mutex);
                 running = false;
+                closeWorkerDb();
+                return;
+            }
+
+            FolderIndex index;
+            try
+            {
+                if (workerRepo == nullptr)
+                {
+                    workerDb = std::make_unique<Database>(dbFile, Database::AccessMode::readOnly);
+                    workerRepo = std::make_unique<SampleRepository>(*workerDb);
+                }
+                index = buildFolderIndex(*workerRepo, inputs, [this] { return threadShouldExit(); });
+            }
+            catch (...)
+            {
+                closeWorkerDb();
+                index = {};
+            }
+
+            if (threadShouldExit())
+            {
+                const juce::ScopedLock lock(mutex);
+                running = false;
+                closeWorkerDb();
                 return;
             }
 
@@ -66,7 +104,7 @@ private:
         }
     }
 
-    SampleRepository& repo;
+    juce::File dbFile;
     juce::CriticalSection mutex;
     FolderIndexRequest pending;
     Callback pendingCallback;
