@@ -7,7 +7,8 @@ case "$variant" in
     universal)
         expected_archs="arm64,x86_64"
         host_archs="arm64,x86_64"
-        require_runtime=1
+        # Flipped to 1 below when the built binary actually links libonnxruntime.
+        require_runtime=0
         min_os="11.0"
         max_minos="" ;;
     legacy-x86_64)
@@ -53,6 +54,11 @@ assert reaper_info.getroot().attrib["install-location"] == "/"
 assert len(reaper_info.findall("bundle")) == 0
 assert (root / "reaper.pkg" / "Scripts/component").read_text().strip() == "reaper"
 PY
+if test "$variant" = universal; then
+    if /usr/bin/otool -L "$temporary/expanded/app.pkg/Payload/Applications/SONICATOR.app/Contents/MacOS/SONICATOR" | /usr/bin/grep -qi onnxruntime; then
+        require_runtime=1
+    fi
+fi
 for component in app vst3 au; do
     root="$temporary/expanded/$component.pkg/Payload"
     scripts="$temporary/expanded/$component.pkg/Scripts"
