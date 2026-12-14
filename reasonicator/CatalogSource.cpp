@@ -73,7 +73,7 @@ void CatalogSource::open()
     }
     lastSeenVersion = 0;
     observedDataVersion.store(0);
-    indexRunner = std::make_unique<FolderIndexRunner>(*repo);
+    indexRunner = std::make_unique<FolderIndexRunner>(catalogFile);
 }
 
 bool CatalogSource::writable() const
