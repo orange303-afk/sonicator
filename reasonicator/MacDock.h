@@ -15,4 +15,6 @@ void macReleaseWindow(void* windowHandle);
 // One line describing the window and, when given, the view sitting in it: class, title, visibility,
 // the window it now belongs to and the class of its superview.
 void* macDescribe(void* windowHandle, void* viewHandle, char* buffer, int size);
+// True when candidateView is a descendant of ancestorView inside AppKit's view hierarchy.
+bool macIsDescendantView(void* ancestorView, void* candidateView);
 } // namespace sonicator::rea

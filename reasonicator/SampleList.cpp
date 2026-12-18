@@ -65,6 +65,7 @@ void SampleList::setRows(std::vector<SampleRecord> rows, std::map<int64_t, Smart
             break;
         }
     anchorRow = cursorRow;
+    pendingCollapseRow = -1;
     nearEndReported = false;
     layoutCanvas();
     canvas.repaint();
@@ -103,7 +104,7 @@ void SampleList::clear()
     smart.clear();
     starred.clear();
     selected.clear();
-    cursorRow = anchorRow = -1;
+    cursorRow = anchorRow = pendingCollapseRow = -1;
     layoutCanvas();
     canvas.repaint();
     notifyCursor();
@@ -273,8 +274,35 @@ void SampleList::mouseDown(const juce::MouseEvent& event)
 {
     grabKeyboardFocus();
     const int row = rowAt(event.y);
+    if (event.mods.isPopupMenu())
+    {
+        dragArmed = false;
+        dragging = false;
+        pendingCollapseRow = -1;
+        if (row < 0)
+        {
+            selected.clear();
+            cursorRow = anchorRow = -1;
+            canvas.repaint();
+            notifyCursor();
+            return;
+        }
+        if (selected.count(samples[(size_t) row].id) == 0)
+        {
+            selectRow(row, false, false);
+        }
+        else
+        {
+            cursorRow = row;
+            canvas.repaint();
+            notifyCursor();
+        }
+        if (onContextMenu) onContextMenu(selectionInOrder(), event.getScreenPosition());
+        return;
+    }
     if (row < 0)
     {
+        pendingCollapseRow = -1;
         selected.clear();
         cursorRow = anchorRow = -1;
         canvas.repaint();
@@ -283,6 +311,7 @@ void SampleList::mouseDown(const juce::MouseEvent& event)
     }
     if (starHit(row, event.x))
     {
+        pendingCollapseRow = -1;
         const auto id = samples[(size_t) row].id;
         if (onStarToggled) onStarToggled({ id }, starred.count(id) == 0);
         return;
@@ -290,26 +319,66 @@ void SampleList::mouseDown(const juce::MouseEvent& event)
     pressPoint = event.getPosition();
     dragArmed = true;
     dragging = false;
-    selectRow(row, event.mods.isCommandDown() || event.mods.isCtrlDown(),
-              event.mods.isShiftDown());
+    const bool additive = event.mods.isCommandDown() || event.mods.isCtrlDown();
+    const bool range = event.mods.isShiftDown();
+    if (! additive && ! range && selected.size() > 1
+        && selected.count(samples[(size_t) row].id) > 0)
+    {
+        pendingCollapseRow = row;
+        cursorRow = row;
+        canvas.repaint();
+        notifyCursor();
+        return;
+    }
+    pendingCollapseRow = -1;
+    selectRow(row, additive, range);
 }
 
 void SampleList::mouseDrag(const juce::MouseEvent& event)
 {
+    if (multiDragging)
+    {
+        if (onMultiDragMove) onMultiDragMove(multiDragPaths.size(), event.getScreenPosition());
+        return;
+    }
     if (! dragArmed) return;
     if (! dragging && event.getPosition().getDistanceFrom(pressPoint) < 6) return;
     dragging = true;
     dragArmed = false;
-    if (! onDragStarted) return;
+    pendingCollapseRow = -1;
     juce::StringArray paths;
     for (const auto& sample : selectionInOrder())
         if (! sample.isDiscEntry() && juce::File(sample.filePath).existsAsFile())
             paths.add(sample.filePath);
-    if (! paths.isEmpty()) onDragStarted(paths);
+    if (paths.size() > 1)
+    {
+        multiDragging = true;
+        multiDragPaths = std::move(paths);
+        canvas.setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        if (onMultiDragMove) onMultiDragMove(multiDragPaths.size(), event.getScreenPosition());
+        return;
+    }
+    if (! paths.isEmpty() && onDragStarted) onDragStarted(paths);
 }
 
-void SampleList::mouseUp(const juce::MouseEvent&)
+void SampleList::mouseUp(const juce::MouseEvent& event)
 {
+    if (multiDragging)
+    {
+        multiDragging = false;
+        canvas.setMouseCursor(juce::MouseCursor::NormalCursor);
+        if (onMultiDragMove) onMultiDragMove(0, {});
+        auto paths = std::exchange(multiDragPaths, {});
+        dragArmed = false;
+        dragging = false;
+        pendingCollapseRow = -1;
+        if (onMultiDragFinished && ! paths.isEmpty())
+            onMultiDragFinished(paths, event.getScreenPosition());
+        return;
+    }
+    if (! dragging && pendingCollapseRow >= 0)
+        selectRow(pendingCollapseRow, false, false);
+    pendingCollapseRow = -1;
     dragArmed = false;
     dragging = false;
 }

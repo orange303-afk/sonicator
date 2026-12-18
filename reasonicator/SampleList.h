@@ -41,6 +41,10 @@ public:
     std::function<void()> onNearEnd;
     // The gesture is handed to the owner, which owns the fallback when REAPER refuses the drag.
     std::function<void(const juce::StringArray&)> onDragStarted;
+    // Multi-file drags show a live badge and present a placement dialog on drop into REAPER.
+    std::function<void(const juce::StringArray&, juce::Point<int>)> onMultiDragFinished;
+    std::function<void(int, juce::Point<int>)> onMultiDragMove;
+    std::function<void(const std::vector<SampleRecord>&, juce::Point<int>)> onContextMenu;
 
     void focusList() { grabKeyboardFocus(); }
     void paint(juce::Graphics&) override;
@@ -85,9 +89,11 @@ private:
     std::set<int64_t> starred, selected;
     int cursorRow = -1;
     int anchorRow = -1;
+    int pendingCollapseRow = -1;
     // Where the press started, so a drag is not armed for a plain click in the list.
     juce::Point<int> pressPoint;
-    bool dragArmed = false, dragging = false;
+    bool dragArmed = false, dragging = false, multiDragging = false;
+    juce::StringArray multiDragPaths;
     bool nearEndReported = false;
     bool metadataVisible = true;
 };

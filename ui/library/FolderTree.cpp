@@ -3,25 +3,49 @@
 #include "ui/shell/Theme.h"
 #include "core/disc/DiscContentIndexer.h"
 namespace sonicator {
+namespace {
+juce::String trimTrailingSeparators(juce::String path)
+{
+    while (path.length() > 1 && (path.endsWithChar('/') || path.endsWithChar('\\')))
+        path = path.dropLastCharacters(1);
+    return path;
+}
+} // namespace
+
 class FolderTree::Item final : public juce::TreeViewItem
 {
 public:
-    Item(FolderTree& o,juce::String p,bool top = false) : owner(o),path(std::move(p)),all(top) {}
+    enum class Kind { container, allSamples, favorites, folder };
+
+    Item(FolderTree& o, juce::String p, Kind k = Kind::folder)
+        : owner(o), path(std::move(p)), kind(k) {}
     bool mightContainSubItems() override
     {
-        if (all || path.isEmpty()) return ! owner.roots.isEmpty();
+        if (kind == Kind::container) return true;
+        if (kind == Kind::allSamples) return ! owner.roots.isEmpty();
+        if (kind == Kind::favorites) return ! owner.favoriteRoots.isEmpty();
         if (owner.images.count(path)) return true;
         return ! owner.children[path].empty();
     }
     juce::String getUniqueName() const override
     {
-        return all ? "All samples" : (path.isEmpty() ? juce::String("Favorites") : path);
+        if (kind == Kind::allSamples) return "All samples";
+        if (kind == Kind::favorites) return "Favorites";
+        return path.isEmpty() ? juce::String("Root") : path;
     }
     int getItemHeight() const override { return 28; }
     void paintItem(juce::Graphics& g,int w,int h) override
     {
-        if (! all && path.isEmpty()) return; // hidden container root
+        if (kind == Kind::container) return; // hidden container root
         if (isSelected()) { g.setColour(theme::selection); g.fillAll(); }
+        if (kind == Kind::favorites || kind == Kind::allSamples)
+        {
+            g.setColour(theme::text);
+            g.setFont(studio::bodyFont());
+            g.drawText(kind == Kind::favorites ? "Favorites" : "All samples",
+                       3, 0, w - 6, h, juce::Justification::centredLeft, true);
+            return;
+        }
         const bool virtualFolder = owner.virtualFolders.count(path) != 0;
         const bool image = owner.images.count(path) != 0;
         const bool missing = path.isNotEmpty() && ! virtualFolder && ! image && ! juce::File(path).isDirectory();
@@ -33,49 +57,82 @@ public:
         auto baseName = virtualFolder ? owner.virtualFolders.at(path).name
             : (image ? "[IMG] " : "") + juce::File(path).getFileName();
         // Only a registered root can be renamed from the library tree; subfolders keep the real name.
-        if (! all && ! image && ! virtualFolder && owner.roots.contains(path))
+        if (! image && ! virtualFolder && (owner.roots.contains(path) || owner.favoriteRoots.contains(path)))
         {
             const auto alias = owner.aliases.getValue(path, {});
             if (alias.isNotEmpty()) baseName = alias;
         }
-        const auto name = all ? juce::String("All samples")
-            : baseName + (ignored && owner.showIgnored ? " [ignored]" : juce::String());
+        const auto name = baseName + (ignored && owner.showIgnored ? " [ignored]" : juce::String());
         g.drawText(name, 3,0,w-6,h,juce::Justification::centredLeft,true);
     }
     void itemSelectionChanged(bool selected) override
     {
         if (! selected || owner.restoring) return;
+        if (kind == Kind::container) return;
+        if (kind == Kind::favorites)
+        {
+            if (owner.onFavoritesSelected) owner.onFavoritesSelected();
+            return;
+        }
+        if (kind == Kind::allSamples)
+        {
+            if (owner.onFolder) owner.onFolder({});
+            return;
+        }
         if (auto found = owner.virtualFolders.find(path); found != owner.virtualFolders.end())
         {
             if (owner.onDiscFolder) owner.onDiscFolder(found->second.image, found->second.id);
         }
-        else if (owner.onFolder && (all || path.isNotEmpty())) owner.onFolder(all ? juce::String() : path);
+        else if (owner.onFolder && path.isNotEmpty()) owner.onFolder(path);
     }
     void itemClicked(const juce::MouseEvent& e) override
     {
         if (! e.mods.isPopupMenu() || owner.onContextMenu == nullptr) return;
         if (owner.virtualFolders.count(path)) return;
-        if (! all && path.isEmpty()) return;
+        if (kind == Kind::container || kind == Kind::favorites) return;
         if (! isSelected()) setSelected(true, true);
         // TreeView adjusts the event position to be item-relative but keeps the tree as the event
         // component, which would make getScreenPosition() too high by the item's own offset. The
         // unadjusted mouse-down position is still in tree coordinates and gives the real cursor.
-        owner.onContextMenu(all ? juce::String() : path, all, e.getMouseDownScreenPosition());
+        owner.onContextMenu(kind == Kind::allSamples ? juce::String() : path,
+                            kind == Kind::allSamples, e.getMouseDownScreenPosition());
     }
     void itemOpennessChanged(bool open) override
     {
         if (! open || getNumSubItems() != 0) return;
-        if (owner.images.count(path) && owner.children[path].empty() && ! owner.restoring && owner.onFolder)
-            owner.onFolder(path);
-        if (all || path.isEmpty()) { for (const auto& p : owner.roots) addSubItem(new Item(owner,p)); }
-        else { for (const auto& p : owner.children[path]) addSubItem(new Item(owner,p)); }
+        if (kind == Kind::container)
+        {
+            if (owner.favoritesSectionEnabled)
+            {
+                addSubItem(new Item(owner, juce::String(), Kind::favorites));
+                addSubItem(new Item(owner, juce::String(), Kind::allSamples));
+            }
+            else
+            {
+                for (const auto& p : owner.roots) addSubItem(new Item(owner, p));
+            }
+        }
+        else if (kind == Kind::favorites)
+        {
+            for (const auto& p : owner.favoriteRoots) addSubItem(new Item(owner, p));
+        }
+        else if (kind == Kind::allSamples)
+        {
+            for (const auto& p : owner.roots) addSubItem(new Item(owner, p));
+        }
+        else
+        {
+            if (owner.images.count(path) && owner.children[path].empty() && ! owner.restoring && owner.onFolder)
+                owner.onFolder(path);
+            for (const auto& p : owner.children[path]) addSubItem(new Item(owner,p));
+        }
         // JUCE notifies before this callback runs, so the newly added rows need another update.
         treeHasChanged();
     }
 private:
     FolderTree& owner;
     juce::String path;
-    bool all;
+    Kind kind;
 };
 FolderTree::FolderTree()
 {
@@ -119,7 +176,11 @@ bool FolderTree::selectPath(juce::TreeViewItem& parent, const juce::String& path
             tree.scrollToKeepItemVisible(child);
             return true;
         }
-        if (name == "All samples" || name == "Favorites") continue;
+        if (name == "All samples" || name == "Favorites")
+        {
+            if (child->isOpen() && selectPath(*child, path)) return true;
+            continue;
+        }
         if (pathrelocation::isUnder(path, name))
         {
             child->setOpen(true);
@@ -163,16 +224,27 @@ void FolderTree::applyIndex(FolderIndex index, bool showAllSamples)
     children = std::move(index.children);
     images = std::move(index.images);
     failedImages = std::move(index.failedImages);
-    tree.setRootItemVisible(showAllSamples);
-    if (roots.isEmpty())
+    const bool useSectionedRoot = favoritesSectionEnabled && showAllSamples;
+    tree.setRootItemVisible(showAllSamples && ! useSectionedRoot);
+    if (roots.isEmpty() && ! useSectionedRoot)
     {
-        root = std::make_unique<Item>(*this,juce::String(),showAllSamples);
+        root = std::make_unique<Item>(*this, juce::String(),
+                                      showAllSamples ? Item::Kind::allSamples : Item::Kind::container);
         tree.setRootItem(root.get()); root->setOpen(true);
         return;
     }
-    root = std::make_unique<Item>(*this,juce::String(),showAllSamples);
+    root = std::make_unique<Item>(*this, juce::String(),
+                                  (showAllSamples && ! useSectionedRoot)
+                                      ? Item::Kind::allSamples : Item::Kind::container);
     tree.setRootItem(root.get()); root->setOpen(true);
-    if (openness) tree.restoreOpennessState(*openness,true);
+    if (openness)
+    {
+        tree.restoreOpennessState(*openness, true);
+    }
+    else if (useSectionedRoot && root->getNumSubItems() >= 2)
+    {
+        if (auto* allItem = root->getSubItem(1)) allItem->setOpen(true);
+    }
     if (selectedPath.isNotEmpty()) selectPath(selectedPath);
     if (auto* viewport = tree.getViewport()) viewport->setViewPosition(0, scrollY);
 }
@@ -221,5 +293,16 @@ void FolderTree::setFolderAliases(const juce::StringPairArray& names)
 {
     aliases = names;
     tree.repaint();
+}
+void FolderTree::setFavoritesSection(bool enabled, const juce::StringArray& favorites)
+{
+    favoritesSectionEnabled = enabled;
+    favoriteRoots.clear();
+    for (const auto& entry : favorites)
+    {
+        const auto normalized = pathrelocation::toNative(trimTrailingSeparators(entry));
+        if (normalized.isNotEmpty() && ! favoriteRoots.contains(normalized))
+            favoriteRoots.add(normalized);
+    }
 }
 }

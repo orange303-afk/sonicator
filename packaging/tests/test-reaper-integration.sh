@@ -27,19 +27,34 @@ echo "status before: $status"
 case "$status" in *dll=0*) : ;; *) echo 'expected nothing installed yet' >&2; exit 1 ;; esac
 
 install_out="$(run --install)"
-echo "install: $install_out"
+echo "install (default): $install_out"
 test -f "$fake/UserPlugins/reaper_reasonicator.dylib"
 test -f "$fake/UserPlugins/libonnxruntime.dylib"
 grep -q '^runtime$' "$fake/UserPlugins/libonnxruntime.dylib" || { echo 'runtime not replaced' >&2; exit 1; }
 test -f "$fake/UserPlugins/libonnxruntime.dylib.reasonicator-backup" || { echo 'foreign runtime not kept aside' >&2; exit 1; }
 grep -q '^other runtime$' "$fake/UserPlugins/libonnxruntime.dylib.reasonicator-backup"
+! grep -q -e 'ReaSonicator startup begin' "$fake/Scripts/__startup.lua" || { echo 'default install touched __startup.lua' >&2; exit 1; }
+test ! -f "$fake/Scripts/__startup.lua.bak" || { echo 'default install created a backup' >&2; exit 1; }
+
+startup_out="$(run --install --with-startup)"
+echo "install --with-startup: $startup_out"
 grep -q -e 'ReaSonicator startup begin' "$fake/Scripts/__startup.lua"
 grep -q 'the user own line' "$fake/Scripts/__startup.lua"
 test -f "$fake/Scripts/__startup.lua.bak"
 
-again="$(run --install)"
-echo "install again: $again"
+again="$(run --install-startup)"
+echo "install-startup again: $again"
 test "$(grep -c -e 'ReaSonicator startup begin' "$fake/Scripts/__startup.lua")" -eq 1
+
+remove_startup_out="$(run --remove-startup)"
+echo "remove-startup: $remove_startup_out"
+test -f "$fake/UserPlugins/reaper_reasonicator.dylib" || { echo 'remove-startup removed dylib' >&2; exit 1; }
+! grep -q -e 'ReaSonicator startup begin' "$fake/Scripts/__startup.lua"
+grep -q 'the user own line' "$fake/Scripts/__startup.lua"
+
+startup2_out="$(run --install-startup)"
+echo "install-startup: $startup2_out"
+grep -q -e 'ReaSonicator startup begin' "$fake/Scripts/__startup.lua"
 
 remove_out="$(run --uninstall)"
 echo "uninstall: $remove_out"

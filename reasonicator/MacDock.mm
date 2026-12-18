@@ -54,6 +54,11 @@ void* macDescribe(void* windowHandle, void* viewHandle, char* buffer, int size)
                   view != nil ? (int) [view isHidden] : -1);
     return buffer;
 }
+bool macIsDescendantView(void* ancestorView, void* candidateView)
+{
+    if (ancestorView == nullptr || candidateView == nullptr) return false;
+    return [(NSView*) candidateView isDescendantOf:(NSView*) ancestorView] == YES;
+}
 } // namespace sonicator::rea
 #else
 namespace sonicator::rea
@@ -62,5 +67,6 @@ void* macWindowOf(void*) { return nullptr; }
 bool macHideWindow(void*) { return false; }
 void macReleaseWindow(void*) {}
 void* macDescribe(void*, void*, char*, int) { return nullptr; }
+bool macIsDescendantView(void*, void*) { return false; }
 }
 #endif

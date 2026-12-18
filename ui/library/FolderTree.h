@@ -30,8 +30,11 @@ public:
     void setDiscError(const juce::String& image, bool failed);
     // Display-only names for registered roots, keyed by the real folder path.
     void setFolderAliases(const juce::StringPairArray&);
+    // Enables a collapsible top-level "Favorites" item above "All samples" populated with favoriteRoots.
+    void setFavoritesSection(bool enabled, const juce::StringArray& favoriteRoots);
     std::function<void(const juce::String&, DiscEntryId)> onDiscFolder;
     std::function<void(juce::String)> onFolder;
+    std::function<void()> onFavoritesSelected;
     // Right-click on a folder. An empty path with allSamples means the virtual All samples node.
     std::function<void(const juce::String& path, bool allSamples, juce::Point<int> screenPosition)> onContextMenu;
 private:
@@ -44,7 +47,9 @@ private:
     struct VirtualFolder { juce::String image, name; DiscEntryId id; };
     std::map<juce::String, VirtualFolder> virtualFolders;
     juce::StringArray roots;
+    juce::StringArray favoriteRoots;
     juce::StringPairArray aliases;
+    bool favoritesSectionEnabled = false;
     bool restoring = false;
     bool showIgnored = false;
     std::vector<IgnoredPath> ignoredEntries;

@@ -3,6 +3,7 @@
 // a large table of function pointers, so it stays inside ReaperHost.cpp: nothing here pulls it into
 // a JUCE translation unit.
 #include <juce_core/juce_core.h>
+#include <juce_graphics/juce_graphics.h>
 #include <functional>
 #include <optional>
 
@@ -39,9 +40,28 @@ bool previewIsPlaying();
 // True while REAPER's own transport is playing or recording. The browser's preview yields to it.
 bool transportIsPlaying();
 
+enum class MultiInsertMode
+{
+    sequential,
+    separateTracks,
+};
+
+struct DropTarget
+{
+    bool overReaper = false;
+    int trackIndex = -1;
+    bool hasTime = false;
+    double timeSeconds = 0.0;
+};
+
 // Last resort for the drag: REAPER's own import command, one file per call, in the given order.
 void insertFiles(const juce::StringArray& paths);
 // Returns an explanation if REAPER cannot insert the file on the selected track.
 juce::String insertAtPlayhead(const juce::String& path);
+// Inspects whether a screen point lands over REAPER's arrangement/TCP and resolves track & time.
+DropTarget probeDropTarget(juce::Point<int> logicalScreenPos);
+// Inserts multiple files either sequentially on one track or on newly created separate tracks.
+juce::String insertMultiple(const juce::StringArray& paths, MultiInsertMode mode,
+                            std::optional<DropTarget> target = std::nullopt);
 
 } // namespace sonicator::rea

@@ -38,7 +38,7 @@ BrowserWindow::BrowserWindow()
     setResizable(true, false);
     setResizeLimits(240, 220, 1600, 4000);
     // The sketch's proportions, not a fixed size: REAPER resizes the window to its docker.
-    centreWithSize(326, 784);
+    setBounds(0, 0, 326, 784);
 }
 #endif
 
@@ -81,9 +81,9 @@ void BrowserWindow::resized()
 #if ! JUCE_MAC
 void BrowserWindow::closeButtonPressed()
 {
-    // Docked, closing this window closes the tab's surface: hide it, keep the panel and its state.
+    // Docked, closing this window removes the tab's surface and stops preview while keeping state.
     if (panel != nullptr) panel->windowHidden();
-    setVisible(false);
+    rea::hideBrowser();
 }
 #endif
 } // namespace sonicator::rea

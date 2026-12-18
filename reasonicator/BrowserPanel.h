@@ -1,5 +1,6 @@
 #pragma once
 #include "CatalogSource.h"
+#include "ReaperHost.h"
 #include "SampleList.h"
 #include "WaveformStrip.h"
 #include "core/database/LibraryQuery.h"
@@ -11,6 +12,8 @@
 
 namespace sonicator::rea
 {
+class MultiDragGhost;
+
 // The docked browser: search, filters, folders, the compact list and the selected sample's
 // waveform. Everything the application owns as a job (scan, tag, convert, edit) stays there; this
 // panel reads one catalog and hands files to REAPER.
@@ -26,6 +29,7 @@ public:
     // reaches JUCE is recorded with the component and position it landed on.
     void mouseDown(const juce::MouseEvent&) override;
     bool keyPressed(const juce::KeyPress&) override;
+    bool keyStateChanged(bool isKeyDown) override;
     void focusSearch();
     // Called when the window is hidden: preview audio must not outlive the visible panel.
     void windowHidden();
@@ -44,6 +48,11 @@ private:
     void playSelected(double start);
     void updateTransport();
     void updateStatus();
+    void insertSamplesWithMode(const juce::StringArray& paths, rea::MultiInsertMode mode,
+                               std::optional<rea::DropTarget> target = std::nullopt);
+    void showMultiInsertDialog(const juce::StringArray& paths, rea::DropTarget target,
+                               juce::Point<int> dropScreenPos);
+    void showRowContextMenu(const std::vector<SampleRecord>& rows, juce::Point<int> screenPos);
     void saveLayout();
     void timerCallback(int timerId) override;
     void layoutBlocks();
@@ -78,5 +87,6 @@ private:
     int dragStartTree = 180, dragStartPreview = 180;
     juce::StringArray searchHistory;
     juce::String previewPath;
+    std::unique_ptr<MultiDragGhost> dragGhost;
 };
 } // namespace sonicator::rea

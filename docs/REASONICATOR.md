@@ -69,15 +69,17 @@ user who ran the installer:
 
 - Windows MSI: the **ReaSonicator for REAPER** feature (on by default when the build carries it)
   ships the DLL under `Program Files\SONICATOR\REAPER\` and copies it into
-  `%APPDATA%\REAPER\UserPlugins` as the installing user, then adds one marked block to
-  `%APPDATA%\REAPER\Scripts\__startup.lua` that opens the browser when REAPER starts. The first
-  change leaves `__startup.lua.bak`; existing lines are never rewritten. Uninstalling removes the
-  DLL and exactly that block.
+  `%APPDATA%\REAPER\UserPlugins` as the installing user. Its child feature **Open automatically when
+  REAPER starts** is **off by default** (`Level="1000"`): only when checked does the installer add
+  the marked block to `%APPDATA%\REAPER\Scripts\__startup.lua` that opens the browser when REAPER
+  starts. The first startup edit leaves `__startup.lua.bak`; existing lines are never rewritten.
+  Uninstalling removes the DLL and any marked startup block.
 - macOS: the **ReaSonicator for REAPER** component ships the dylib and the same integration script at
   `/Library/Application Support/SONICATOR/REAPER/`; its postinstall copies the dylib into the
-  logged-in user's `~/Library/Application Support/REAPER/UserPlugins` and appends the marked block to
-  that user's `Scripts/__startup.lua`, handing the files back to them. No user logged in, or REAPER
-  installed later, leaves the payload in place and the script to run by hand.
+  logged-in user's `~/Library/Application Support/REAPER/UserPlugins`, handing the files back to
+  them. Its child choice **Open automatically when REAPER starts** is **off by default**: only when
+  checked does the installer append the marked block to `Scripts/__startup.lua`. No user logged in,
+  or REAPER installed later, leaves the payload in place and the script to run by hand.
 
 When the automatic step did not happen — a silent install from another account, a REAPER installed
 later, a portable REAPER — the same step is one command from the installed folder:
@@ -90,8 +92,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\SONICATOR\
 /bin/sh "/Library/Application Support/SONICATOR/REAPER/reaper-integration.sh" --install
 ```
 
-`-Action Uninstall` / `--uninstall` undoes exactly what it did; `-Action Status` / `--status`
-reports what is there without changing anything. Each `REAPER\README.txt` carries the same
+Add `-AddStartup` / `--with-startup` to also write the auto-open block to `Scripts/__startup.lua`;
+use `-Action RemoveStartup` / `--remove-startup` to remove only that startup block while keeping the
+extension installed. `-Action Uninstall` / `--uninstall` undoes the full install; `-Action Status` /
+`--status` reports what is there without changing anything. Each `REAPER\README.txt` carries the same
 instructions, and `docs/RELEASE_INSTALLERS.md#reasonicator-in-the-msi` records what the installer
 does and what stays
 a manual check. A portable REAPER keeps its own folder: copy the DLL into that installation's
@@ -101,8 +105,9 @@ Restart REAPER. The extension is reached:
 
 - from the **Action List** → `ReaSonicator: Show/Hide browser` on both platforms;
 - from **Extensions → ReaSonicator** on Windows;
-- automatically at start-up, through the marked block the installer writes into
-  `Scripts/__startup.lua`, on both platforms.
+- optionally at start-up, if **Open automatically when REAPER starts** was selected in the installer
+  (or `-AddStartup` / `--with-startup` was passed to the integration script), through the marked
+  block in `Scripts/__startup.lua`.
 
 macOS has no Extensions entry: adding a menu item needs SWELL's `AddMenuItem`, and the extension does
 not link SWELL (it uses only REAPER's own API table). The two routes above are the supported ones
@@ -158,9 +163,11 @@ result list keeps at least 96 px, because finding a sample is the reason the doc
 | play in the arrangement | ends the preview: the project has the room |
 | Up/Down, PageUp/PageDown | move the cursor, Shift extends the selection |
 
-While the dock has the keyboard focus it owns every key: the accelerator hook hands the window all
-key-down messages, so letters reach the search field instead of firing the Action List command they
-are bound to. Clicking back into the arrangement returns REAPER's own shortcuts at once.
+While the dock has the keyboard focus it owns every key: the priority `<accelerator` hook hands the
+window all keyboard messages (`WM_KEYDOWN`, `WM_CHAR`, `WM_KEYUP`, dead keys, and system keys
+except Alt+F4/Alt), and `hwnd_info` reports the search field as a text field so REAPER skips global
+and Action List shortcuts while typing. Clicking back into the arrangement returns REAPER's own
+shortcuts at once.
 
 The **Volume** slider under the orange waveform adjusts preview only. Double-click the slider to
 reset it to 0 dB. Its level is saved separately from the standalone browser.

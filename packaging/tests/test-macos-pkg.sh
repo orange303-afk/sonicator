@@ -33,9 +33,11 @@ root = pathlib.Path(sys.argv[1])
 min_os = sys.argv[2]
 host_archs = sys.argv[3]
 distribution = ET.parse(root / "Distribution")
-choices = distribution.findall("choice")
-assert {c.attrib["id"] for c in choices} == {"app", "vst3", "au", "reaper"}
-assert all(c.attrib["start_selected"] == "true" for c in choices)
+choices = {c.attrib["id"]: c for c in distribution.findall("choice")}
+assert set(choices) == {"app", "vst3", "au", "reaper", "reaper-startup"}
+for cid in ("app", "vst3", "au", "reaper"):
+    assert choices[cid].attrib["start_selected"] == "true"
+assert choices["reaper-startup"].attrib["start_selected"] == "false"
 allowed = distribution.find("allowed-os-versions/os-version")
 assert allowed is not None and allowed.attrib["min"] == min_os, allowed
 options = distribution.find("options")
@@ -53,6 +55,9 @@ reaper_info = ET.parse(root / "reaper.pkg" / "PackageInfo")
 assert reaper_info.getroot().attrib["install-location"] == "/"
 assert len(reaper_info.findall("bundle")) == 0
 assert (root / "reaper.pkg" / "Scripts/component").read_text().strip() == "reaper"
+reaper_startup_info = ET.parse(root / "reaper-startup.pkg" / "PackageInfo")
+assert reaper_startup_info.getroot().attrib["install-location"] == "/"
+assert (root / "reaper-startup.pkg" / "Scripts/component").read_text().strip() == "reaper-startup"
 PY
 if test "$variant" = universal; then
     if /usr/bin/otool -L "$temporary/expanded/app.pkg/Payload/Applications/SONICATOR.app/Contents/MacOS/SONICATOR" | /usr/bin/grep -qi onnxruntime; then

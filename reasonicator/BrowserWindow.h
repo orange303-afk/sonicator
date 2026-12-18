@@ -17,6 +17,7 @@ public:
     ~BrowserWindow() override;
 
     static BrowserWindow* instance();
+    static BrowserWindow* existing() { return current; }
     static void destroy();
 
     void visibilityChanged() override;
@@ -38,6 +39,7 @@ public:
     ~BrowserWindow() override;
 
     static BrowserWindow* instance();
+    static BrowserWindow* existing() { return current; }
     static void destroy();
 
     void closeButtonPressed() override;

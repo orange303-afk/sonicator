@@ -29,6 +29,71 @@ juce::String countText(int shown, int total)
 }
 } // namespace
 
+class MultiDragGhost final : public juce::Component
+{
+public:
+    MultiDragGhost()
+    {
+        setOpaque(false);
+        setInterceptsMouseClicks(false, false);
+        setAlwaysOnTop(true);
+        addToDesktop(juce::ComponentPeer::windowIsTemporary
+                     | juce::ComponentPeer::windowIgnoresMouseClicks
+                     | juce::ComponentPeer::windowIgnoresKeyPresses);
+        setVisible(true);
+    }
+
+    void update(int count, const rea::DropTarget& target, juce::Point<int> screenPos)
+    {
+        overReaper = target.overReaper;
+        title = juce::String(count) + " samples";
+        if (overReaper)
+            subtitle = target.trackIndex >= 0
+                ? ("Drop on Track " + juce::String(target.trackIndex + 1))
+                : juce::String("Drop to create track(s)");
+        else
+            subtitle = "Drag onto a REAPER track";
+
+        const auto titleFont = fonts::font(12.0f, fonts::Weight::semiBold);
+        const auto subFont = fonts::font(10.5f);
+        const int width = juce::jlimit(165, 250,
+                                       juce::jmax(juce::GlyphArrangement::getStringWidthInt(titleFont, title),
+                                                  juce::GlyphArrangement::getStringWidthInt(subFont, subtitle))
+                                           + 24);
+        constexpr int height = 44;
+        juce::Point<int> topLeft(screenPos.x + 16, screenPos.y + 18);
+        if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForPoint(screenPos))
+        {
+            const auto area = display->userArea.reduced(4);
+            if (topLeft.x + width > area.getRight()) topLeft.x = screenPos.x - width - 12;
+            if (topLeft.y + height > area.getBottom()) topLeft.y = screenPos.y - height - 12;
+        }
+        setBounds(topLeft.x, topLeft.y, width, height);
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        auto bounds = getLocalBounds().toFloat().reduced(0.75f);
+        g.setColour(theme::panel.withAlpha(0.95f));
+        g.fillRoundedRectangle(bounds, 6.0f);
+        g.setColour(overReaper ? theme::accent : theme::line);
+        g.drawRoundedRectangle(bounds, 6.0f, 1.25f);
+
+        auto text = getLocalBounds().reduced(10, 6);
+        g.setColour(theme::text);
+        g.setFont(fonts::font(12.0f, fonts::Weight::semiBold));
+        g.drawFittedText(title, text.removeFromTop(17), juce::Justification::centredLeft, 1);
+        g.setColour(overReaper ? theme::accent : theme::muted);
+        g.setFont(fonts::font(10.5f));
+        g.drawFittedText(subtitle, text, juce::Justification::centredLeft, 1);
+    }
+
+private:
+    bool overReaper = false;
+    juce::String title, subtitle;
+};
+
 BrowserPanel::BrowserPanel()
 {
     const auto settings = SettingsStore(AppSettings::defaultSettingsFile()).load();
@@ -70,9 +135,18 @@ BrowserPanel::BrowserPanel()
     statusLabel.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(statusLabel);
 
+    tree.setFolderAliases(settings.folderAliases);
+    tree.setFavoritesSection(true, settings.favoriteFolders);
     tree.onFolder = [this](juce::String path)
     {
         filter.folder = path;
+        filter.starredOnly = false;
+        applyFilterChange();
+    };
+    tree.onFavoritesSelected = [this]
+    {
+        filter.folder.clear();
+        filter.starredOnly = true;
         applyFilterChange();
     };
     addAndMakeVisible(tree);
@@ -138,6 +212,35 @@ BrowserPanel::BrowserPanel()
         else updateStatus();
     };
     list.onDragStarted = [this](const juce::StringArray& paths) { dragOut(paths, &list); };
+    list.onMultiDragMove = [this](int count, juce::Point<int> screenPos)
+    {
+        if (count <= 0)
+        {
+            dragGhost.reset();
+            updateStatus();
+            return;
+        }
+        const auto target = rea::probeDropTarget(screenPos);
+        if (dragGhost == nullptr) dragGhost = std::make_unique<MultiDragGhost>();
+        dragGhost->update(count, target, screenPos);
+        statusLabel.setText(target.overReaper
+                                ? (target.trackIndex >= 0
+                                       ? "Drop " + juce::String(count) + " samples on Track "
+                                             + juce::String(target.trackIndex + 1)
+                                       : "Drop " + juce::String(count) + " samples to insert")
+                                : "Drag " + juce::String(count) + " samples onto a REAPER track...",
+                            juce::dontSendNotification);
+    };
+    list.onMultiDragFinished = [this](const juce::StringArray& paths, juce::Point<int> screenPos)
+    {
+        dragGhost.reset();
+        const auto target = rea::probeDropTarget(screenPos);
+        if (target.overReaper) showMultiInsertDialog(paths, target, screenPos);
+    };
+    list.onContextMenu = [this](const std::vector<SampleRecord>& rows, juce::Point<int> screenPos)
+    {
+        showRowContextMenu(rows, screenPos);
+    };
     list.onNearEnd = [this]
     {
         if ((int) list.rowCount() >= total) return;
@@ -243,12 +346,15 @@ BrowserPanel::BrowserPanel()
 
 BrowserPanel::~BrowserPanel()
 {
+    dragGhost.reset();
     removeMouseListener(this);
     rea::previewStop();
 }
 
 void BrowserPanel::mouseDown(const juce::MouseEvent& event)
 {
+    if (auto* peer = getPeer(); peer != nullptr && ! peer->isFocused())
+        peer->grabFocus();
     const auto* target = event.eventComponent;
     rea::log("click x=" + juce::String(juce::roundToInt(event.position.x))
              + " y=" + juce::String(juce::roundToInt(event.position.y))
@@ -261,7 +367,13 @@ void BrowserPanel::mouseDown(const juce::MouseEvent& event)
 bool BrowserPanel::keyPressed(const juce::KeyPress& key)
 {
     rea::log("key " + key.getTextDescription());
-    return false;
+    return search.hasKeyboardFocus(true);
+}
+
+bool BrowserPanel::keyStateChanged(bool isKeyDown)
+{
+    juce::ignoreUnused(isKeyDown);
+    return hasKeyboardFocus(true);
 }
 
 void BrowserPanel::paint(juce::Graphics& g)
@@ -391,6 +503,7 @@ void BrowserPanel::focusSearch()
 
 void BrowserPanel::windowHidden()
 {
+    dragGhost.reset();
     rea::previewStop();
     updateTransport();
 }
@@ -412,6 +525,9 @@ void BrowserPanel::openCatalog()
 
 void BrowserPanel::refreshFolders()
 {
+    const auto settings = SettingsStore(AppSettings::defaultSettingsFile()).load();
+    tree.setFolderAliases(settings.folderAliases);
+    tree.setFavoritesSection(true, settings.favoriteFolders);
     if (auto* repo = catalog.repository())
     {
         FolderIndexRequest inputs;
@@ -500,6 +616,95 @@ void BrowserPanel::updateStatus()
         return;
     }
     statusLabel.setText(countText(list.rowCount(), total), juce::dontSendNotification);
+}
+
+void BrowserPanel::insertSamplesWithMode(const juce::StringArray& paths, rea::MultiInsertMode mode,
+                                         std::optional<rea::DropTarget> target)
+{
+    const auto error = rea::insertMultiple(paths, mode, target);
+    if (error.isNotEmpty()) statusLabel.setText(error, juce::dontSendNotification);
+    else updateStatus();
+}
+
+void BrowserPanel::showMultiInsertDialog(const juce::StringArray& paths, rea::DropTarget target,
+                                         juce::Point<int> dropScreenPos)
+{
+    juce::Component::SafePointer<BrowserPanel> safe(this);
+    auto* window = new juce::AlertWindow("Insert " + juce::String(paths.size()) + " samples",
+                                         "How should the selected samples be placed in REAPER?",
+                                         juce::MessageBoxIconType::NoIcon);
+    window->setLookAndFeel(&getLookAndFeel());
+    window->setAlwaysOnTop(true);
+    window->addButton("Sequentially", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton("Separate tracks", 2);
+    window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    auto bounds = window->getBounds();
+    if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForPoint(dropScreenPos))
+        bounds = bounds.withCentre(dropScreenPos).constrainedWithin(display->userArea.reduced(8));
+    else
+        bounds = bounds.withCentre(dropScreenPos);
+    window->setBounds(bounds);
+    window->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe, paths, target](int result)
+        {
+            if (safe == nullptr || result == 0) return;
+            const auto mode = result == 2
+                                  ? rea::MultiInsertMode::separateTracks
+                                  : rea::MultiInsertMode::sequential;
+            safe->insertSamplesWithMode(paths, mode, target);
+        }), true);
+}
+
+void BrowserPanel::showRowContextMenu(const std::vector<SampleRecord>& rows, juce::Point<int> screenPos)
+{
+    if (rows.empty()) return;
+    juce::StringArray paths;
+    std::vector<int64_t> ids;
+    bool allStarred = true;
+    for (const auto& row : rows)
+    {
+        ids.push_back(row.id);
+        if (! list.isStarred(row.id)) allStarred = false;
+        if (! row.isDiscEntry() && juce::File(row.filePath).existsAsFile())
+            paths.add(row.filePath);
+    }
+
+    juce::PopupMenu menu;
+    if (! paths.isEmpty())
+    {
+        menu.addItem(1, rows.size() > 1 ? "Insert sequentially (one track)"
+                                        : "Insert on selected track");
+        menu.addItem(2, rows.size() > 1 ? "Insert on separate tracks"
+                                        : "Insert on new track");
+    }
+    if (catalog.writable() && ! ids.empty())
+    {
+        if (! paths.isEmpty()) menu.addSeparator();
+        menu.addItem(3, allStarred ? "Remove from favorites" : "Add to favorites");
+    }
+    if (menu.getNumItems() == 0) return;
+
+    juce::Component::SafePointer<BrowserPanel> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
+                       [safe, paths, ids, allStarred](int result)
+                       {
+                           if (safe == nullptr || result == 0) return;
+                           if (result == 1)
+                           {
+                               safe->insertSamplesWithMode(paths, rea::MultiInsertMode::sequential);
+                           }
+                           else if (result == 2)
+                           {
+                               safe->insertSamplesWithMode(paths, rea::MultiInsertMode::separateTracks);
+                           }
+                           else if (result == 3 && safe->catalog.writable())
+                           {
+                               const bool next = ! allStarred;
+                               safe->catalog.setStarred(ids, next);
+                               safe->list.setStarredInPlace(ids, next);
+                               if (safe->filter.starredOnly && ! next) safe->applyFilterChange();
+                           }
+                       });
 }
 
 void BrowserPanel::rememberSearch(const juce::String& text)

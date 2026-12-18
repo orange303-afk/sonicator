@@ -40,11 +40,15 @@ try {
     # The feature, its components and the connection action are compiled in only when there is an
     # extension to connect, so the installer never offers a checkbox that installs nothing.
     $ReaperPayload = if ($ReaperDll) { 1 } else { 0 }
+    $ReaperStartupMarker = ''
     if ($ReaperDll) {
         New-Item -ItemType Directory -Force "$Stage/reaper" | Out-Null
         Copy-Item $ReaperDll "$Stage/reaper/"
         Copy-Item "$PSScriptRoot/reaper-integration.ps1" "$Stage/reaper/"
         Copy-Item "$PSScriptRoot/reaper-readme.txt" "$Stage/reaper/README.txt"
+        # Kept outside $Stage/reaper so generate-payload.py does not sweep it into ReaperPayload.
+        $ReaperStartupMarker = "$Stage/reaper-startup.enabled"
+        [IO.File]::WriteAllText($ReaperStartupMarker, "ReaSonicator startup script integration enabled by installer.`r`n", [Text.Encoding]::ASCII)
     } else {
         Write-Warning 'ReaSonicator was not built; the MSI will not carry it. Configure with -DSONICATOR_BUILD_REASONICATOR=ON.'
     }
@@ -109,6 +113,7 @@ try {
     & "$Tools/wix.exe" build -arch x64 -ext WixToolset.UI.wixext/5.0.2 -ext WixToolset.Util.wixext/5.0.2 -culture en-US `
         -d "Version=$Version" -d "LicenseRtf=$Stage/License.rtf" `
         -d "AppIcon=$Stage/app-icon.ico" -d "ReaperPayload=$ReaperPayload" `
+        -d "ReaperStartupMarker=$ReaperStartupMarker" `
         -d "DialogBmp=$Stage/installer-dialog.bmp" -d "BannerBmp=$Stage/installer-banner.bmp" `
         -pdb "$Stage/SONICATOR.wixpdb" `
         -o $Msi "$PSScriptRoot/Sonicator.wxs" "$Stage/Payload.wxs"

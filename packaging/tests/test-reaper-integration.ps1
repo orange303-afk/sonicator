@@ -19,9 +19,12 @@ function Check([string]$Name, [scriptblock]$Test) {
     try { & $Test; Write-Host "PASS: $Name" }
     catch { $script:Failures++; Write-Host "FAIL: $Name -- $($_.Exception.Message)" }
 }
-function Invoke-Integration([string]$Root, [string]$Action) {
+function Invoke-Integration([string]$Root, [string]$Action, [switch]$AddStartup, [string]$StartupMarker = '') {
     # The script runs in this process, so its failure is $? rather than $LASTEXITCODE.
-    $output = & $Script -Action $Action -ReaperRoot $Root -Source $Extension 2>&1
+    $args = @{ Action = $Action; ReaperRoot = $Root; Source = $Extension }
+    if ($AddStartup) { $args['AddStartup'] = $true }
+    if ($StartupMarker) { $args['StartupMarker'] = $StartupMarker }
+    $output = & $Script @args 2>&1
     if (!$?) { throw "$Action failed: $($output -join ' ')" }
     return ($output -join "`n")
 }
@@ -32,13 +35,33 @@ function New-Tree([string]$Name) {
 }
 $Cases = @()
 try {
-    Check 'a user startup script keeps its content and ending, and gets one backup' {
-        $reaper = New-Tree 'keep'
+    Check 'default install copies the extension without touching __startup.lua' {
+        $reaper = New-Tree 'default'
         $Cases += $reaper
         $original = "-- my own scripts`nreaper.ShowConsoleMsg('hi')`n"
         [IO.File]::WriteAllText("$reaper/Scripts/__startup.lua", $original, (New-Object Text.UTF8Encoding($false)))
         $result = Invoke-Integration $reaper 'Install'
-        if ($result -notmatch 'state=installed') { throw "unexpected output: $result" }
+        if ($result -notmatch 'state=installed block=skipped') { throw "unexpected output: $result" }
+        if ([IO.File]::ReadAllText("$reaper/Scripts/__startup.lua") -ne $original) { throw 'default install modified __startup.lua' }
+        if (Test-Path "$reaper/Scripts/__startup.lua.bak") { throw 'default install created a backup' }
+        if (!(Test-Path "$reaper/UserPlugins/reaper_reasonicator.dll" -PathType Leaf)) { throw 'the extension was not copied' }
+    }
+    Check 'missing StartupMarker leaves __startup.lua untouched' {
+        $reaper = New-Tree 'missing-marker'
+        $Cases += $reaper
+        $original = "-- keep`n"
+        [IO.File]::WriteAllText("$reaper/Scripts/__startup.lua", $original, (New-Object Text.UTF8Encoding($false)))
+        $result = Invoke-Integration $reaper 'Install' -StartupMarker (Join-Path $reaper 'does-not-exist.enabled')
+        if ($result -notmatch 'state=installed block=skipped') { throw "unexpected output: $result" }
+        if ([IO.File]::ReadAllText("$reaper/Scripts/__startup.lua") -ne $original) { throw '__startup.lua was modified' }
+    }
+    Check 'a user startup script keeps its content and ending, and gets one backup with -AddStartup' {
+        $reaper = New-Tree 'keep'
+        $Cases += $reaper
+        $original = "-- my own scripts`nreaper.ShowConsoleMsg('hi')`n"
+        [IO.File]::WriteAllText("$reaper/Scripts/__startup.lua", $original, (New-Object Text.UTF8Encoding($false)))
+        $result = Invoke-Integration $reaper 'Install' -AddStartup
+        if ($result -notmatch 'state=installed block=added') { throw "unexpected output: $result" }
         $text = [IO.File]::ReadAllText("$reaper/Scripts/__startup.lua")
         if (!$text.StartsWith($original)) { throw 'the original lines were not kept first' }
         if ($text -notmatch '(?m)^-- ReaSonicator startup begin') { throw 'the block is not on its own line' }
@@ -47,25 +70,40 @@ try {
         if ([IO.File]::ReadAllText("$reaper/Scripts/__startup.lua.bak") -ne $original) { throw 'the backup is not the original' }
         if (!(Test-Path "$reaper/UserPlugins/reaper_reasonicator.dll" -PathType Leaf)) { throw 'the extension was not copied' }
     }
-    Check 'installing twice adds one block and never a second backup' {
+    Check 'existing StartupMarker adds the block and installing twice keeps one block and one backup' {
         $reaper = New-Tree 'idempotent'
         $Cases += $reaper
         $original = "-- mine`r`n"
+        $marker = Join-Path (Split-Path $reaper) 'reaper-startup.enabled'
+        [IO.File]::WriteAllText($marker, 'enabled')
         [IO.File]::WriteAllText("$reaper/Scripts/__startup.lua", $original)
-        $null = Invoke-Integration $reaper 'Install'
+        $null = Invoke-Integration $reaper 'Install' -StartupMarker $marker
         $first = [IO.File]::ReadAllText("$reaper/Scripts/__startup.lua")
         [IO.File]::WriteAllText("$reaper/Scripts/__startup.lua.bak", "sentinel backup")
-        $second = Invoke-Integration $reaper 'Install'
+        $second = Invoke-Integration $reaper 'Install' -AddStartup
         if ($second -notmatch 'block=present') { throw "second install reported: $second" }
         if ([IO.File]::ReadAllText("$reaper/Scripts/__startup.lua") -ne $first) { throw 'the file changed on a repeat install' }
         if ([IO.File]::ReadAllText("$reaper/Scripts/__startup.lua.bak") -ne 'sentinel backup') { throw 'the existing backup was overwritten' }
+    }
+    Check 'RemoveStartup removes only the block and keeps the extension' {
+        $reaper = New-Tree 'remove-startup'
+        $Cases += $reaper
+        $original = "-- my own scripts`n"
+        [IO.File]::WriteAllText("$reaper/Scripts/__startup.lua", $original, (New-Object Text.UTF8Encoding($false)))
+        $null = Invoke-Integration $reaper 'Install' -AddStartup
+        $result = Invoke-Integration $reaper 'RemoveStartup'
+        if ($result -notmatch 'state=removed block') { throw "unexpected output: $result" }
+        if (!(Test-Path "$reaper/UserPlugins/reaper_reasonicator.dll" -PathType Leaf)) { throw 'RemoveStartup removed the extension DLL' }
+        if ([IO.File]::ReadAllText("$reaper/Scripts/__startup.lua") -ne $original) { throw 'the script was not restored' }
+        $again = Invoke-Integration $reaper 'RemoveStartup'
+        if ($again -notmatch 'state=not-installed') { throw "second RemoveStartup reported: $again" }
     }
     Check 'uninstall removes the copy and exactly the block' {
         $reaper = New-Tree 'uninstall'
         $Cases += $reaper
         $original = "-- my own scripts`nreaper.ShowConsoleMsg('hi')`n"
         [IO.File]::WriteAllText("$reaper/Scripts/__startup.lua", $original, (New-Object Text.UTF8Encoding($false)))
-        $null = Invoke-Integration $reaper 'Install'
+        $null = Invoke-Integration $reaper 'Install' -AddStartup
         $result = Invoke-Integration $reaper 'Uninstall'
         if ($result -notmatch 'state=removed dll,block') { throw "unexpected output: $result" }
         if ((Test-Path "$reaper/UserPlugins/reaper_reasonicator.dll")) { throw 'the extension copy survived uninstall' }
@@ -75,11 +113,11 @@ try {
         $again = Invoke-Integration $reaper 'Uninstall'
         if ($again -notmatch 'state=not-installed') { throw "second uninstall reported: $again" }
     }
-    Check 'a missing Scripts folder is created, and the block is removed with it' {
+    Check 'a missing Scripts folder is created with -AddStartup, and the block is removed with it' {
         $reaper = New-Tree 'noscripts'
         $Cases += $reaper
         Remove-Item "$reaper/Scripts" -Recurse -Force
-        $null = Invoke-Integration $reaper 'Install'
+        $null = Invoke-Integration $reaper 'Install' -AddStartup
         if (!(Test-Path "$reaper/Scripts/__startup.lua" -PathType Leaf)) { throw 'no startup script was created' }
         if (!(Test-Path "$reaper/UserPlugins/reaper_reasonicator.dll")) { throw 'no UserPlugins copy' }
         $null = Invoke-Integration $reaper 'Uninstall'
@@ -110,9 +148,11 @@ try {
         $before = Invoke-Integration $reaper 'Status'
         if ($before -notmatch 'reaper=True dll=False block=False') { throw "empty tree: $before" }
         $null = Invoke-Integration $reaper 'Install'
+        $mid = Invoke-Integration $reaper 'Status'
+        if ($mid -notmatch 'reaper=True dll=True block=False') { throw "default install tree: $mid" }
+        $null = Invoke-Integration $reaper 'Install' -AddStartup
         $after = Invoke-Integration $reaper 'Status'
         if ($after -notmatch 'reaper=True dll=True block=True') { throw "installed tree: $after" }
-        if (Test-Path "$reaper/Scripts/__startup.lua.bak") { throw 'status created a backup' }
     }
 } finally {
     foreach ($case in $Cases) { if (Test-Path $case) { Remove-Item (Split-Path $case) -Recurse -Force } }

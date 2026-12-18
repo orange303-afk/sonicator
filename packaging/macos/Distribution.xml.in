@@ -9,7 +9,9 @@
     <line choice="app"/>
     <line choice="vst3"/>
     <line choice="au"/>
-    <line choice="reaper"/>
+    <line choice="reaper">
+      <line choice="reaper-startup"/>
+    </line>
   </choices-outline>
   <choice id="app" title="SONICATOR application" start_selected="true" description="Standalone library browser in Applications.">
     <pkg-ref id="com.sonicator.installer.app"/>
@@ -20,11 +22,15 @@
   <choice id="au" title="Audio Unit plugin" start_selected="true" description="SONICATOR for Logic and other Audio Unit hosts.">
     <pkg-ref id="com.sonicator.installer.au"/>
   </choice>
-  <choice id="reaper" title="ReaSonicator for REAPER" start_selected="true" description="The SONICATOR browser docked into REAPER. Connects to the REAPER of the logged-in user.">
+  <choice id="reaper" title="ReaSonicator for REAPER" start_selected="true" description="The SONICATOR browser docked into REAPER. Connects to the REAPER of the logged-in user (open from the Action List).">
     <pkg-ref id="com.sonicator.installer.reaper"/>
+  </choice>
+  <choice id="reaper-startup" title="Open automatically when REAPER starts" start_selected="false" start_enabled="choices.reaper.selected" enabled="choices.reaper.selected" description="Adds a marked block to REAPER's Scripts/__startup.lua so the browser opens automatically with REAPER.">
+    <pkg-ref id="com.sonicator.installer.reaper-startup"/>
   </choice>
   <pkg-ref id="com.sonicator.installer.app" version="@VERSION@" onConclusion="none">app.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.vst3" version="@VERSION@" onConclusion="none">vst3.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.au" version="@VERSION@" onConclusion="none">au.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.reaper" version="@VERSION@" onConclusion="none">reaper.pkg</pkg-ref>
+  <pkg-ref id="com.sonicator.installer.reaper-startup" version="@VERSION@" onConclusion="none">reaper-startup.pkg</pkg-ref>
 </installer-gui-script>

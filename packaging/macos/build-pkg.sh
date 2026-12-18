@@ -139,6 +139,13 @@ chmod 755 "$stage/reaper/scripts/postinstall"
 /usr/bin/pkgbuild --root "$stage/reaper/root" --scripts "$stage/reaper/scripts" \
     --identifier "com.sonicator.installer.reaper" --version "$version" \
     --install-location / --ownership recommended "$stage/packages/reaper.pkg"
+mkdir -p "$stage/reaper-startup/scripts"
+/bin/cp "$here/postinstall" "$stage/reaper-startup/scripts/postinstall"
+printf '%s\n' 'reaper-startup' > "$stage/reaper-startup/scripts/component"
+chmod 755 "$stage/reaper-startup/scripts/postinstall"
+/usr/bin/pkgbuild --nopayload --scripts "$stage/reaper-startup/scripts" \
+    --identifier "com.sonicator.installer.reaper-startup" --version "$version" \
+    --install-location / "$stage/packages/reaper-startup.pkg"
 sed -e "s/@VERSION@/$version/g" -e "s/@MIN_OS@/$min_os/g" -e "s/@HOST_ARCHS@/$host_archs/g" \
     "$here/Distribution.xml.in" > "$stage/Distribution.xml"
 mkdir -p "$output"

@@ -276,6 +276,12 @@ class WindowsReaperFeatureTests(unittest.TestCase):
         self.assertEqual(feature.attrib.get("Level"), "1")
         self.assertEqual(feature.attrib.get("AllowAdvertise"), "no")
         self.assertEqual(feature.find("w:ComponentGroupRef", self.ns).attrib["Id"], "ReaperPayload")
+        startup = feature.find("w:Feature[@Id='ReaperStartupFeature']", self.ns)
+        self.assertIsNotNone(startup)
+        self.assertEqual(startup.attrib.get("Level"), "1000")
+        self.assertEqual(startup.attrib.get("AllowAdvertise"), "no")
+        marker = startup.find("w:Component[@Id='ReaperStartupMarker']", self.ns)
+        self.assertIsNotNone(marker)
 
     def test_feature_is_compiled_in_only_with_its_payload(self):
         # Caught: a package built without the extension that still shows the feature in the feature
@@ -286,6 +292,7 @@ class WindowsReaperFeatureTests(unittest.TestCase):
         builder = (ROOT / "packaging/windows/build-msi.ps1").read_text(encoding="utf-8")
         self.assertIn("$ReaperPayload = if ($ReaperDll) { 1 } else { 0 }", builder)
         self.assertIn('-d "ReaperPayload=$ReaperPayload"', builder)
+        self.assertIn('-d "ReaperStartupMarker=$ReaperStartupMarker"', builder)
         # The exit dialog names the README only when the README ships.
         self.assertIn("REAPER\\README.txt", package)
 
@@ -300,6 +307,7 @@ class WindowsReaperFeatureTests(unittest.TestCase):
             self.assertEqual(action.attrib["DllEntry"], "WixQuietExec")
         command = self.tree.find(".//w:SetProperty[@Id='InstallReaperIntegration']", self.ns)
         self.assertIn("-Action Install", command.attrib["Value"])
+        self.assertIn("-StartupMarker", command.attrib["Value"])
         self.assertIn("reaper-integration.ps1", command.attrib["Value"])
 
     def test_uninstall_disowns_the_copy_only_on_a_full_uninstall(self):

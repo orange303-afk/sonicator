@@ -40,14 +40,19 @@ function Assert-Features([bool]$Application, [bool]$Vst3, [bool]$Reaper) {
 $UserReaper = "$env:APPDATA/REAPER"
 $UserStartup = "$UserReaper/Scripts/__startup.lua"
 $OwnStartupLine = '-- the user owns this line'
-function Assert-ReaperConnected {
+function Assert-ReaperConnected([bool]$ExpectStartup = $false) {
     if (!(Test-Path "$UserReaper/UserPlugins/reaper_reasonicator.dll" -PathType Leaf)) {
         throw 'The installer did not connect the extension to REAPER'
     }
     $Text = Get-Content $UserStartup -Raw
-    if (($Text -split 'ReaSonicator startup begin').Count -ne 2) { throw 'The startup block is not present exactly once' }
+    $Count = ($Text -split 'ReaSonicator startup begin').Count - 1
+    if ($ExpectStartup) {
+        if ($Count -ne 1) { throw 'The startup block is not present exactly once' }
+        if (!(Test-Path "$UserStartup.bak" -PathType Leaf)) { throw 'The first change left no backup of the startup script' }
+    } else {
+        if ($Count -ne 0) { throw 'The default install unexpectedly added the startup block' }
+    }
     if (!$Text.Contains($OwnStartupLine)) { throw 'The installer rewrote the user startup script' }
-    if (!(Test-Path "$UserStartup.bak" -PathType Leaf)) { throw 'The first change left no backup of the startup script' }
 }
 function Assert-ReaperDisconnected {
     if (Test-Path "$UserReaper/UserPlugins/reaper_reasonicator.dll") { throw 'The extension copy survived uninstall' }
@@ -209,13 +214,24 @@ public static class SonicatorIconProbe {
         Invoke-Msi -Arguments @('/i', "`"$Msi`"", "ADDLOCAL=$Feature")
         Assert-Features ($Feature -eq 'AppFeature') ($Feature -eq 'Vst3Feature') ($Feature -eq 'ReaperFeature')
         # Only the extension feature carries the connection; the other two must leave REAPER alone.
-        if ($Feature -eq 'ReaperFeature') { Assert-ReaperConnected } else { Assert-ReaperDisconnected }
+        if ($Feature -eq 'ReaperFeature') { Assert-ReaperConnected $false } else { Assert-ReaperDisconnected }
         Assert-UserData
         Invoke-Msi -Arguments @('/x', "`"$Msi`"")
         Assert-Features $false $false $false
         Assert-ReaperDisconnected
         Assert-UserData
     }
+    $ActiveMsi = $Msi
+    Invoke-Msi -Arguments @('/i', "`"$Msi`"", 'ADDLOCAL=ReaperFeature,ReaperStartupFeature')
+    Assert-Features $false $false $true
+    Assert-ReaperConnected $true
+    Invoke-Msi -Arguments @('/fvomus', "`"$Msi`"")
+    Assert-ReaperConnected $true
+    Assert-UserData
+    Invoke-Msi -Arguments @('/x', "`"$Msi`"")
+    Assert-Features $false $false $false
+    Assert-ReaperDisconnected
+    Assert-UserData
     Write-Host 'PASS: installed window, pluginval, repair, major upgrade, feature selections, REAPER connection, uninstall and user-data preservation'
 } finally {
     # Only our MSI's registered product; never recursively delete Program Files or user media.

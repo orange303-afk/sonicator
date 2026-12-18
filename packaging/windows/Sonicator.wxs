@@ -51,9 +51,18 @@
     </Feature>
 <?if $(var.ReaperPayload) = 1 ?>
     <Feature Id="ReaperFeature" Title="ReaSonicator for REAPER"
-             Description="The SONICATOR browser docked into REAPER. Connects to REAPER on your account."
+             Description="The SONICATOR browser docked into REAPER. Connects to REAPER on your account (open from Extensions or the Action List)."
              Level="1" AllowAdvertise="no">
       <ComponentGroupRef Id="ReaperPayload"/>
+      <Feature Id="ReaperStartupFeature" Title="Open automatically when REAPER starts"
+               Description="Adds a marked block to REAPER's Scripts\__startup.lua so the browser opens automatically with REAPER."
+               Level="1000" AllowAdvertise="no">
+        <Component Id="ReaperStartupMarker" Directory="REAPERFOLDER"
+                   Guid="6F6B35D1-4A74-4E53-9C84-49C6F8C9B7D2" Bitness="always64">
+          <File Id="ReaperStartupMarkerFile" Source="$(var.ReaperStartupMarker)"
+                Name="reaper-startup.enabled" KeyPath="yes"/>
+        </Component>
+      </Feature>
     </Feature>
     <!-- ReaSonicator lives in the user's own %APPDATA%\REAPER, so the copy is a deferred action that
          impersonates the installing user: a per-machine MSI runs its actions as SYSTEM otherwise, and
@@ -69,7 +78,7 @@
          Installer formatted strings consume braces, so the block arrived as "if (...) & '...'".
          A package installed without this feature has no script on disk and does nothing. -->
     <SetProperty Id="InstallReaperIntegration"
-                 Value="&quot;[System64Folder]cmd.exe&quot; /c if exist &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; &quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Install -Source &quot;[INSTALLFOLDER]REAPER\reaper_reasonicator.dll&quot;"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c if exist &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; &quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]REAPER\reaper-integration.ps1&quot; -Action Install -Source &quot;[INSTALLFOLDER]REAPER\reaper_reasonicator.dll&quot; -StartupMarker &quot;[INSTALLFOLDER]REAPER\reaper-startup.enabled&quot;"
                  Before="InstallReaperIntegration" Sequence="execute"/>
     <CustomAction Id="InstallReaperIntegration" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="yes" Return="ignore"/>
