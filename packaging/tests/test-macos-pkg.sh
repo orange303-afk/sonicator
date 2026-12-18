@@ -38,6 +38,10 @@ assert set(choices) == {"app", "vst3", "au", "reaper", "reaper-startup"}
 for cid in ("app", "vst3", "au", "reaper"):
     assert choices[cid].attrib["start_selected"] == "true"
 assert choices["reaper-startup"].attrib["start_selected"] == "false"
+# Keep reaper-startup a sibling of reaper: nesting it makes Apple Installer abort with an infinite
+# loop between start_* attributes and mixed state, skipping reaper.pkg during CLI installs.
+for line in distribution.findall("choices-outline/line"):
+    assert len(line.findall("line")) == 0, f"Unexpected nested choice under {line.attrib.get('choice')}"
 allowed = distribution.find("allowed-os-versions/os-version")
 assert allowed is not None and allowed.attrib["min"] == min_os, allowed
 options = distribution.find("options")

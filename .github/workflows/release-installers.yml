@@ -166,10 +166,15 @@ jobs:
           sh "$PAYLOAD/reaper-integration.sh" --install --reaper-root "$FAKE" \
             --source "$PAYLOAD/reaper_reasonicator.dylib" | tee "validation/reasonicator-install.txt"
           test -f "$FAKE/UserPlugins/reaper_reasonicator.dylib"
+          # Default install must leave __startup.lua untouched (auto-open is opt-in).
+          ! grep -q -e 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua"
+          grep -q 'the user own line' "$FAKE/Scripts/__startup.lua"
+          sh "$PAYLOAD/reaper-integration.sh" --install --with-startup --reaper-root "$FAKE" \
+            --source "$PAYLOAD/reaper_reasonicator.dylib" | tee -a "validation/reasonicator-install.txt"
           grep -q -e 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua"
           grep -q 'the user own line' "$FAKE/Scripts/__startup.lua"
           test -f "$FAKE/Scripts/__startup.lua.bak"
-          sh "$PAYLOAD/reaper-integration.sh" --install --reaper-root "$FAKE" \
+          sh "$PAYLOAD/reaper-integration.sh" --install --with-startup --reaper-root "$FAKE" \
             --source "$PAYLOAD/reaper_reasonicator.dylib"
           test "$(grep -c -e 'ReaSonicator startup begin' "$FAKE/Scripts/__startup.lua")" -eq 1
           # dlopen the copy REAPER would load, from outside the build tree: the clean-machine case.
