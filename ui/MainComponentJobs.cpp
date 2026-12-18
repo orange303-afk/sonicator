@@ -164,7 +164,9 @@ void MainComponent::showAutoTagDialog(AutoTagResult result)
     auto* dialog = new AutoTagDialog(std::move(result), *autoTag,
         [safe = juce::Component::SafePointer<MainComponent>(this)]
         {
-            if (safe != nullptr) safe->reloadLibrary();
+            if (safe == nullptr) return;
+            safe->reloadLibrary();
+            safe->requestContributionUpload(false);
         },
         [safe = juce::Component::SafePointer<MainComponent>(this)](const juce::File& file)
         {

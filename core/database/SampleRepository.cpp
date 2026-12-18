@@ -1869,6 +1869,10 @@ void SampleRepository::suppressTag(int64_t sampleId, int64_t tagId)
 {
     tagsRepo.suppressTag(sampleId, tagId);
 }
+void SampleRepository::suppressTagLabel(int64_t sampleId, const juce::String& label)
+{
+    tagsRepo.suppressTagLabel(sampleId, label);
+}
 juce::StringArray SampleRepository::confirmedTagNames(int64_t sampleId) const
 {
     return tagsRepo.confirmedTagNames(sampleId);
@@ -1876,6 +1880,10 @@ juce::StringArray SampleRepository::confirmedTagNames(int64_t sampleId) const
 std::vector<int64_t> SampleRepository::suppressedTagIds(int64_t sampleId) const
 {
     return tagsRepo.suppressedTagIds(sampleId);
+}
+juce::StringArray SampleRepository::suppressedTagLabels(int64_t sampleId) const
+{
+    return tagsRepo.suppressedTagLabels(sampleId);
 }
 int SampleRepository::assignTag(const std::vector<int64_t>& sampleIds, int64_t tagId)
 {

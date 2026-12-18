@@ -748,6 +748,16 @@ std::vector<AdaptiveClassifier::Prediction> AdaptiveClassifier::predictTagsV2(
             std::vector<float> standardisedPrototype;
             if (! impl->learning.standardise(p.featuresV2, standardisedPrototype)) continue;
             if (standardisedPrototype.size() != standardisedQuery.size()) continue;
+            bool same = true;
+            for (size_t i = 0; i < standardisedQuery.size(); ++i)
+            {
+                if (std::abs(standardisedQuery[i] - standardisedPrototype[i]) > 1e-6f)
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) continue;
             const float sim = computeCosineSimilarity(standardisedQuery, standardisedPrototype);
             if (sim <= 0.0f) continue;
             for (const auto& tag : p.confirmedTags)

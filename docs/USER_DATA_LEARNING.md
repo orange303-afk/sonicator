@@ -26,6 +26,30 @@ with the model's probability: both are mapped to the precision they actually car
 history the shared model answers alone. Tags are ranked up to three per sample and enter the normal
 AutoTag review; only checked proposals are applied and learned.
 
+### AutoTag tag-choice learning
+
+- **Label-level suppressions without a schema bump.** Rejecting a model-proposed label that does
+  not yet exist as a catalog tag (e.g., `Brass` before first use) records it in the additive
+  `ml_tag_label_suppressions(sample_id, label COLLATE NOCASE, created_at)` table instead of
+  creating an unwanted tag. The catalog schema remains 22; read paths check `sqlite_master` first
+  so older read-only catalogs work unchanged. Confirming that tag later clears the label
+  suppression in the same transaction.
+- **Rejection-only apply.** Unchecking pre-checked model suggestions in the AutoTag review keeps
+  Apply enabled as **Apply rejections** so rejections are recorded even when no new tags are
+  selected.
+- **Local choice ranking and self-match exclusion.** `AdaptiveClassifier::predictTagsV2` skips
+  exact self-match prototypes (within `1e-6` per standardised dimension), matching
+  `predictTypeWithSchema`. In `AutoTagService::prepare`, personal confirmed sources (`local_tag`,
+  `user_adaptive`) rank ahead of non-local guesses (`global_model`, `shared_tag`) so learned user
+  choices become the pre-checked primary option and competing wrong global guesses drop to
+  unselected alternatives.
+- **Evidence hygiene and upload trigger.** `AutoTagService::apply` builds `appliedIds` strictly
+  from pairs that actually succeeded (preventing files rejected during revalidation from writing
+  feedback), records `ml_tag_evidence` in the single-pair retry path as well, and updates the
+  in-memory prototype with the refreshed schema-2 vector and confirmed tag evidence. After apply
+  finishes in the standalone app, `MainComponent::showAutoTagDialog` calls
+  `requestContributionUpload(false)` so opt-in installs queue the updated feedback promptly.
+
 ## The artifact
 
 `resources/ml/learning_model.json`, schema `learning_model.v1`:

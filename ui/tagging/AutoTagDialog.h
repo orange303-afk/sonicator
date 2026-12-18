@@ -78,6 +78,8 @@ private:
     void beginApply();
     void finishApply();
     void previewProposal(int row);
+    void collectApplySets(std::vector<AutoTagProposal>& chosen,
+                          std::vector<AutoTagProposal>& rejected) const;
     void updateSelectionLabel();
     void closeDialog();
     void timerCallback() override;

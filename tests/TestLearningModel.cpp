@@ -163,6 +163,24 @@ TEST_CASE("Shared and local tag evidence publish only calibrated suggestions", "
     CHECK(foundLocal);
 }
 
+TEST_CASE("predictTagsV2 excludes exact self-match prototypes", "[ml][adaptive][learning]")
+{
+    AdaptiveClassifier classifier;
+    REQUIRE(classifier.loadLearningModel(learningJson(R"([])", R"([])", localRules)));
+
+    std::vector<float> v1(14, 0.5f);
+    const auto exact = unitVector(1.0f, 0.0f);
+    classifier.updatePrototype(21, {}, { "Warm" }, v1, exact, false, { "Warm" }, "hash-w1");
+    classifier.updatePrototype(22, {}, { "Warm" }, v1, exact, false, { "Warm" }, "hash-w2");
+
+    CHECK(classifier.predictTagsV2(exact, 3).empty());
+
+    const auto distinct = classifier.predictTagsV2(unitVector(0.99f, 0.01f), 3);
+    REQUIRE_FALSE(distinct.empty());
+    CHECK(distinct[0].label == "Warm");
+    CHECK(distinct[0].source == "local_tag");
+}
+
 TEST_CASE("The shipped learning artifact loads next to the type model", "[ml][learning]")
 {
     const juce::File resources(SONICATOR_RESOURCE_DIR);

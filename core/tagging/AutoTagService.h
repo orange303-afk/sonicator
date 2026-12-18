@@ -23,7 +23,7 @@ struct AutoTagResult
 };
 struct AutoTagApplyResult
 {
-    int applied = 0, rejected = 0, errors = 0;
+    int applied = 0, suppressed = 0, rejected = 0, errors = 0;
     bool cancelled = false;
     juce::String message;
 };

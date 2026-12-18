@@ -637,6 +637,45 @@ TEST_CASE("AutoTag dialog virtualizes proposals and honours include toggles", "[
     table->getModel()->cellClicked(0, 1, click);
     REQUIRE(apply->isEnabled()); // already-assigned rows cannot be re-enabled
 }
+TEST_CASE("AutoTag dialog allows applying rejected model suggestions", "[ui][autotag]")
+{
+    TestDirectory t; Database db(t.dir.getChildFile("dialog-rejections.sqlite"));
+    SampleRepository repo(db); repo.createTables();
+    AutoTagService service(repo);
+    AutoTagResult result;
+    result.checked = 1; result.newAssignments = 1;
+    result.scope = "selected files";
+    AutoTagProposal modelProp;
+    modelProp.sampleId = 1; modelProp.filePath = "/lib/brass.wav"; modelProp.fileName = "brass.wav";
+    modelProp.canonicalType = "Brass"; modelProp.tagId = 0;
+    modelProp.suggestedByModel = true; modelProp.initiallyIncluded = true; modelProp.included = true;
+    result.proposals = { modelProp };
+    AutoTagDialog dialog(std::move(result), service, [] {});
+    std::function<juce::Component*(juce::Component&)> find = [&](juce::Component& parent) -> juce::Component*
+    {
+        if (parent.getComponentID() == "autoTagProposals") return &parent;
+        for (auto* child : parent.getChildren())
+            if (auto* found = find(*child)) return found;
+        return nullptr;
+    };
+    auto* table = dynamic_cast<juce::TableListBox*>(find(dialog));
+    REQUIRE(table != nullptr);
+    auto* apply = dynamic_cast<juce::Button*>(dialog.findChildWithID("autoTagApply"));
+    auto* selected = dynamic_cast<juce::Label*>(dialog.findChildWithID("autoTagSelectedLabel"));
+    REQUIRE(apply != nullptr);
+    REQUIRE(selected != nullptr);
+    REQUIRE(apply->isEnabled());
+    CHECK(apply->getButtonText() == "Apply selected");
+
+    const auto now = juce::Time::getCurrentTime();
+    juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(), { 2.0f, 2.0f },
+        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 1.0f, 0, 0, 0, 0,
+        &dialog, &dialog, now, { 2.0f, 2.0f }, now, 1, false);
+    table->getModel()->cellClicked(0, 1, click);
+    REQUIRE(apply->isEnabled());
+    CHECK(apply->getButtonText() == "Apply rejections");
+    CHECK(selected->getText().containsIgnoreCase("rejected"));
+}
 TEST_CASE("AutoTag dialog groups several proposals into one file row", "[ui][autotag]")
 {
     TestDirectory t; Database db(t.dir.getChildFile("dialog-groups.sqlite"));

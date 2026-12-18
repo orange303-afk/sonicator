@@ -347,8 +347,10 @@ public:
     void recordTagEvidence(int64_t sampleId, int64_t tagId, bool confirmed);
     void recordTagEvidence(const std::vector<int64_t>& sampleIds, int64_t tagId, bool confirmed);
     void suppressTag(int64_t sampleId, int64_t tagId);
+    void suppressTagLabel(int64_t sampleId, const juce::String& label);
     juce::StringArray confirmedTagNames(int64_t sampleId) const;
     std::vector<int64_t> suppressedTagIds(int64_t sampleId) const;
+    juce::StringArray suppressedTagLabels(int64_t sampleId) const;
     std::vector<FeedbackRecord> allFeedback() const;
     // One row of the feedback table for a sample. sample_id is the primary key, so this is a point
     // lookup: per-sample loops must use it instead of scanning allFeedback() once per id, which

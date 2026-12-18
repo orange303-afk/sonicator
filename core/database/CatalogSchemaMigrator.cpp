@@ -182,6 +182,10 @@ void CatalogSchemaMigrator::createTables()
             "sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,"
             "tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,"
             "created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sample_id, tag_id)) WITHOUT ROWID;"
+            "CREATE TABLE IF NOT EXISTS ml_tag_label_suppressions ("
+            "sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,"
+            "label TEXT NOT NULL COLLATE NOCASE,"
+            "created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sample_id, label)) WITHOUT ROWID;"
             "CREATE TABLE IF NOT EXISTS contribution_state ("
             "key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;");
         detail::exec(handle,

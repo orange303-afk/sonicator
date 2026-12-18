@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include "core/database/CatalogDbInternal.h"
 #include "core/tagging/AutoTagService.h"
 #include "core/smart/AcousticClassifierService.h"
 #include "TestHelpers.h"
@@ -176,6 +177,8 @@ TEST_CASE("AutoTag revalidates changed files and deleted tags before applying", 
         REQUIRE(service.applyResult().rejected == 1);
         REQUIRE(service.applyResult().applied == 0);
         REQUIRE(f.repo->tagsForSample(kick).empty());
+        REQUIRE(f.repo->confirmedTagNames(kick).isEmpty());
+        REQUIRE_FALSE(f.repo->feedbackFor(kick).has_value());
     }
     {
         AutoFixture f;
@@ -418,6 +421,249 @@ TEST_CASE("AutoTag proposes multi-choice global model tags, creates missing tags
     REQUIRE(fb.has_value());
     CHECK(fb->featureSchema == 2);
     CHECK(fb->featuresV2.size() == 84);
+
+    adaptive.clear();
+}
+
+TEST_CASE("AutoTag learns from user tag choices and ranks learned choice above wrong global guess",
+          "[autotag][service][ml][learning]")
+{
+    const juce::String twoClassGlobalModel = R"({
+      "schema": "model.v1",
+      "featureSchema": 2,
+      "generatedAt": "2026-12-01T00:00:00.000Z",
+      "featureIndices": [0, 1],
+      "mu": [0.0, 0.0],
+      "sd": [1.0, 1.0],
+      "model": {
+        "kind": "M2",
+        "labels": ["kick", "bass"],
+        "W": [[2.0, 0.0], [1.4, 0.0]],
+        "b": [0.0, 0.0],
+        "temperature": 1.0
+      },
+      "similarityMap": [[0.0, 0.0], [0.5, 0.72], [1.0, 0.96]],
+      "groups": { "kick": "percussion", "bass": "bass" },
+      "datasets": []
+    })";
+
+    const juce::String learningModel = R"({
+      "schema": "learning_model.v1",
+      "featureSchema": 2,
+      "generatedAt": "2026-12-01T00:00:00.000Z",
+      "tier": "internal",
+      "featureIndices": [0, 1],
+      "mu": [0.0, 0.0],
+      "sd": [1.0, 1.0],
+      "tagModel": {
+        "labels": [],
+        "W": [],
+        "b": [],
+        "temperature": 1.0,
+        "similarityMap": [[0.0, 0.0], [1.0, 1.0]]
+      },
+      "local": {
+        "typeMap": [[0.0, 0.0], [1.0, 1.0]],
+        "tagMap": [[0.0, 0.0], [1.0, 1.0]],
+        "minimumGroups": 2,
+        "minimumExamples": 3,
+        "strongGlobal": 0.8,
+        "overrideFloor": 0.8,
+        "strongOverrideFloor": 0.9,
+        "tagAcceptThreshold": 0.5
+      }
+    })";
+
+    AutoFixture f;
+    auto addWithV2 = [&](const juce::String& rel, float x, float y)
+    {
+        const auto id = f.add(rel);
+        std::vector<float> v(84, 0.0f);
+        v[0] = x;
+        v[1] = y;
+        MlFeedbackRepository::SampleVector sv;
+        sv.sampleId = id;
+        sv.fileHash = "hash-" + rel;
+        sv.featureVersion = 2;
+        sv.inBandShare = 1.0f;
+        sv.values = v;
+        f.repo->storeSampleVector(sv);
+        return id;
+    };
+
+    const auto train1 = addWithV2("Samples/u_01.wav", 0.99f, 0.01f);
+    const auto train2 = addWithV2("Samples/u_02.wav", 0.98f, 0.02f);
+    const auto train3 = addWithV2("Samples/u_03.wav", 0.97f, 0.03f);
+    const auto unseen = addWithV2("Samples/u_04.wav", 1.00f, 0.00f);
+
+    const auto kickTagId = f.tag("Kick");
+    const auto bassTagId = f.tag("Bass");
+    REQUIRE(kickTagId > 0);
+    REQUIRE(bassTagId > 0);
+
+    auto& adaptive = AcousticClassifierService::getSharedAdaptiveClassifier();
+    adaptive.clear();
+    REQUIRE(adaptive.loadGlobalModel(twoClassGlobalModel));
+    REQUIRE(adaptive.loadLearningModel(learningModel));
+
+    for (const auto id : { train1, train2, train3 })
+    {
+        AutoTagService service(*f.repo);
+        REQUIRE(service.startSelected({ id }));
+        REQUIRE(service.waitUntilFinished(20000));
+        AutoTagResult prepared;
+        REQUIRE(service.takeResult(prepared));
+
+        const AutoTagProposal* kickProp = nullptr;
+        const AutoTagProposal* bassProp = nullptr;
+        for (const auto& p : prepared.proposals)
+        {
+            if (p.canonicalType == "Kick") kickProp = &p;
+            if (p.canonicalType == "Bass") bassProp = &p;
+        }
+        REQUIRE(kickProp != nullptr);
+        REQUIRE(bassProp != nullptr);
+        CHECK(kickProp->included);
+        CHECK_FALSE(bassProp->included);
+
+        // User chooses Bass and rejects Kick.
+        REQUIRE(service.startApply({ *bassProp }, { *kickProp }));
+        REQUIRE(service.waitUntilFinished(20000));
+        const auto res = service.applyResult();
+        REQUIRE(res.applied == 1);
+        REQUIRE(res.suppressed == 1);
+        REQUIRE(res.errors == 0);
+
+        CHECK(f.repo->confirmedTagNames(id).contains("Bass"));
+        const auto suppressed = f.repo->suppressedTagIds(id);
+        CHECK(std::find(suppressed.begin(), suppressed.end(), kickTagId) != suppressed.end());
+
+        const auto fb = f.repo->feedbackFor(id);
+        REQUIRE(fb.has_value());
+        CHECK(fb->featureSchema == 2);
+        CHECK(fb->tagsConfirmed);
+        CHECK(fb->confirmedTags.contains("Bass"));
+        CHECK(fb->tags.contains("Bass"));
+        {
+            std::lock_guard lock(detail::DatabaseAccess::mutex(*f.db));
+            detail::Statement s(detail::DatabaseAccess::handle(*f.db),
+                "SELECT origin FROM ml_feedback_samples WHERE sample_id=?");
+            s.integer(1, id);
+            REQUIRE(s.step());
+            CHECK(s.text(0) == "approved");
+        }
+    }
+
+    auto verifyUnseenRanksBassFirst = [&]
+    {
+        AutoTagService service(*f.repo);
+        REQUIRE(service.startSelected({ unseen }));
+        REQUIRE(service.waitUntilFinished(20000));
+        AutoTagResult prepared;
+        REQUIRE(service.takeResult(prepared));
+        REQUIRE(prepared.proposals.size() >= 2);
+        CHECK(prepared.proposals[0].canonicalType == "Bass");
+        CHECK(prepared.proposals[0].source == "local_tag");
+        CHECK(prepared.proposals[0].included);
+
+        const AutoTagProposal* kickProp = nullptr;
+        for (const auto& p : prepared.proposals)
+            if (p.canonicalType == "Kick") kickProp = &p;
+        REQUIRE(kickProp != nullptr);
+        CHECK(kickProp->source == "global_model");
+        CHECK_FALSE(kickProp->included);
+    };
+
+    verifyUnseenRanksBassFirst();
+
+    // Simulate restart by clearing the shared classifier and reloading from disk/repository.
+    adaptive.clear();
+    REQUIRE(adaptive.loadGlobalModel(twoClassGlobalModel));
+    REQUIRE(adaptive.loadLearningModel(learningModel));
+    adaptive.loadFromRepository(*f.repo);
+    verifyUnseenRanksBassFirst();
+
+    adaptive.clear();
+}
+
+TEST_CASE("Rejecting an uncreated model tag suppresses it without creating the tag",
+          "[autotag][service][ml][learning]")
+{
+    const juce::String twoClassGlobalModel = R"({
+      "schema": "model.v1",
+      "featureSchema": 2,
+      "generatedAt": "2026-12-01T00:00:00.000Z",
+      "featureIndices": [0, 1],
+      "mu": [0.0, 0.0],
+      "sd": [1.0, 1.0],
+      "model": {
+        "kind": "M2",
+        "labels": ["brass", "kick"],
+        "W": [[2.0, 0.0], [1.4, 0.0]],
+        "b": [0.0, 0.0],
+        "temperature": 1.0
+      },
+      "similarityMap": [[0.0, 0.0], [0.5, 0.72], [1.0, 0.96]],
+      "groups": { "brass": "melodic", "kick": "percussion" },
+      "datasets": []
+    })";
+
+    AutoFixture f;
+    const auto id = f.add("Samples/mystery_01.wav");
+    std::vector<float> cachedV2(84, 0.0f);
+    cachedV2[0] = 1.0f;
+    MlFeedbackRepository::SampleVector sv;
+    sv.sampleId = id;
+    sv.fileHash = "hash-Samples/mystery_01.wav";
+    sv.featureVersion = 2;
+    sv.inBandShare = 1.0f;
+    sv.values = cachedV2;
+    f.repo->storeSampleVector(sv);
+
+    auto& adaptive = AcousticClassifierService::getSharedAdaptiveClassifier();
+    adaptive.clear();
+    REQUIRE(adaptive.loadGlobalModel(twoClassGlobalModel));
+
+    AutoTagService service(*f.repo);
+    REQUIRE(service.startSelected({ id }));
+    REQUIRE(service.waitUntilFinished(20000));
+    AutoTagResult prepared;
+    REQUIRE(service.takeResult(prepared));
+
+    const AutoTagProposal* brassProp = nullptr;
+    for (const auto& p : prepared.proposals)
+        if (p.canonicalType == "Brass") brassProp = &p;
+    REQUIRE(brassProp != nullptr);
+    CHECK(brassProp->suggestedByModel);
+    CHECK(brassProp->tagId == 0);
+    CHECK(brassProp->included);
+
+    REQUIRE(service.startApply({}, { *brassProp }));
+    REQUIRE(service.waitUntilFinished(20000));
+    const auto applyRes = service.applyResult();
+    REQUIRE(applyRes.applied == 0);
+    REQUIRE(applyRes.suppressed == 1);
+    REQUIRE(applyRes.errors == 0);
+    CHECK(applyRes.message.containsIgnoreCase("rejected"));
+    CHECK(f.tag("Brass") == 0);
+    CHECK(f.repo->suppressedTagLabels(id).contains("Brass"));
+
+    // Next AutoTag run omits the suppressed uncreated label.
+    AutoTagService second(*f.repo);
+    REQUIRE(second.startSelected({ id }));
+    REQUIRE(second.waitUntilFinished(20000));
+    AutoTagResult rePrepared;
+    REQUIRE(second.takeResult(rePrepared));
+    bool brassReProposed = false;
+    for (const auto& p : rePrepared.proposals)
+        if (p.canonicalType == "Brass") brassReProposed = true;
+    CHECK_FALSE(brassReProposed);
+
+    // Later creating and confirming the tag clears the label suppression.
+    const auto brassId = f.repo->createTag("Brass", 0xff4fb8c8);
+    REQUIRE(brassId > 0);
+    f.repo->recordTagEvidence(id, brassId, true);
+    CHECK(f.repo->suppressedTagLabels(id).isEmpty());
 
     adaptive.clear();
 }

@@ -7,6 +7,23 @@
 
 namespace sonicator {
 
+namespace {
+
+constexpr const char* tagLabelSuppressionsSchemaSql =
+    "CREATE TABLE IF NOT EXISTS ml_tag_label_suppressions ("
+    "sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,"
+    "label TEXT NOT NULL COLLATE NOCASE,"
+    "created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sample_id, label)) WITHOUT ROWID;";
+
+bool hasTagLabelSuppressionsTableLocked(sqlite3* handle)
+{
+    detail::Statement s(handle,
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ml_tag_label_suppressions'");
+    return s.step();
+}
+
+} // namespace
+
 std::vector<Tag> TagRepository::tags() const
 {
     std::lock_guard lock(detail::DatabaseAccess::mutex(db));
@@ -178,12 +195,16 @@ void TagRepository::recordTagEvidence(const std::vector<int64_t>& sampleIds, int
     detail::exec(handle, "BEGIN IMMEDIATE;");
     try
     {
-        detail::Statement exists(handle, "SELECT 1 FROM tags WHERE id=?");
-        exists.integer(1, tagId);
-        if (! exists.step())
+        juce::String tagName;
         {
-            detail::exec(handle, "ROLLBACK;");
-            return;
+            detail::Statement exists(handle, "SELECT name FROM tags WHERE id=?");
+            exists.integer(1, tagId);
+            if (! exists.step())
+            {
+                detail::exec(handle, "ROLLBACK;");
+                return;
+            }
+            tagName = exists.text(0);
         }
         detail::Statement link(handle, confirmed
             ? "INSERT OR IGNORE INTO sample_tags(sample_id,tag_id) VALUES(?,?)"
@@ -197,6 +218,10 @@ void TagRepository::recordTagEvidence(const std::vector<int64_t>& sampleIds, int
             ? "DELETE FROM ml_tag_suppressions WHERE sample_id=? AND tag_id=?"
             : "INSERT INTO ml_tag_suppressions(sample_id,tag_id,created_at) VALUES(?,?,?)"
               " ON CONFLICT(sample_id,tag_id) DO NOTHING");
+        std::optional<detail::Statement> clearLabel;
+        if (confirmed && tagName.isNotEmpty() && hasTagLabelSuppressionsTableLocked(handle))
+            clearLabel.emplace(handle,
+                "DELETE FROM ml_tag_label_suppressions WHERE sample_id=? AND label=?");
         const auto now = juce::Time::currentTimeMillis();
         for (const auto id : sampleIds)
         {
@@ -207,6 +232,13 @@ void TagRepository::recordTagEvidence(const std::vector<int64_t>& sampleIds, int
                 evidence.reset(); evidence.integer(1, id); evidence.integer(2, tagId);
                 evidence.text(3, "user"); evidence.integer(4, now); evidence.step();
                 suppress.reset(); suppress.integer(1, id); suppress.integer(2, tagId); suppress.step();
+                if (clearLabel.has_value())
+                {
+                    clearLabel->reset();
+                    clearLabel->integer(1, id);
+                    clearLabel->text(2, tagName);
+                    clearLabel->step();
+                }
             }
             else
             {
@@ -242,6 +274,22 @@ void TagRepository::suppressTag(int64_t sampleId, int64_t tagId)
     suppress.step();
 }
 
+void TagRepository::suppressTagLabel(int64_t sampleId, const juce::String& label)
+{
+    const auto trimmed = label.trim();
+    if (sampleId <= 0 || trimmed.isEmpty()) return;
+    std::lock_guard lock(detail::DatabaseAccess::mutex(db));
+    auto* handle = detail::DatabaseAccess::handle(db);
+    detail::exec(handle, tagLabelSuppressionsSchemaSql);
+    detail::Statement suppress(handle,
+        "INSERT INTO ml_tag_label_suppressions(sample_id,label,created_at) VALUES(?,?,?)"
+        " ON CONFLICT(sample_id,label) DO NOTHING");
+    suppress.integer(1, sampleId);
+    suppress.text(2, trimmed);
+    suppress.integer(3, juce::Time::currentTimeMillis());
+    suppress.step();
+}
+
 juce::StringArray TagRepository::confirmedTagNames(int64_t sampleId) const
 {
     std::lock_guard lock(detail::DatabaseAccess::mutex(db));
@@ -262,6 +310,19 @@ std::vector<int64_t> TagRepository::suppressedTagIds(int64_t sampleId) const
     s.integer(1, sampleId);
     std::vector<int64_t> out;
     while (s.step()) out.push_back(s.integer(0));
+    return out;
+}
+
+juce::StringArray TagRepository::suppressedTagLabels(int64_t sampleId) const
+{
+    std::lock_guard lock(detail::DatabaseAccess::mutex(db));
+    auto* handle = detail::DatabaseAccess::handle(db);
+    if (! hasTagLabelSuppressionsTableLocked(handle)) return {};
+    detail::Statement s(handle,
+        "SELECT label FROM ml_tag_label_suppressions WHERE sample_id=? ORDER BY label");
+    s.integer(1, sampleId);
+    juce::StringArray out;
+    while (s.step()) out.add(s.text(0));
     return out;
 }
 

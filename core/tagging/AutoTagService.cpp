@@ -358,6 +358,9 @@ void AutoTagService::prepare()
                     assigned.insert(assignedTag.id);
                 const auto suppressed = repo.suppressedTagIds(id);
                 std::set<int64_t> suppressedSet(suppressed.begin(), suppressed.end());
+                std::set<juce::String> suppressedLabelsLower;
+                for (const auto& label : repo.suppressedTagLabels(id))
+                    suppressedLabelsLower.insert(label.toLowerCase());
 
                 if (hasSchemaTwoModel)
                 {
@@ -452,9 +455,16 @@ void AutoTagService::prepare()
                             ensureOption("Kick");
                             ensureOption("Bass");
                         }
+                        auto isLocalSource = [](const juce::String& source)
+                        {
+                            return source == "local_tag" || source == "user_adaptive";
+                        };
                         std::sort(ordered.begin(), ordered.end(),
-                            [](const CandidateSuggestion& a, const CandidateSuggestion& b)
+                            [&isLocalSource](const CandidateSuggestion& a, const CandidateSuggestion& b)
                             {
+                                const bool aLocal = isLocalSource(a.source);
+                                const bool bLocal = isLocalSource(b.source);
+                                if (aLocal != bLocal) return aLocal;
                                 if (std::abs(a.score - b.score) > 1e-6f) return a.score > b.score;
                                 return a.label.compareIgnoreCase(b.label) < 0;
                             });
@@ -464,6 +474,8 @@ void AutoTagService::prepare()
                         for (const auto& item : ordered)
                         {
                             if (added >= 3) break;
+                            if (suppressedLabelsLower.count(item.label.toLowerCase()) != 0)
+                                continue;
                             const int64_t targetTagId = findTagIdInOptions(options, item.label);
                             if (targetTagId <= 0 && ! options.allowCreateMissingTags) continue;
                             if (targetTagId > 0
@@ -519,6 +531,7 @@ void AutoTagService::prepare()
                             if (pred.score < 0.85f) continue;
                             if (! plausibleTag(pred.label, features)) continue;
                             if (proposedLabelsLower.count(pred.label.toLowerCase()) != 0) continue;
+                            if (suppressedLabelsLower.count(pred.label.toLowerCase()) != 0) continue;
                             const int64_t targetTagId = findTagIdInOptions(options, pred.label);
                             if (targetTagId <= 0 || assigned.count(targetTagId) != 0
                                 || suppressedSet.count(targetTagId) != 0)
@@ -575,6 +588,9 @@ void AutoTagService::prepare()
                         assigned.insert(assignedTag.id);
                     const auto suppressed = repo.suppressedTagIds(id);
                     std::set<int64_t> suppressedSet(suppressed.begin(), suppressed.end());
+                    std::set<juce::String> suppressedLabelsLower;
+                    for (const auto& label : repo.suppressedTagLabels(id))
+                        suppressedLabelsLower.insert(label.toLowerCase());
                     int added = 0;
                     for (const auto& pred : adaptive.predictTagsV2(features, 3))
                     {
@@ -583,6 +599,7 @@ void AutoTagService::prepare()
                             continue;
                         if (! plausibleTag(pred.label, features)) continue;
                         if (proposedLabelsLower.count(pred.label.toLowerCase()) != 0) continue;
+                        if (suppressedLabelsLower.count(pred.label.toLowerCase()) != 0) continue;
                         const int64_t targetTagId = findTagIdInOptions(options, pred.label);
                         if (targetTagId <= 0 || assigned.count(targetTagId) != 0
                             || suppressedSet.count(targetTagId) != 0)
@@ -597,6 +614,8 @@ void AutoTagService::prepare()
                         prop.source = pred.source;
                         prop.confidence = pred.score;
                         prop.suggestedByModel = true;
+                        prop.included = true;
+                        prop.initiallyIncluded = true;
                         prop.reason = reasonForModelPrediction(pred.source, pred.score);
                         prop.fileSize = size;
                         prop.fileModified = modified;
@@ -719,6 +738,7 @@ void AutoTagService::apply()
     }
 
     AutoTagApplyResult result;
+    std::vector<SampleRepository::TagPair> succeededPairs;
     for (size_t start = 0; start < toApply.size(); start += (size_t) batchSize)
     {
         if (cancelled)
@@ -758,7 +778,11 @@ void AutoTagService::apply()
                 // Only the pairs the person ticked in the review become evidence; the row's other
                 // tags keep whatever provenance they already had.
                 std::map<int64_t, std::vector<int64_t>> byTag;
-                for (const auto& pair : pairs) byTag[pair.tagId].push_back(pair.sampleId);
+                for (const auto& pair : pairs)
+                {
+                    byTag[pair.tagId].push_back(pair.sampleId);
+                    succeededPairs.push_back(pair);
+                }
                 for (const auto& [tagId, sampleIds] : byTag)
                 {
                     try { repo.recordTagEvidence(sampleIds, tagId, true); }
@@ -776,7 +800,13 @@ void AutoTagService::apply()
                     const auto single = repo.assignTagPairs({ pair },
                         [this] { return cancelled.load(); });
                     if (single.cancelled) { outcome.cancelled = true; break; }
-                    outcome.added += single.added;
+                    if (single.added > 0)
+                    {
+                        outcome.added += single.added;
+                        succeededPairs.push_back(pair);
+                        try { repo.recordTagEvidence(pair.sampleId, pair.tagId, true); }
+                        catch (...) {}
+                    }
                 }
                 catch (const std::exception& fileError)
                 {
@@ -812,18 +842,29 @@ void AutoTagService::apply()
     for (const auto& rej : toReject)
     {
         if (cancelled) break;
-        if (rej.sampleId > 0 && rej.tagId > 0)
+        if (rej.sampleId <= 0) continue;
+        if (rej.tagId > 0)
         {
-            try { repo.suppressTag(rej.sampleId, rej.tagId); }
+            try { repo.suppressTag(rej.sampleId, rej.tagId); ++result.suppressed; }
             catch (...) {}
         }
+        else if (rej.canonicalType.isNotEmpty())
+        {
+            try { repo.suppressTagLabel(rej.sampleId, rej.canonicalType); ++result.suppressed; }
+            catch (...) {}
+        }
+    }
+    if (toApply.empty() && result.suppressed > 0)
+    {
+        std::lock_guard lock(stateMutex);
+        state.processed = result.suppressed;
     }
     toReject.clear();
     if (result.applied > 0)
     {
         std::vector<int64_t> appliedIds;
-        for (const auto& p : toApply)
-            if (p.sampleId > 0) appliedIds.push_back(p.sampleId);
+        for (const auto& pair : succeededPairs)
+            if (pair.sampleId > 0) appliedIds.push_back(pair.sampleId);
         std::sort(appliedIds.begin(), appliedIds.end());
         appliedIds.erase(std::unique(appliedIds.begin(), appliedIds.end()), appliedIds.end());
 
@@ -894,7 +935,6 @@ void AutoTagService::apply()
             // The review dialog only applies proposals the person ticked, so this is an approved
             // label, not an unreviewed guess. A row the person wrote keeps its type and origin;
             // only its tag list refreshes.
-            const bool userRow = repo.hasUserFeedback(id);
             repo.recordFeedback(id, type, tagNames, features, SampleRepository::FeedbackOrigin::approved);
             if (needV2 && ! featuresV2.empty())
             {
@@ -914,17 +954,15 @@ void AutoTagService::apply()
                 }
             }
             const auto groupKey = record->fileHash;
-            if (userRow && ! needV2)
-                AcousticClassifierService::getSharedAdaptiveClassifier()
-                    .updatePrototypeEvidence(id, tagNames, groupKey);
-            else
-                AcousticClassifierService::getSharedAdaptiveClassifier().updatePrototype(
-                    id, type, allTagNames, features, featuresV2, typeConfirmed, tagNames, groupKey);
+            AcousticClassifierService::getSharedAdaptiveClassifier().updatePrototype(
+                id, type, allTagNames, features, featuresV2, typeConfirmed, tagNames, groupKey);
         }
     }
     result.message = result.cancelled
         ? "Cancelled; " + juce::String(result.applied) + " assignment(s) kept"
-        : "Applied " + juce::String(result.applied) + " assignment(s)";
+        : (result.applied == 0 && result.suppressed > 0
+            ? "Recorded " + juce::String(result.suppressed) + " rejected suggestion(s)"
+            : "Applied " + juce::String(result.applied) + " assignment(s)");
     {
         std::lock_guard lock(resultMutex);
         applied = result;

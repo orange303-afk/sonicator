@@ -42,8 +42,11 @@ public:
     // Records an explicit rejection/suppression of a model suggestion without touching sample_tags
     // or existing ml_tag_evidence (if the tag isn't assigned).
     void suppressTag(int64_t sampleId, int64_t tagId);
+    // Records an explicit rejection of a model-proposed label that does not yet have a tag row.
+    void suppressTagLabel(int64_t sampleId, const juce::String& label);
     juce::StringArray confirmedTagNames(int64_t sampleId) const;
     std::vector<int64_t> suppressedTagIds(int64_t sampleId) const;
+    juce::StringArray suppressedTagLabels(int64_t sampleId) const;
 
     int assignTag(const std::vector<int64_t>& sampleIds, int64_t tagId);
     TagAssignmentOutcome assignTagBatch(const std::vector<int64_t>& sampleIds, int64_t tagId,

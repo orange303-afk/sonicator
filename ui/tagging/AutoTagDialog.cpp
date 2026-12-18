@@ -523,19 +523,48 @@ void AutoTagDialog::showAllTagsForSample(int64_t sampleId, juce::Point<int> scre
         });
 }
 
-void AutoTagDialog::updateSelectionLabel()
+void AutoTagDialog::collectApplySets(std::vector<AutoTagProposal>& chosen,
+                                     std::vector<AutoTagProposal>& rejected) const
 {
-    int proposed = 0, selected = 0;
+    chosen.clear();
+    rejected.clear();
+    std::set<int64_t> acceptedSamples;
     for (const auto& proposal : result.proposals)
     {
-        if (proposal.alreadyAssigned) continue;
-        ++proposed;
-        if (proposal.included) ++selected;
+        if (proposal.included && ! proposal.alreadyAssigned)
+        {
+            chosen.push_back(proposal);
+            acceptedSamples.insert(proposal.sampleId);
+        }
     }
-    selectedLabel.setText("Selected for apply: " + juce::String(selected)
-        + " of " + juce::String(proposed) + " proposed new assignment(s)",
-        juce::dontSendNotification);
-    apply.setEnabled(! applying && selected > 0);
+    for (const auto& proposal : result.proposals)
+    {
+        if (proposal.alreadyAssigned || proposal.included || ! proposal.suggestedByModel)
+            continue;
+        if (proposal.tagId <= 0 && proposal.canonicalType.isEmpty())
+            continue;
+        if (proposal.initiallyIncluded || acceptedSamples.count(proposal.sampleId) != 0)
+            rejected.push_back(proposal);
+    }
+}
+
+void AutoTagDialog::updateSelectionLabel()
+{
+    int proposed = 0;
+    for (const auto& proposal : result.proposals)
+    {
+        if (! proposal.alreadyAssigned)
+            ++proposed;
+    }
+    std::vector<AutoTagProposal> chosen, rejected;
+    collectApplySets(chosen, rejected);
+    auto text = "Selected for apply: " + juce::String((int) chosen.size())
+        + " of " + juce::String(proposed) + " proposed new assignment(s)";
+    if (! rejected.empty())
+        text += "   |   " + juce::String((int) rejected.size()) + " model suggestion(s) rejected";
+    selectedLabel.setText(text, juce::dontSendNotification);
+    apply.setButtonText(chosen.empty() && ! rejected.empty() ? "Apply rejections" : "Apply selected");
+    apply.setEnabled(! applying && (! chosen.empty() || ! rejected.empty()));
 }
 
 void AutoTagDialog::previewProposal(int row)
@@ -556,25 +585,10 @@ void AutoTagDialog::beginApply()
     if (applying) return;
     ++previewGeneration;
     if (stopPreviewCallback) stopPreviewCallback();
-    std::vector<AutoTagProposal> chosen;
-    std::set<int64_t> acceptedSamples;
-    for (const auto& proposal : result.proposals)
-    {
-        if (proposal.included && ! proposal.alreadyAssigned)
-        {
-            chosen.push_back(proposal);
-            acceptedSamples.insert(proposal.sampleId);
-        }
-    }
-    if (chosen.empty()) return;
-    std::vector<AutoTagProposal> rejected;
-    for (const auto& proposal : result.proposals)
-    {
-        if (proposal.alreadyAssigned || proposal.included || ! proposal.suggestedByModel || proposal.tagId <= 0)
-            continue;
-        if (proposal.initiallyIncluded || acceptedSamples.count(proposal.sampleId) != 0)
-            rejected.push_back(proposal);
-    }
+    std::vector<AutoTagProposal> chosen, rejected;
+    collectApplySets(chosen, rejected);
+    if (chosen.empty() && rejected.empty()) return;
+    const bool rejectionsOnly = chosen.empty();
     if (! service.startApply(std::move(chosen), std::move(rejected)))
     {
         progress.setText("AutoTag application could not start.", juce::dontSendNotification);
@@ -584,7 +598,9 @@ void AutoTagDialog::beginApply()
     finishReported = false;
     apply.setEnabled(false);
     cancel.setButtonText("Cancel apply");
-    progress.setText("Applying selected proposals...", juce::dontSendNotification);
+    progress.setText(rejectionsOnly ? "Recording rejected suggestions..."
+                                      : "Applying selected proposals...",
+                     juce::dontSendNotification);
     if (roundMenu != nullptr) roundMenu->close();
 }
 void AutoTagDialog::finishApply()
