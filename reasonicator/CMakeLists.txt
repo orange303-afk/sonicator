@@ -7,7 +7,8 @@ include(FetchContent)
 FetchContent_Declare(reaper_sdk
     GIT_REPOSITORY https://github.com/justinfrankel/reaper-sdk.git
     GIT_TAG 61cc0d4ada1e4d8438186ed8ba5e5f9d72b148b9
-    GIT_SHALLOW TRUE
+    # Full clone: both pinned deps use raw commit SHAs, which shallow clones cannot reliably
+    # check out once upstream HEAD advances.
     # The SDK repository is a set of headers and example plug-ins. Pointing the subdirectory at a
     # folder that does not exist keeps FetchContent to the download: never add_subdirectory it.
     SOURCE_SUBDIR cmake-none)
@@ -19,7 +20,7 @@ if(APPLE)
     FetchContent_Declare(wdl
         GIT_REPOSITORY https://github.com/justinfrankel/WDL.git
         GIT_TAG 7e9c721bfc2a0bd0a439f9dac60bdd2c66612b41
-        GIT_SHALLOW TRUE
+        # Full clone: shallow clones fail to check out pinned SHAs once upstream HEAD advances.
         SOURCE_SUBDIR cmake-none)
     FetchContent_MakeAvailable(wdl)
     set(wdl_link "${reaper_sdk_SOURCE_DIR}/WDL")

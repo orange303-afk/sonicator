@@ -126,6 +126,7 @@ void SpectralAnalysisService::run(std::vector<juce::File> files)
         }
     };
 
+    folder.createDirectory();
     std::vector<std::thread> workers;
     const int count = juce::jlimit(1, workerCount, (int) juce::jmax<size_t>(1, files.size()));
     for (int i = 0; i < count; ++i) workers.emplace_back(work);

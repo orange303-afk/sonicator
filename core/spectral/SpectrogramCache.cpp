@@ -17,6 +17,16 @@ juce::File cacheBase(const juce::File& source, const juce::File& folder)
     return folder.getChildFile(hash.substring(0, 2)).getChildFile(hash + "-v" + juce::String(cacheVersion));
 }
 
+bool ensureDirectory(const juce::File& dir)
+{
+    for (int attempt = 0; attempt < 4; ++attempt)
+    {
+        if (dir.createDirectory().wasOk() || dir.isDirectory())
+            return true;
+    }
+    return dir.isDirectory();
+}
+
 struct Entry
 {
     juce::File gridFile, imageFile;
@@ -113,7 +123,7 @@ bool writeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid,
 {
     if (! source.existsAsFile() || ! grid.valid()) return false;
     const auto sps = spectrumCacheFile(source, ".sps", folder);
-    if (! sps.getParentDirectory().createDirectory()) return false;
+    if (! ensureDirectory(sps.getParentDirectory())) return false;
 
     juce::MemoryOutputStream out;
     out.write(magic, 4);
