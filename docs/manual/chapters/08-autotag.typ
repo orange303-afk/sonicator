@@ -99,10 +99,14 @@ picking a tag adds a proposal for it, picking a checked tag drops it, and *All t
 list. Everything here only edits the pending set; nothing is written until *Apply selected*.
 Selecting a row auditions that file in the preview.
 
-*Cancel* closes without writing. *Apply selected* writes only included, still-valid proposals. Before
-each batch it revalidates that the sample and the tag still exist and that the file's size and
-modification time match the snapshot. Changed or missing files are rejected and counted; a completed
-batch stays committed if a later batch fails.
+*Cancel* closes without writing. *Apply selected* writes only included, still-valid proposals and
+records confirmed tag evidence for local adaptive learning (and queues an upload on opt-in installs).
+Unchecking pre-checked model suggestions records them as rejections so they are not re-proposed on
+the same file, including labels that do not yet exist as catalog tags (no unwanted tag is created).
+When only rejections remain unchecked, the button becomes *Apply rejections* so they can still be
+saved. Before each batch it revalidates that the sample and the tag still exist and that the file's
+size and modification time match the snapshot. Changed or missing files are rejected and counted;
+a completed batch stays committed if a later batch fails.
 
 #section("Limits")
 

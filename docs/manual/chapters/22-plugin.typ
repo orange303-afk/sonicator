@@ -84,8 +84,11 @@ original: tags, name and Analysis still describe the source; the matched WAV nev
 Normalize and edit commands are disabled while a matched result is active.
 
 Preview and drag use the matched file: the library row, a cloud point and a waveform selection all
-resolve the same way. A pending or blocked result starts no OS drag. MIDI stays original: notes play
-the untouched sampler, REX slices and containers. Turning both toggles off restores the ordinary path.
+resolve the same way. REX2 loops (`.rx2`) are supported by Match BPM and Match Scale using their
+embedded tempo when no override is set. Selecting multiple rows and dragging them with Match enabled
+prepares the matched batch on the background worker and drags the validated WAVs together. A pending
+or blocked result starts no OS drag. MIDI stays original: notes play the untouched sampler, REX
+slices and containers. Turning both toggles off restores the ordinary path.
 
 #section("ReaSonicator for REAPER")
 
@@ -95,8 +98,11 @@ in REAPER's *Action List* as `ReaSonicator: Show/Hide browser`, and the Windows 
 REAPER keeps it there. Closing the tab hides the window; the panel and its place in the docker stay.
 
 The panel is built for a narrow column. From the top: the search field with *Filters* and *History*
-and a *?* button that opens this book's About information; the folder tree; the compact result list;
-then the transport, the orange waveform and a *Volume* slider for the audition.
+and a *?* button that opens this book's About information; the folder tree with a collapsible
+*Favorites* section above *All samples*; the compact result list with a right-click context menu;
+then the transport, the orange waveform and a *Volume* slider for the audition. Dragging multiple
+selected rows shows a live count badge and opens a placement dialog at the drop point to insert them
+sequentially or on separate tracks.
 
 #data-table(
   header: ([*Gesture*], [*What happens*]),
@@ -129,12 +135,12 @@ read-only here. A library from another schema version shows the same explanation
 
 #section("Installing the REAPER extension")
 
-Both installers offer ReaSonicator as a component next to the application, VST3 and AU, and connect it
-for the user who runs the installer: the library file lands in
-`%APPDATA%\REAPER\UserPlugins` on Windows and `~/Library/Application Support/REAPER/UserPlugins` on
-macOS, and one marked block is appended to REAPER's `Scripts/__startup.lua` so the browser opens with
-REAPER. Your own lines in that file are kept, the first change leaves a `.bak`, and uninstalling
-removes the library and exactly that block.
+Both installers offer ReaSonicator as a component next to the application, VST3 and AU, and copy
+the library file into `%APPDATA%\REAPER\UserPlugins` on Windows and
+`~/Library/Application Support/REAPER/UserPlugins` on macOS. Opening the browser automatically when
+REAPER starts is an opt-in checkbox (off by default): when selected, one marked block is appended to
+REAPER's `Scripts/__startup.lua`. Your own lines in that file are kept, the first change leaves a
+`.bak`, and uninstalling removes the library and exactly that block.
 
 When the automatic step could not run — a silent install, REAPER installed later, a portable REAPER —
 the same script finishes the job by hand. It is installed next to the extension and also takes
@@ -154,10 +160,9 @@ The REAPER tab is Windows and macOS only in this edition; Linux packages carry t
 
 #section("Limits")
 
-- REX2 loops, sampler banks, tracker songs and disc entries do not use Match in v1; the plug-in refuses
-  them explicitly rather than matching only the first decoded part.
-- Real-time warp, tempo ramps, DAW key autodetection, major↔minor conversion and batch matched export
-  are not implemented.
+- Sampler banks, tracker songs and disc entries (and split L/R stereo pairs) do not use Match in v1;
+  the plug-in refuses them explicitly rather than matching only the first decoded part.
+- Real-time warp, tempo ramps, DAW key autodetection and major↔minor conversion are not implemented.
 - Host acceptance in Live 12, REAPER, Cubase 15 and Bitwig is still manual work. The AU acceptance
   command is `auval -v aumu Sncr Orng`.
 - Windows plug-in builds are not part of this edition's verified set.

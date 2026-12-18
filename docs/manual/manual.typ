@@ -6,7 +6,7 @@
   keywords: ("sample browser", "SONICATOR", "user manual"),
 )
 
-#let version = "0.7.0"
+#let version = "0.8.0"
 #let build-date = "December 2026"
 
 #show: book
