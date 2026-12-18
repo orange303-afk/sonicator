@@ -752,7 +752,9 @@ void FileListPanel::returnKeyPressed(int row)
 }
 void FileListPanel::selectedRowsChanged(int row)
 {
-    if (restoringSelection || row < 0 || row >= getNumRows() || ! onSelected) return;
-    if (const auto* record = recordAt(row)) onSelected(*record);
+    if (restoringSelection) return;
+    if (row >= 0 && row < getNumRows() && onSelected)
+        if (const auto* record = recordAt(row)) onSelected(*record);
+    if (onSelectionChanged) onSelectionChanged();
 }
 } // namespace sonicator

@@ -185,17 +185,24 @@ DAW project (plugin state v2). Old v1 projects load with both off; host tempo is
   stays the original: tags, name and Analysis still belong to the selected row, and the temporary WAV
   never becomes a row or `lastSamplePath`. Save/Normalize/edit commands are disabled with an
   explanation until Match is off.
-- Preview and drag use the same file: the library row, cloud point and waveform (whole file or a
-  selection cropped from the prepared WAV) all resolve through one `resolveMatchedDrag` decision. A
-  pending or blocked result starts no OS drag; batch drag with Match on says `Select one sample for
-  Match`. Turning both toggles off restores the existing preview/drag path unchanged.
+- Preview and drag use the same file: for a single selection, the library row, cloud point and
+  waveform (whole file or a selection cropped from the prepared WAV) all resolve through
+  `resolveMatchedDrag`. For a multi-row library selection, `MatchBatchService` / `planMatchBatch`
+  prepares all selected files in selection order (`resolveBatchMatchedDrag`), passing confirmed
+  one-shots through untouched under Match BPM only and refusing the batch explicitly if any item is
+  blocked or unsupported; a pending or blocked result starts no OS drag. Turning both toggles off
+  restores the existing preview/drag path unchanged.
+- REX2 (`.rx2`) loops are supported: `OfflineMatchRenderer` decodes the DWOP payload via
+  `Rex2Decoder`, `MainComponent::buildMatchSource` falls back to the container's `RECY`/`GLOB`
+  tempo when no SmartResult tempo exists, and toggling Match off restores the REX2 waveform peaks
+  and slice markers.
 - MIDI stays original: the prepared result is a separate transport in `AudioEngine`
   (`setMatchedTransport`/`clearMatchedTransport`), so the original sampler, REX slices and container
   remain loaded and a NoteOn plays the untouched source. A matched waveform selection never reaches
   `setMidiSelection`.
 - Not in this stage: realtime warp/tempo ramps, DAW key autodetection, major↔minor conversion,
-  batch matched export, hover-map matching, and REX2/sampler-bank/tracker/disc matching (these are
-  refused explicitly rather than matching only their first decoded part).
+  hover-map matching, and sampler-bank/tracker/disc/split-L+R matching (these are refused
+  explicitly rather than matching only their first decoded part).
 
 ## Limits
 
@@ -203,7 +210,7 @@ DAW project (plugin state v2). Old v1 projects load with both off; host tempo is
   for MSVC in CMake but has not been compiled there yet.
 - A plain application build (no plugin, no tests) sets `SONICATOR_ENABLE_MATCH=OFF`, so Rubber
   Band is neither fetched nor linked and the Match controls are never created.
-- REX2 loops, sampler banks, tracker songs and disc entries do not use Match in v1.
+- Sampler banks, tracker songs, disc entries and physical L/R stereo pairs do not use Match.
 - Manual Cubase/Logic acceptance is still open; see `docs/PLUGIN_MATCH_ACCEPTANCE.md`.
 - Signing is ad-hoc for local use; Developer ID signing and notarization are release work.
 
@@ -225,10 +232,12 @@ DAW project (plugin state v2). Old v1 projects load with both off; host tempo is
 - host tempo publication from a fake playhead, invalid/missing tempo, release invalidation;
 - policy: 8 s at 120→128, Am→Cm, tritone, one-shot, mode mismatch, ratio bounds, overflow;
 - offline render: exact length, pitch within 5 cents, stereo coherence, silence, cache validation,
-  atomic no-clobber, failed write, changed source;
-- background service: latest-wins, cancel, exceptions, debounce, no stale Ready;
+  atomic no-clobber, failed write, changed source, REX2 DWOP decode + match render;
+- background service: latest-wins, cancel, exceptions, debounce, no stale Ready, batch planning and
+  `MatchBatchService` ordered render/passthrough/failure/cancel;
 - UI: controls absent in standalone, present at 880 px and 100/125%, restore without autoplay,
-  prepared waveform, read-only state, Stop during preparation, original MIDI transport retained.
+  prepared waveform, read-only state, Stop during preparation, original MIDI transport retained,
+  REX2 preview/slice MIDI/restore, and end-to-end batch matched drag in plugin `MainComponent`.
 
 ## Manual host acceptance
 

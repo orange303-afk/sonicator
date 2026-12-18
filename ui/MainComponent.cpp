@@ -617,6 +617,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     selectionStatus.setJustificationType(juce::Justification::centredLeft);
     selectionStatus.setText("No sample selected",juce::dontSendNotification);
     library.onSelected = [this](const SampleRecord& r) { selectSample(r); };
+    library.onSelectionChanged = [this] { refreshMatchBatch(false); };
     addAndMakeVisible(listTab); addAndMakeVisible(cloudTab);
     listTab.onClick = [this] { setCloudMode(false); };
     cloudTab.onClick = [this] { setCloudMode(true); };
@@ -2912,6 +2913,7 @@ void MainComponent::filesDropped(const juce::StringArray& files, int, int)
 void MainComponent::timerCallback()
 {
     engine.servicePendingHostActions();
+    pollMatchBatch();
     pollSpectralAnalysis();
     pollSimilarSearch();
     pollFullScan();

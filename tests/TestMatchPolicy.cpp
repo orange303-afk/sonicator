@@ -302,3 +302,23 @@ TEST_CASE ("Smart metadata maps into a match source without parsing captions",
     CHECK (sourceFromSmartResult (result, "x", 0, 1, 44100.0, 1).bpmState
            == MetadataState::stale);
 }
+
+TEST_CASE ("REX2 loops resolve both Match BPM and Match Scale", "[plugin-match][policy][rex2]")
+{
+    auto source = loop (120.0, 352800.0, 44100.0);
+    source.structure = MatchStructure::rexLoop;
+    setKey (source, 9, "minor");
+
+    auto prefs = bpmOnly();
+    prefs.matchScale = true;
+    prefs.targetTonic = 0;
+    prefs.targetMode = TargetMode::minor;
+
+    const auto plan = resolveMatch (source, prefs, host (128.0));
+    REQUIRE (plan.action == MatchAction::transform);
+    CHECK (plan.tempoApplied);
+    CHECK (plan.pitchApplied);
+    CHECK (plan.timeRatio == Catch::Approx (120.0 / 128.0));
+    CHECK (plan.semitones == Catch::Approx (3.0));
+    CHECK (plan.targetFrames == 330750);
+}

@@ -18,6 +18,9 @@ host checklist has passed.
 | Preview editing suite | `…/debug/tests/SonicatorTests '[ui][edit]'` | exit 0, 15 test cases, 62 assertions |
 | Standalone without plugin/tests | `cmake -S . -B ~/Library/Caches/sonicator-build/app-nomatch -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF -DSONICATOR_BUILD_PLUGIN=OFF` then build `Sonicator` | exit 0; no Rubber Band fetched, Match code is not linked |
 | VST3 + AU build (native Release) | `cmake -S . -B ~/Library/Caches/sonicator-build/plugin-match -G Ninja -DCMAKE_BUILD_TYPE=Release -DSONICATOR_BUILD_PLUGIN=ON -DBUILD_TESTING=OFF` then build targets `SonicatorPlugin_VST3 SonicatorPlugin_AU` | exit 0; the VST3 manifest step loaded the built bundle |
+| Windows Debug, Match + REX2 (2026-12-18, 0.8.0) | `cmake --build build --config Debug --target SonicatorTests -j 6` then `.\build\tests\Debug\SonicatorTests.exe "[plugin-match]"` and `"[rex2]"` | exit 0; `[plugin-match]`: 71 test cases, 3011 assertions; `[rex2]`: 12 test cases, 1114 assertions |
+| Windows Debug, whole suite (2026-12-18, 0.8.0) | `.\build\tests\Debug\SonicatorTests.exe` | exit 0; 1510 test cases (1501 passed, 9 platform-skipped), 289513 assertions |
+| Windows Release, Match + VST3 (2026-12-18, 0.8.0) | `cmake --build build --config Release --target SonicatorTests SonicatorPlugin_VST3 -j 6` then `.\build\tests\Release\SonicatorTests.exe "[plugin-match]"` | exit 0; `SONICATOR.vst3` + `moduleinfo.json` built; `[plugin-match]`: 71 test cases, 3011 assertions |
 
 The Render tests use a 440 Hz sine and measure zero crossings: the 120→128 result is within 5 cents,
 the Am→Cm result is 523.25 Hz within 5 cents, and lengths are exact (330750 frames for 8 s at 120
@@ -31,12 +34,13 @@ into 128). This proves length and a steady tone, not musical quality.
   `codesign --verify --deep --strict` passed. GUI tests in pluginval were not run.
 - **auval**: covered by the universal CI job above. A local run would replace the owner's installed
   SONICATOR and was not done.
-- **Windows CI** was not run. Rubber Band is configured for MSVC (single-file amalgamation, built-in
-  FFT, no threading) but has not been compiled there.
+- **Windows MSVC build and tests**: Rubber Band (single-file amalgamation, built-in FFT, no
+  threading), `SonicatorTests` (Debug + Release), and `SonicatorPlugin_VST3` (Release x64) now
+  compile and pass locally on Windows on 2026-12-18. Windows CI workflow for 0.8.0 and a live
+  Windows DAW host run still remain open.
 - **Universal macOS and auval**: CI run 43782383735, job "macOS plugin (universal)", success on
-  2026-11-16 — both wrappers are universal, carry the embedded runtime, pass the bundle checks and
-  `auval -v aumu Sncr Orng`. The native Release build was also built locally. This closes the
-  macOS binary/auval gate; the Cubase/Logic manual checklist below is still open.
+  2026-11-16 for v1 — needs a fresh 0.8.0 universal/auval/pluginval run for the REX2 and batch drag
+  changes; the Cubase/Logic manual checklist below is still open.
 - **Listening test** (drum/bass/pad/vocal loops at 0.75/1/1.25/2 and ±3/±6 semitones) and
   preparation latency/memory numbers on 4/16-bar loops were not measured here.
 - **Cubase/Logic manual checklist** (120 BPM 8 s loop → host 128 / 7.5 s, Am→Cm +3, both toggles,
@@ -46,10 +50,13 @@ into 128). This proves length and a steady tone, not musical quality.
 
 ## Known scope limits
 
-- REX2 loops, sampler banks, tracker songs and disc entries are refused with `Unsupported source for
-  Match`; they do not silently match only their first part.
+- REX2 (`.rx2`) loops are supported via `Rex2Decoder` (with `RECY`/`GLOB` tempo fallback and slice
+  MIDI preserved); sampler banks, tracker songs, disc entries and physical L/R stereo pairs remain
+  refused with `Unsupported source for Match` so they do not silently match only their first part.
 - Match Scale never changes major/minor; `Mode mismatch; cannot match scale` is the honest answer.
-- Match is per selected instance; batch drag with Match on is refused.
+- Multi-sample batch drag with Match enabled prepares all selected items in order via
+  `MatchBatchService` (confirmed one-shots pass through untouched under Match BPM only; any blocked
+  or unsupported item refuses the batch explicitly without starting an OS drag).
 - A corrupt file at a matched key is never deleted: the renderer publishes beside it as `-r1`,
   `-r2`…; after eight corrupt names the UI reports the corruption and asks for a manual cleanup.
 - The ten-minute limit is a duration check, not a frame count, so a short high-rate file is not

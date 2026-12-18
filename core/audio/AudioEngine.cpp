@@ -908,6 +908,7 @@ bool AudioEngine::setMatchedTransport(const juce::File& preparedFile)
     // Stop the ordinary transport through the same lifecycle, then attach the prepared result.
     const double matchedRateIn = decoded->sampleRate;
     stopTransport();
+    if (isRex2Mode()) rexSampler.stopAudition();
     matchedActive.store(false);
     matchedSource.setSource(nullptr);
     matchedAttached = false;
@@ -971,6 +972,7 @@ void AudioEngine::setLooping(bool enabled)
     looping = enabled;
     sampler.loop = enabled;
     sampleVoices.setLooping(enabled);
+    if (matchReader != nullptr) setMatchedLooping(enabled);
     if (isTrackerMode())
     {
         if (trackerSampleChosen) sf2Audition.setLooping(enabled);

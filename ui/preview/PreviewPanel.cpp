@@ -515,8 +515,14 @@ bool PreviewPanel::loadFile(const juce::File& file, bool allowAutoPlay)
     resized(); // the tracker/sample selectors appear or disappear with the loaded asset
     instrumentHead = true;
     refreshSourceList();
-    if (success) refreshMatch(false);
-    if (allowAutoPlay && success && ! soundFont && !reason && autoPreview.getToggleState()) engine.play();
+    if (success) refreshMatch(false, allowAutoPlay);
+    const bool matchEnabled = matchControls != nullptr
+        && (matchControls->preferences().matchBpm || matchControls->preferences().matchScale);
+    const bool matchSuppressesOriginal = matchEnabled
+        && (matchApplied || matchBlockMessage.isNotEmpty() || matchPlan.action != MatchAction::bypass);
+    if (allowAutoPlay && success && ! soundFont && ! reason && ! matchSuppressesOriginal
+        && autoPreview.getToggleState())
+        engine.play();
     return success;
 }
 bool PreviewPanel::applyReasonReference(int index, bool autoPlay)
@@ -1507,7 +1513,7 @@ void PreviewPanel::timerCallback()
         songProgress.setLength(engine.length());
         songProgress.setPosition(engine.position());
     }
-    if (engine.isRex2Mode()) waveform.setActiveSlices(engine.rexActiveSlices());
+    if (engine.isRex2Mode() && ! matchApplied) waveform.setActiveSlices(engine.rexActiveSlices());
     // The matched transport counts from the selection start; show the source's own time.
     const auto* auditionMask = spectralAudition ? waveform.spectralMask() : nullptr;
     const auto shownPosition = auditionMask != nullptr
@@ -1595,6 +1601,14 @@ void PreviewPanel::refreshFormatLine()
         const auto audio = currentEditableAudio();
         rate = (int) audio->sampleRate;
         channels = audio->channels;
+    }
+    else if ((rate <= 0 || channels <= 0) && engine.isRex2Mode())
+    {
+        if (const auto audio = engine.rexAudio())
+        {
+            rate = audio->sampleRate;
+            channels = audio->channels;
+        }
     }
     juce::StringArray parts;
     if (kind.isNotEmpty()) parts.add(kind);
@@ -2317,15 +2331,19 @@ void PreviewPanel::refreshMatch(bool debounceTempo, bool allowAutoPlay)
         matchControls->setStatus ({});
         matchDesiredKey.clear();
         matchBlockMessage.clear();
+        matchPlan = {};
         return;
     }
     if (engine.isSamplerInstrumentMode() || engine.isTrackerMode() || engine.isDiscMode()
-        || engine.isRex2Mode() || engine.isReasonMode() || loadedFile == juce::File()
+        || engine.isReasonMode() || loadedFile == juce::File()
         || ! matchContext || ! matchContext->sourceInfo)
     {
         matchScheduler->cancel();
         clearMatchedPreview (false);
         matchDesiredKey.clear();
+        matchPlan = {};
+        matchPlan.action = MatchAction::blocked;
+        matchPlan.reason = MatchBlockReason::unsupportedSource;
         matchBlockMessage = "Unsupported source for Match";
         matchControls->setStatus (matchBlockMessage, true);
         return;
@@ -2337,6 +2355,9 @@ void PreviewPanel::refreshMatch(bool debounceTempo, bool allowAutoPlay)
         matchScheduler->cancel();
         clearMatchedPreview (false);
         matchDesiredKey.clear();
+        matchPlan = {};
+        matchPlan.action = MatchAction::blocked;
+        matchPlan.reason = MatchBlockReason::unsupportedSource;
         matchBlockMessage = "Unsupported source for Match";
         matchControls->setStatus (matchBlockMessage, true);
         return;
@@ -2494,7 +2515,23 @@ void PreviewPanel::clearMatchedPreview(bool restoreMidiSelection)
     if (matchApplied || hadEngineResult)
     {
         engine.clearMatchedTransport();
-        if (matchApplied) waveform.setFile (loadedFile);
+        if (matchApplied)
+        {
+            if (engine.isRex2Mode())
+            {
+                if (auto audio = engine.rexAudio())
+                {
+                    waveform.setPeaks(audio->left, audio->sampleRate, engine.rexSliceStarts());
+                    waveform.setSpectrogramAudio(rexSpectrogramAudio(audio));
+                }
+                else
+                    waveform.setFile(juce::File());
+            }
+            else
+            {
+                waveform.setFile (loadedFile);
+            }
+        }
         matchApplied = false;
         matchActivatedKey.clear();
         exporter.cancel();

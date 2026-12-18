@@ -82,6 +82,8 @@ public:
     void lookAndFeelChanged() override;
     void refreshTheme();
     std::function<void(const SampleRecord&)> onSelected;
+    // Fires whenever the selected rows change (including multi-select and deselect).
+    std::function<void()> onSelectionChanged;
     // Double-click opens a container asset (disc image). Ordinary rows stay selection-only.
     std::function<void(const SampleRecord&)> onOpen;
     // Header clicks also change the whole-catalog order; the owner re-runs the SQL query.

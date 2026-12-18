@@ -1,4 +1,8 @@
 #include "MainComponentInternal.h"
+#include "core/audio/FormatRegistry.h"
+#include "core/audio/StereoPair.h"
+#include "core/smart/Rex2Metadata.h"
+#include <cmath>
 
 namespace sonicator {
 using namespace ui_detail;
@@ -451,9 +455,20 @@ void MainComponent::setPluginMatchContext(std::function<PluginMatchPreferences()
                                           std::function<void (const PluginMatchPreferences&)> setPreferences,
                                           std::function<plugin::HostTempoValue()> hostTempo)
 {
+    matchHostTempo = hostTempo;
+#if SONICATOR_ENABLE_MATCH
+    if (matchBatchService == nullptr)
+        matchBatchService = std::make_unique<MatchBatchService>();
+#endif
     PluginMatchContext context;
     context.getPreferences = std::move (getPreferences);
-    context.setPreferences = std::move (setPreferences);
+    auto forwardSet = std::move (setPreferences);
+    context.setPreferences = [safe = juce::Component::SafePointer<MainComponent>(this), forwardSet] (
+        const PluginMatchPreferences& next)
+    {
+        if (forwardSet) forwardSet (next);
+        if (safe != nullptr) safe->refreshMatchBatch (false);
+    };
     context.hostTempo = std::move (hostTempo);
     context.sourceInfo = [safe = juce::Component::SafePointer<MainComponent>(this)] (
         const juce::File& file, int64_t& sourceSize, int64_t& sourceModified) -> std::optional<MatchSource>
@@ -462,16 +477,198 @@ void MainComponent::setPluginMatchContext(std::function<PluginMatchPreferences()
         return safe->buildMatchSource (file, sourceSize, sourceModified);
     };
     preview.setPluginMatchContext (std::move (context));
+    refreshMatchBatch (false);
 }
 
 void MainComponent::applyPluginMatchPreferences(const PluginMatchPreferences& preferences)
 {
     preview.applyPluginMatchPreferences (preferences);
+    refreshMatchBatch (false);
+}
+
+void MainComponent::setMatchExportRootForTest(const juce::File& folder)
+{
+    matchBatchFolder = folder;
+    preview.setMatchFolderForTest (folder);
+    refreshMatchBatch (false);
+}
+
+bool MainComponent::waitForMatchedBatchForTest(int timeoutMs)
+{
+#if SONICATOR_ENABLE_MATCH
+    if (matchBatchService == nullptr) return false;
+    const bool finished = matchBatchService->waitUntilFinished (timeoutMs);
+    pollMatchBatch();
+    return finished;
+#else
+    juce::ignoreUnused (timeoutMs);
+    return false;
+#endif
 }
 
 bool MainComponent::matchControlsVisible() const
 {
     return preview.matchControlsVisible();
+}
+
+void MainComponent::updateMatchBatchStatusText(const juce::String& text)
+{
+    if (text.isEmpty())
+    {
+        if (lastReportedBatchStatus.isNotEmpty() && status.getText() == lastReportedBatchStatus)
+            status.setText ({}, juce::dontSendNotification);
+        lastReportedBatchStatus.clear();
+        return;
+    }
+    if (lastReportedBatchStatus == text && status.getText() == text) return;
+    lastReportedBatchStatus = text;
+    status.setText (text, juce::dontSendNotification);
+}
+
+void MainComponent::refreshMatchBatch(bool debounceTempo)
+{
+#if SONICATOR_ENABLE_MATCH
+    if (! preview.matchControlsVisible() || matchBatchService == nullptr) return;
+    const auto prefs = preview.matchPanel()->preferences();
+    const bool matchOn = prefs.matchBpm || prefs.matchScale;
+    const auto records = library.getSelectedSamples();
+    if (! matchOn || records.size() <= 1)
+    {
+        matchBatchService->cancel();
+        matchBatchKey.clear();
+        batchTempoPending = false;
+        updateMatchBatchStatusText ({});
+        return;
+    }
+
+    const auto host = matchHostTempo ? matchHostTempo() : plugin::HostTempoValue {};
+    batchTempoRevision = host.revision;
+    batchTempoValid = host.valid;
+    batchTempoBpm = host.bpm;
+
+    if (debounceTempo)
+    {
+        batchTempoPending = true;
+        batchTempoChangedAtMs = juce::Time::getMillisecondCounter();
+        matchBatchKey.clear();
+        return;
+    }
+    batchTempoPending = false;
+
+    auto sourceLookup = [this] (const juce::File& file, int64_t& size, int64_t& modified)
+    {
+        return buildMatchSource (file, size, modified);
+    };
+    const auto plan = planMatchBatch (records, prefs, host, sourceLookup);
+    if (plan.blocked)
+    {
+        matchBatchKey = plan.batchKey;
+        matchBatchService->submitBlocked (plan.batchKey, plan.blockReason);
+        updateMatchBatchStatusText (plan.blockReason);
+        return;
+    }
+
+    matchBatchKey = plan.batchKey;
+    const auto currentState = matchBatchService->poll();
+    if (currentState.isReadyFor (plan.batchKey))
+    {
+        const auto readyMsg = currentState.transformed == currentState.total
+            ? "Ready to drag " + juce::String (currentState.total) + " matched files"
+            : "Ready to drag " + juce::String (currentState.total) + " files ("
+                + juce::String (currentState.transformed) + " matched)";
+        updateMatchBatchStatusText (readyMsg);
+        return;
+    }
+    if (currentState.status == MatchBatchService::Status::preparing
+        && currentState.batchKey == plan.batchKey)
+    {
+        updateMatchBatchStatusText ("Preparing matched batch ("
+            + juce::String (currentState.completed) + "/" + juce::String (currentState.total) + ")...");
+        return;
+    }
+
+    juce::StringArray cached;
+    if (tryResolveCachedBatch (plan, matchBatchFolder, cached))
+    {
+        matchBatchService->cancel();
+        const int total = (int) plan.items.size();
+        const auto readyMsg = plan.transformCount == total
+            ? "Ready to drag " + juce::String (total) + " matched files"
+            : "Ready to drag " + juce::String (total) + " files ("
+                + juce::String (plan.transformCount) + " matched)";
+        updateMatchBatchStatusText (readyMsg);
+        return;
+    }
+
+    MatchBatchRequest request;
+    request.batchKey = plan.batchKey;
+    request.exportRoot = matchBatchFolder;
+    request.items = plan.items;
+    matchBatchService->submit (std::move (request));
+    updateMatchBatchStatusText ("Preparing matched batch (0/" + juce::String ((int) plan.items.size()) + ")...");
+#else
+    juce::ignoreUnused (debounceTempo);
+#endif
+}
+
+void MainComponent::pollMatchBatch()
+{
+#if SONICATOR_ENABLE_MATCH
+    if (! preview.matchControlsVisible() || matchBatchService == nullptr) return;
+    const auto prefs = preview.matchPanel()->preferences();
+    const bool matchOn = prefs.matchBpm || prefs.matchScale;
+    const int selectedCount = library.getSelectedRowCount();
+    if (! matchOn || selectedCount <= 1) return;
+
+    if (prefs.matchBpm && matchHostTempo)
+    {
+        const auto tempo = matchHostTempo();
+        if (tempo.revision != batchTempoRevision)
+        {
+            batchTempoRevision = tempo.revision;
+            if (tempo.valid != batchTempoValid
+                || (tempo.valid && std::abs (tempo.bpm - batchTempoBpm) > 1.0e-6))
+            {
+                refreshMatchBatch (true);
+                return;
+            }
+        }
+    }
+
+    if (batchTempoPending)
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        if (now - batchTempoChangedAtMs >= 250)
+            refreshMatchBatch (false);
+        return;
+    }
+
+    const auto state = matchBatchService->poll();
+    if (state.batchKey != matchBatchKey) return;
+    switch (state.status)
+    {
+        case MatchBatchService::Status::preparing:
+            updateMatchBatchStatusText ("Preparing matched batch ("
+                + juce::String (state.completed) + "/" + juce::String (state.total) + ")...");
+            break;
+        case MatchBatchService::Status::ready:
+        {
+            const auto readyMsg = state.transformed == state.total
+                ? "Ready to drag " + juce::String (state.total) + " matched files"
+                : "Ready to drag " + juce::String (state.total) + " files ("
+                    + juce::String (state.transformed) + " matched)";
+            updateMatchBatchStatusText (readyMsg);
+            break;
+        }
+        case MatchBatchService::Status::blocked:
+        case MatchBatchService::Status::failed:
+            updateMatchBatchStatusText (state.error);
+            break;
+        case MatchBatchService::Status::idle:
+        case MatchBatchService::Status::cancelled:
+            break;
+    }
+#endif
 }
 
 bool MainComponent::beginMatchedDrag(const std::vector<SampleRecord>& records,
@@ -482,22 +679,133 @@ bool MainComponent::beginMatchedDrag(const std::vector<SampleRecord>& records,
     const auto prefs = preview.matchPanel()->preferences();
     const bool matchOn = prefs.matchBpm || prefs.matchScale;
     if (! matchOn) return false;
-    const bool sameSource = records.size() == 1
-        && juce::File(records.front().filePath) == preview.loadedFilePath();
-    const auto decision = resolveMatchedDrag(matchOn, (int) records.size(), sameSource,
-                                              preview.matchedPreviewIsCurrent(),
-                                              preview.matchedPreviewFile(),
-                                              preview.matchDragBlockMessage());
-    if (decision.startsDrag())
+
+    if (records.size() <= 1)
     {
-        juce::StringArray files;
-        files.add(decision.file.getFullPathName());
-        ExternalFileDrag::start(files, source);
+        const bool sameSource = records.size() == 1
+            && juce::File(records.front().filePath) == preview.loadedFilePath();
+        const auto decision = resolveMatchedDrag(matchOn, (int) records.size(), sameSource,
+                                                  preview.matchedPreviewIsCurrent(),
+                                                  preview.matchedPreviewFile(),
+                                                  preview.matchDragBlockMessage());
+        if (decision.startsDrag())
+        {
+            juce::StringArray files;
+            files.add(decision.file.getFullPathName());
+            ExternalFileDrag::start(files, source, matchedDragHandler);
+            return true;
+        }
+        status.setText(decision.message, juce::dontSendNotification);
         return true;
     }
-    status.setText(decision.message, juce::dontSendNotification);
+
+#if SONICATOR_ENABLE_MATCH
+    if (matchBatchService == nullptr) return false;
+    const auto host = matchHostTempo ? matchHostTempo() : plugin::HostTempoValue {};
+    auto sourceLookup = [this] (const juce::File& file, int64_t& size, int64_t& modified)
+    {
+        return buildMatchSource (file, size, modified);
+    };
+    const auto plan = planMatchBatch (records, prefs, host, sourceLookup);
+    if (plan.blocked)
+    {
+        matchBatchService->cancel();
+        matchBatchKey = plan.batchKey;
+        const auto decision = resolveBatchMatchedDrag (true, false, false, {}, plan.blockReason);
+        updateMatchBatchStatusText (decision.message);
+        return true;
+    }
+
+    matchBatchKey = plan.batchKey;
+    const auto state = matchBatchService->poll();
+    juce::StringArray readyFiles;
+    bool ready = false;
+    juce::String failureError;
+    int completed = 0;
+    const int total = (int) plan.items.size();
+
+    if (state.isReadyFor (plan.batchKey))
+    {
+        readyFiles = state.files;
+        ready = true;
+        completed = state.completed;
+    }
+    else if (tryResolveCachedBatch (plan, matchBatchFolder, readyFiles))
+    {
+        ready = true;
+        completed = total;
+    }
+    else if (state.status == MatchBatchService::Status::preparing
+             && state.batchKey == plan.batchKey)
+    {
+        completed = state.completed;
+    }
+    else if (state.status == MatchBatchService::Status::failed
+             && state.batchKey == plan.batchKey)
+    {
+        failureError = state.error;
+    }
+    else
+    {
+        MatchBatchRequest request;
+        request.batchKey = plan.batchKey;
+        request.exportRoot = matchBatchFolder;
+        request.items = plan.items;
+        matchBatchService->submit (std::move (request));
+    }
+
+    const auto decision = resolveBatchMatchedDrag (true, true, ready, readyFiles,
+                                                   failureError, completed, total);
+    if (decision.startsDrag())
+    {
+        ExternalFileDrag::start (decision.files, source, matchedDragHandler);
+        return true;
+    }
+    updateMatchBatchStatusText (decision.message);
     return true;
+#else
+    return false;
+#endif
 }
+
+namespace {
+bool isPhysicalStereoPair (const juce::File& file, juce::AudioFormatManager& formats,
+                           const juce::AudioFormatReader& reader)
+{
+    if (reader.numChannels != 1 || reader.lengthInSamples <= 0 || reader.sampleRate <= 0.0)
+        return false;
+    const auto name = parseStereoName (file.getFileName());
+    if (name.side == 0 || name.base.isEmpty()) return false;
+
+    const auto parent = file.getParentDirectory();
+    const auto extension = file.getFileName().fromLastOccurrenceOf (".", true, false);
+    const auto last = name.suffix[name.suffix.length() - 1];
+    const bool upper = juce::CharacterFunctions::isUpperCase (last);
+    const auto complement = name.suffix.dropLastCharacters (1)
+        + (name.side < 0 ? (upper ? "R" : "r") : (upper ? "L" : "l"));
+    auto partner = parent.getChildFile (name.base + complement + extension);
+    if (! partner.existsAsFile())
+    {
+        for (const auto& entry : juce::RangedDirectoryIterator (parent, false, "*" + extension,
+                                                                juce::File::findFiles,
+                                                                juce::File::FollowSymlinks::no))
+        {
+            const auto other = parseStereoName (entry.getFile().getFileName());
+            if (other.side == -name.side && other.base.equalsIgnoreCase (name.base))
+            {
+                partner = entry.getFile();
+                break;
+            }
+        }
+    }
+    if (! partner.existsAsFile() || partner == file) return false;
+    std::unique_ptr<juce::AudioFormatReader> partnerReader (formats.createReaderFor (partner));
+    return partnerReader != nullptr
+        && partnerReader->numChannels == 1
+        && partnerReader->sampleRate == reader.sampleRate
+        && partnerReader->lengthInSamples == reader.lengthInSamples;
+}
+} // namespace
 
 std::optional<MatchSource> MainComponent::buildMatchSource(const juce::File& file,
                                                            int64_t& sourceSize,
@@ -507,18 +815,57 @@ std::optional<MatchSource> MainComponent::buildMatchSource(const juce::File& fil
     const auto record = readRepo->findByPath (file.getFullPathName());
     if (! record.has_value()) return std::nullopt;
 
-    juce::AudioFormatManager formats;
-    registerSonicatorFormats (formats);
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
-    // Sampler banks, tracker modules, disc entries and REX containers have no single ordinary
-    // reader here; they are refused explicitly instead of matching only their first part.
-    if (reader == nullptr || reader->numChannels < 1 || reader->numChannels > 2
-        || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
-        return std::nullopt;
-
+    const auto& registry = FormatRegistry::instance();
+    const auto kind = registry.classify (file);
     SmartResult result;
     if (const auto stored = readRepo->smartResult (record->id)) result = *stored;
     const auto identity = "catalog:" + juce::String (record->id) + ":" + file.getFullPathName();
+
+    if (kind == FormatKind::Rex2)
+    {
+        const auto metadata = extractRex2Metadata (file);
+        if (metadata.error.isNotEmpty()) return std::nullopt;
+        const auto& info = metadata.info;
+        if (info.channels < 1 || info.channels > 2 || info.sampleRate <= 0 || info.frames <= 0
+            || info.sdatOffset <= 0 || info.sdatSize <= 0 || (info.format != 3 && info.format != 5))
+            return std::nullopt;
+
+        auto source = sourceFromSmartResult (result, identity, 0, info.frames,
+                                             (double) info.sampleRate, info.channels);
+        if (source.structure != MatchStructure::oneShot)
+            source.structure = MatchStructure::rexLoop;
+        if (source.bpmState == MetadataState::unknown && result.bpmOverride == OverrideState::None)
+        {
+            const double rexTempo = (std::isfinite (info.originalTempo) && info.originalTempo >= 20.0
+                                     && info.originalTempo <= 400.0)
+                ? info.originalTempo
+                : ((std::isfinite (info.previewTempo) && info.previewTempo >= 20.0
+                    && info.previewTempo <= 400.0)
+                       ? info.previewTempo
+                       : 0.0);
+            if (rexTempo > 0.0)
+            {
+                source.bpm = rexTempo;
+                source.bpmState = MetadataState::known;
+            }
+        }
+        sourceSize = file.getSize();
+        sourceModified = file.getLastModificationTime().toMilliseconds();
+        return source;
+    }
+
+    // Sampler banks, tracker modules, disc entries and split L/R stereo pairs have no single
+    // ordinary reader here; refuse them explicitly instead of matching only their first part.
+    if (kind != FormatKind::AudioPcm) return std::nullopt;
+
+    juce::AudioFormatManager formats;
+    registerSonicatorFormats (formats);
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->numChannels < 1 || reader->numChannels > 2
+        || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+        return std::nullopt;
+    if (isPhysicalStereoPair (file, formats, *reader)) return std::nullopt;
+
     auto source = sourceFromSmartResult (result, identity, 0, reader->lengthInSamples,
                                          reader->sampleRate, (int) reader->numChannels);
     sourceSize = file.getSize();

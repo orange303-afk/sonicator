@@ -32,6 +32,8 @@
 #include "core/settings/AppSettings.h"
 #include "core/match/MatchPreferences.h"
 #include "core/match/MatchTypes.h"
+#include "core/match/MatchBatchService.h"
+#include "core/export/ExternalFileDrag.h"
 #include "plugin/HostTempoSnapshot.h"
 #include "core/contribute/ContributionUploader.h"
 #include "core/contribute/PlatformName.h"
@@ -193,6 +195,13 @@ public:
     // Shared Match drag entry point for a library row and a cloud point. Returns true when the
     // gesture was handled by Match, false when the ordinary drag path should run.
     bool beginMatchedDrag(const std::vector<SampleRecord>&, juce::Component* source);
+    void setMatchedDragHandlerForTest(ExternalFileDrag::DragFunction handler)
+    {
+        matchedDragHandler = std::move(handler);
+    }
+    void setMatchExportRootForTest(const juce::File& folder);
+    bool waitForMatchedBatchForTest(int timeoutMs);
+    juce::String statusTextForTest() const { return status.getText(); }
     // Find similar from a catalog id: the same entry point the sample context menu uses, so a
     // command or a test can start a search without going through a menu. False when the id is not
     // in the catalog or the catalog is not open.
@@ -681,5 +690,19 @@ private:
     void processFeedbackSample(SampleRepository&, int64_t);
     std::unique_ptr<std::thread> featureV2Worker;
     std::atomic<bool> cancelFeatureV2{ false };
+    std::function<plugin::HostTempoValue()> matchHostTempo;
+    std::unique_ptr<MatchBatchService> matchBatchService;
+    juce::File matchBatchFolder;
+    ExternalFileDrag::DragFunction matchedDragHandler;
+    juce::String matchBatchKey;
+    juce::String lastReportedBatchStatus;
+    juce::uint64 batchTempoRevision = 0;
+    bool batchTempoValid = false;
+    double batchTempoBpm = 0.0;
+    bool batchTempoPending = false;
+    juce::uint64 batchTempoChangedAtMs = 0;
+    void refreshMatchBatch(bool debounceTempo);
+    void pollMatchBatch();
+    void updateMatchBatchStatusText(const juce::String& text);
 };
 } // namespace sonicator

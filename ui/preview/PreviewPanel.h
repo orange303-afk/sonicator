@@ -177,6 +177,7 @@ public:
     void tickMatchForTest(juce::uint64 nowMs) { tickMatch(nowMs); }
     bool matchedPreviewIsCurrent() const;
     juce::File matchedPreviewFile() const { return matchPreparedFile; }
+    void setMatchFolderForTest(const juce::File& folder) { matchFolder = folder; }
     PluginMatchControls* matchPanel() { return matchControls.get(); }
     int64_t editingSampleId = 0;
     std::function<void(const juce::File& target, int64_t sampleId)> onFileSavedInPlace;

@@ -1,8 +1,12 @@
 #include "core/match/OfflineMatchRenderer.h"
 #include "core/match/MatchPolicy.h"
+#include "core/audio/FormatRegistry.h"
 #include "core/audio/SonicatorFormats.h"
 #include "core/export/AudioExporter.h"
+#include "core/rex/Rex2Decoder.h"
+#include "core/smart/Rex2Metadata.h"
 #include "rubberband/RubberBandStretcher.h"
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -199,21 +203,48 @@ MatchRenderResult renderMatch (const MatchRenderRequest& request, CancelCheck ca
         return result;
     }
 
-    juce::AudioFormatManager formats;
-    registerSonicatorFormats (formats);
-    auto reader = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (request.sourceFile));
-    if (reader == nullptr)
+    const bool isRex2 = FormatRegistry::instance().classify (request.sourceFile) == FormatKind::Rex2;
+    std::unique_ptr<juce::AudioFormatReader> reader;
+    int channels = 0;
+    double sampleRate = 0.0;
+    int64_t totalSourceFrames = 0;
+    if (isRex2)
     {
-        result.error = "Source audio cannot be read";
-        return result;
+        const auto metadata = extractRex2Metadata (request.sourceFile);
+        if (metadata.error.isNotEmpty())
+        {
+            result.error = metadata.error;
+            return result;
+        }
+        const auto& info = metadata.info;
+        channels = info.channels;
+        sampleRate = (double) info.sampleRate;
+        totalSourceFrames = info.frames;
+        if (info.sdatOffset <= 0 || info.sdatSize <= 0 || (info.format != 3 && info.format != 5))
+        {
+            result.error = "Source audio cannot be read";
+            return result;
+        }
     }
-    const int channels = (int) reader->numChannels;
+    else
+    {
+        juce::AudioFormatManager formats;
+        registerSonicatorFormats (formats);
+        reader.reset (formats.createReaderFor (request.sourceFile));
+        if (reader == nullptr)
+        {
+            result.error = "Source audio cannot be read";
+            return result;
+        }
+        channels = (int) reader->numChannels;
+        sampleRate = reader->sampleRate;
+        totalSourceFrames = reader->lengthInSamples;
+    }
     if (channels < 1 || channels > 2)
     {
         result.error = "Only mono and stereo sources are supported for Match";
         return result;
     }
-    const double sampleRate = reader->sampleRate;
     if (! std::isfinite (sampleRate) || sampleRate <= 0.0)
     {
         result.error = "Source sample rate is not usable";
@@ -227,7 +258,7 @@ MatchRenderResult renderMatch (const MatchRenderRequest& request, CancelCheck ca
         return result;
     }
     if (request.source.startFrame < 0
-        || request.source.startFrame + request.source.sourceFrames > reader->lengthInSamples)
+        || request.source.startFrame + request.source.sourceFrames > totalSourceFrames)
     {
         result.error = "Source range is outside the file";
         return result;
@@ -276,6 +307,32 @@ MatchRenderResult renderMatch (const MatchRenderRequest& request, CancelCheck ca
     {
         result.error = "Not enough disk space for the matched WAV";
         return result;
+    }
+
+    // Decode REX2 DWOP audio only after fingerprint, cache reuse, and disk-space checks pass.
+    Rex2Audio rexAudio;
+    if (isRex2)
+    {
+        if (cancel && cancel())
+        {
+            result.cancelled = true;
+            result.error = "Match cancelled";
+            return result;
+        }
+        juce::String rexError;
+        if (! decodeRex2Audio (request.sourceFile, rexAudio, rexError))
+        {
+            result.error = rexError.isNotEmpty() ? rexError : "REX2 audio cannot be decoded";
+            return result;
+        }
+        if (rexAudio.channels != channels || (double) rexAudio.sampleRate != sampleRate
+            || (int64_t) rexAudio.left.size() < request.source.startFrame + request.source.sourceFrames
+            || (channels > 1
+                && (int64_t) rexAudio.right.size() < request.source.startFrame + request.source.sourceFrames))
+        {
+            result.error = "Decoded REX2 audio shape does not match its header";
+            return result;
+        }
     }
 
     // The partial keeps a .wav extension so the format manager can reopen it for validation.
@@ -336,7 +393,18 @@ MatchRenderResult renderMatch (const MatchRenderRequest& request, CancelCheck ca
     stretcher->setExpectedInputDuration ((size_t) request.source.sourceFrames);
 
     juce::AudioBuffer<float> input (channels, (int) juce::jmin (blockFrames, request.source.sourceFrames));
-    const bool stereo = channels > 1;
+    auto readBlock = [&] (juce::AudioBuffer<float>& dest, int64_t position, int count)
+    {
+        if (! isRex2)
+        {
+            readIntoBuffer (*reader, dest, position, count, channels);
+            return;
+        }
+        dest.clear();
+        std::copy_n (rexAudio.left.data() + position, count, dest.getWritePointer (0));
+        if (channels > 1)
+            std::copy_n (rexAudio.right.data() + position, count, dest.getWritePointer (1));
+    };
 
     // Pass one: study the whole range. Nothing is written yet, so a cancelled study leaves no
     // partial file behind.
@@ -351,7 +419,7 @@ MatchRenderResult renderMatch (const MatchRenderRequest& request, CancelCheck ca
             return result;
         }
         const int count = (int) juce::jmin<int64_t> (input.getNumSamples(), request.source.sourceFrames - offset);
-        readIntoBuffer (*reader, input, request.source.startFrame + offset, count, channels);
+        readBlock (input, request.source.startFrame + offset, count);
         stretcher->study (input.getArrayOfReadPointers(), (size_t) count,
                           offset + count >= request.source.sourceFrames);
         offset += count;
@@ -406,7 +474,7 @@ MatchRenderResult renderMatch (const MatchRenderRequest& request, CancelCheck ca
             return result;
         }
         const int count = (int) juce::jmin<int64_t> (input.getNumSamples(), request.source.sourceFrames - offset);
-        readIntoBuffer (*reader, input, request.source.startFrame + offset, count, channels);
+        readBlock (input, request.source.startFrame + offset, count);
         stretcher->process (input.getArrayOfReadPointers(), (size_t) count,
                             offset + count >= request.source.sourceFrames);
         offset += count;

@@ -52,4 +52,59 @@ inline MatchedDragDecision resolveMatchedDrag (bool matchEnabled, int itemCount,
     decision.message = "Preparing matched audio...";
     return decision;
 }
+
+// Batch drag decision when multiple library rows are selected with Match enabled. Every item in
+// the selection must be ready (transformed or confirmed passthrough) before an OS drag starts.
+struct BatchMatchedDragDecision
+{
+    enum class Status { bypass, ready, pending, blocked };
+    Status status = Status::bypass;
+    juce::StringArray files;
+    juce::String message;
+
+    bool handled() const { return status != Status::bypass; }
+    bool startsDrag() const { return status == Status::ready; }
+};
+
+inline BatchMatchedDragDecision resolveBatchMatchedDrag (bool matchEnabled, bool sameBatch,
+                                                         bool ready,
+                                                         const juce::StringArray& preparedFiles,
+                                                         const juce::String& blockReason = {},
+                                                         int completedCount = 0,
+                                                         int totalCount = 0)
+{
+    BatchMatchedDragDecision decision;
+    if (! matchEnabled) return decision;
+    if (blockReason.isNotEmpty())
+    {
+        decision.status = BatchMatchedDragDecision::Status::blocked;
+        decision.message = blockReason;
+        return decision;
+    }
+    decision.status = BatchMatchedDragDecision::Status::pending;
+    if (sameBatch && ready && ! preparedFiles.isEmpty())
+    {
+        bool allExist = true;
+        for (const auto& path : preparedFiles)
+        {
+            if (! juce::File (path).existsAsFile())
+            {
+                allExist = false;
+                break;
+            }
+        }
+        if (allExist)
+        {
+            decision.status = BatchMatchedDragDecision::Status::ready;
+            decision.files = preparedFiles;
+            return decision;
+        }
+    }
+    if (totalCount > 0)
+        decision.message = "Preparing matched batch (" + juce::String (completedCount)
+            + "/" + juce::String (totalCount) + ")...";
+    else
+        decision.message = "Preparing matched batch...";
+    return decision;
+}
 } // namespace sonicator
