@@ -5,7 +5,8 @@
 namespace sonicator::play {
 
 // Custom recessed pill rail for mode switching (Oneshot | Loop | Slice) or Instrument badge.
-class PlaySegmentedBar final : public juce::Component
+class PlaySegmentedBar final : public juce::Component,
+                               public juce::SettableTooltipClient
 {
 public:
     PlaySegmentedBar();

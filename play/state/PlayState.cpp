@@ -49,6 +49,16 @@ juce::MemoryBlock PlayExtraState::serialize(const PlayExtraState& extra,
     root.setAttribute("browserFolder", extra.browserFolder);
     root.setAttribute("browserSearch", extra.browserSearch);
     root.setAttribute("browserStarredOnly", extra.browserStarredOnly);
+    root.setAttribute("browserLibFrac", (double) juce::jlimit(0.10f, 0.70f, extra.browserLibFrac));
+    root.setAttribute("browserFavFrac", (double) juce::jlimit(0.10f, 0.70f, extra.browserFavFrac));
+    {
+        juce::StringArray tagStrs;
+        for (int64_t id : extra.browserTags) tagStrs.add(juce::String(id));
+        root.setAttribute("browserTags", tagStrs.joinIntoString(","));
+    }
+    root.setAttribute("browserType", extra.browserType);
+    root.setAttribute("browserCategories", extra.browserCategories.joinIntoString(","));
+    root.setAttribute("browserCategoryLabel", extra.browserCategoryLabel);
     root.setAttribute("selectedSlice", extra.selectedSlice);
     root.setAttribute("windowWidth", juce::jlimit(minimumWidth, maximumWidth, extra.windowWidth));
     root.setAttribute("windowHeight", juce::jlimit(minimumHeight, maximumHeight, extra.windowHeight));
@@ -102,6 +112,26 @@ bool PlayExtraState::deserialize(const void* data, size_t size,
     parsed.browserFolder = root->getStringAttribute("browserFolder");
     parsed.browserSearch = root->getStringAttribute("browserSearch");
     parsed.browserStarredOnly = root->getBoolAttribute("browserStarredOnly", false);
+    parsed.browserLibFrac = juce::jlimit(0.10f, 0.70f, (float) root->getDoubleAttribute("browserLibFrac", 0.28));
+    parsed.browserFavFrac = juce::jlimit(0.10f, 0.70f, (float) root->getDoubleAttribute("browserFavFrac", 0.22));
+    {
+        juce::StringArray tagTokens;
+        tagTokens.addTokens(root->getStringAttribute("browserTags"), ",", "");
+        for (const auto& tok : tagTokens)
+        {
+            const int64_t id = tok.trim().getLargeIntValue();
+            if (id > 0) parsed.browserTags.push_back(id);
+        }
+    }
+    parsed.browserType = root->getStringAttribute("browserType");
+    {
+        juce::StringArray catTokens;
+        catTokens.addTokens(root->getStringAttribute("browserCategories"), ",", "");
+        catTokens.trim();
+        catTokens.removeEmptyStrings();
+        parsed.browserCategories = std::move(catTokens);
+    }
+    parsed.browserCategoryLabel = root->getStringAttribute("browserCategoryLabel");
     parsed.selectedSlice = juce::jlimit(0, maxPlaySlices - 1, root->getIntAttribute("selectedSlice", 0));
     parsed.windowWidth = juce::jlimit(minimumWidth, maximumWidth,
                                       root->getIntAttribute("windowWidth", defaultWidth));

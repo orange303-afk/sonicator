@@ -9,7 +9,9 @@
 
 namespace sonicator::play {
 
-class PlayProcessor final : public juce::AudioProcessor
+class PlayProcessor final : public juce::AudioProcessor,
+                            private juce::AudioProcessorValueTreeState::Listener,
+                            private juce::AsyncUpdater
 {
 public:
     static inline constexpr const char* productName = "SONICATOR Play";
@@ -49,7 +51,7 @@ public:
 
     // Async asset loading & editing (message thread only).
     void requestLoadFile(const juce::File& file, int subIndex = 0, int sampleIndex = 0,
-                         bool keepUserSlices = false);
+                         bool keepUserSlices = false, bool preserveUserParams = false);
     void selectProgram(int programIndex);
     void selectInstrumentSample(int sampleIndex);
     void selectTrackerSlot(int slotIndex);
@@ -58,6 +60,7 @@ public:
     void setSingleEnvelope(const EnvelopeCurve& env);
     EnvelopeCurve singleEnvelope() const;
     void redetectSlices(float sensitivityPercent);
+    void setCustomSliceStarts(const std::vector<int64_t>& starts);
     void setSliceEnvelope(int sliceIndex, const EnvelopeCurve& env);
     void selectSlice(int sliceIndex);
     std::vector<SliceRegion> sliceRegions() const;
@@ -72,7 +75,12 @@ public:
     PlayExtraState extraState() const;
     void updateWindowSize(int width, int height);
     void updateSidebarWidth(int width);
-    void updateBrowserContext(const juce::String& folder, const juce::String& search, bool starredOnly);
+    void updateBrowserContext(const juce::String& folder, const juce::String& search, bool starredOnly,
+                              const std::vector<int64_t>& tagIds = {},
+                              const juce::String& type = {},
+                              const juce::StringArray& categories = {},
+                              const juce::String& categoryLabel = {});
+    void updateBrowserSplitters(float libFrac, float favFrac);
 
     juce::String lastStatusMessage() const;
     int stateGeneration() const;
@@ -80,6 +88,8 @@ public:
     bool isLoading() const noexcept { return loadingFlag.load(std::memory_order_acquire); }
 
 private:
+    void parameterChanged(const juce::String& parameterID, float newValue) override;
+    void handleAsyncUpdate() override;
     void handleAssetLoaded(PlayLoadResult result);
     void publishCurrentSlices();
     void setModeParam(PlayMode mode);
@@ -100,7 +110,10 @@ private:
     int stateGen = 0;
     int assetGen = 0;
     bool pendingKeepUserSlices = false;
+    bool pendingPreserveUserParams = false;
     std::atomic<bool> loadingFlag { false };
+    std::atomic<bool> suppressSliceAutoRedetect { false };
+    std::atomic<float> pendingSliceSens { 55.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayProcessor)
 };

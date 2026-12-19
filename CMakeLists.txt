@@ -323,6 +323,8 @@ if(UNIX AND NOT APPLE)
 endif()
 juce_add_binary_data(SonicatorAssets SOURCES
     resources/branding/logo-silver.png
+    resources/branding/play-logo-dark.png
+    resources/branding/play-logo-light.png
     resources/branding/icon-window-256.png
     resources/fonts/Manrope-Regular.ttf
     resources/fonts/Manrope-Medium.ttf

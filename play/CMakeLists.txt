@@ -43,7 +43,8 @@ target_link_libraries(${play_target}
     PRIVATE
         SonicatorUI
         SonicatorAssets
-        juce::juce_audio_processors)
+        juce::juce_audio_processors
+        juce::juce_dsp)
 target_compile_definitions(${play_target} PUBLIC JUCE_VST3_CAN_REPLACE_VST2=0)
 
 if(WIN32)

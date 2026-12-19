@@ -23,7 +23,10 @@ public:
     std::function<void(int slotIndex)> onSelectTrackerSlot;
 
     void paint(juce::Graphics&) override;
+    void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
     void mouseMove(const juce::MouseEvent&) override;
     void mouseExit(const juce::MouseEvent&) override;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
@@ -35,6 +38,10 @@ private:
     const std::vector<PlaySubItem>& activeItems() const;
     int selectedItemIndex() const;
     int rowAt(int y) const;
+    int maxScrollY() const noexcept;
+    bool hasScrollbar() const noexcept;
+    juce::Rectangle<int> scrollbarLaneRect() const noexcept;
+    juce::Rectangle<float> scrollbarThumbRect() const noexcept;
     void paintExpressionAndMeta(juce::Graphics&, juce::Rectangle<float>);
 
     std::shared_ptr<const LoadedPlayAsset> asset;
@@ -42,8 +49,13 @@ private:
     Tab tab = Tab::Samples;
     int scrollY = 0;
     int hoveredRow = -1;
+    bool scrollbarHovered = false;
+    bool draggingScrollbar = false;
+    int scrollDragStartY = 0;
+    int scrollDragStartVal = 0;
     static constexpr int headerH = 26;
     static constexpr int rowH = 24;
+    static constexpr int scrollbarLaneW = 12;
     juce::Rectangle<int> samplesTabRect, programsTabRect;
 };
 

@@ -33,6 +33,29 @@ enum class LoopDirection : int
     Sustain = 2
 };
 
+enum class StartModSource : int
+{
+    Lfo = 0,
+    Velocity = 1,
+    ModWheel = 2,
+    Aftertouch = 3
+};
+
+struct TransientPoint
+{
+    int64_t frame = 0;
+    float strength = 0.0f;
+};
+
+struct TransientNoveltyCurve
+{
+    std::vector<TransientPoint> points;
+    float maxStrength = 0.0f;
+    float meanStrength = 0.0f;
+    int64_t totalFrames = 0;
+    int sampleRate = 44100;
+};
+
 enum class PlayFilterMode : int
 {
     Off = 0,
@@ -253,6 +276,8 @@ struct LoadedPlayAsset
     int64_t nativeLoopEnd = 0;
     std::vector<int64_t> nativeSliceStarts;
     double nativeBpm = 0.0;
+    int64_t firstNonSilentFrame = 0;
+    TransientNoveltyCurve transientNovelty;
 
     // Instrument sources & zones.
     std::vector<SampleAudioPtr> sources;
@@ -294,19 +319,31 @@ struct PlayRuntimeParams
 
     // Oneshot
     float startPos = 0.0f;
+    float endPos = 1.0f;
     float startRand = 0.0f;
-    bool oneshotGate = false;
+    float startModDepth = 0.0f;
+    StartModSource startModSource = StartModSource::Lfo;
+    float startModRateHz = 0.5f;
+    bool oneshotGate = true;
+
+    // Key-gated amp ADSR (Oneshot & Loop)
+    float ampAttackSec = 0.002f;
+    float ampDecaySec = 0.25f;
+    float ampSustain = 1.0f;
+    float ampReleaseSec = 0.15f;
 
     // Loop (FL-style crossfade)
     float loopStart = 0.0f;
     float loopEnd = 1.0f;
     float loopCrossfade = 0.08f; // fraction of loop length (0..0.5)
     LoopDirection loopDirection = LoopDirection::Forward;
+    bool loopSnapZero = true;
 
     // Slice
     int sliceStartNote = 36;
     bool sliceChoke = true;
     bool sliceGate = true;
+    bool sliceContinuous = false;
 
     // Instrument non-destructive macro offsets (-1..+1)
     float instAttack = 0.0f;
@@ -318,13 +355,16 @@ struct PlayRuntimeParams
 
     // EQ
     bool eqEnabled = false;
+    float eqLowCutHz = 20.0f;
     float eqLowDb = 0.0f;
     float eqMidFreq = 1200.0f;
     float eqMidDb = 0.0f;
     float eqHighDb = 0.0f;
+    float eqHighCutHz = 20000.0f;
 
-    // Poly / Glide
+    // Poly / Legato / Glide
     bool monoMode = false;
+    bool legato = false;
     float glideMs = 0.0f;
 
     // Optional UI audition hint
@@ -344,6 +384,8 @@ struct PlayTelemetrySnapshot
     uint64_t activeSliceMask = 0;
     std::array<float, maxPlayheadTelemetry> playheads {};
     int playheadCount = 0;
+    float modStartNorm = 0.0f;
+    float lastTriggerStartNorm = -1.0f;
 };
 
 } // namespace sonicator::play

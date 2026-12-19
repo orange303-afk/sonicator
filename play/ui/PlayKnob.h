@@ -8,7 +8,8 @@ namespace sonicator::play {
 // Precision Studio rotary dial: anodized disc, 270-degree track + accent value arc,
 // bipolar center origin support, hover ring, tabular readout, Shift fine-tune, double-click
 // reset, wheel adjust, and inline text editor on right-click or Alt+click.
-class PlayKnob final : public juce::Component
+class PlayKnob final : public juce::Component,
+                       public juce::SettableTooltipClient
 {
 public:
     PlayKnob();

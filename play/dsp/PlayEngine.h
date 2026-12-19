@@ -42,6 +42,14 @@ public:
 
     PlayTelemetrySnapshot readTelemetry() const noexcept;
 
+    // Live EQ FFT analyzer access (message thread).
+    void setEqAnalyzerObserving(bool on) noexcept { eq.setObserving(on); }
+    void updateEqSpectrum() noexcept { eq.updateSpectrum(); }
+    void readEqSpectrum(std::array<float, PlayEq::spectrumBinCount>& out, bool postEq) const noexcept
+    {
+        eq.getSpectrum(out, postEq);
+    }
+
 private:
     struct Voice
     {
@@ -50,12 +58,15 @@ private:
         bool sustained = false;
         bool isInstrument = false;
         bool isSlice = false;
+        bool sliceContinuous = false;
         bool isLooping = false;
+        bool hasLooped = false;
         bool pingPong = false;
         bool sustainLoop = false;
         bool directionReverse = false;
         bool gate = true;
         int note = 0;
+        int baseNote = 60;
         int sliceIndex = -1;
         int exclusiveClass = 0;
         uint64_t age = 0;
@@ -66,6 +77,11 @@ private:
         int64_t endFrame = 0;
         int64_t loopStart = 0;
         int64_t loopEnd = 0;
+        int64_t cachedRawLoopStart = -1;
+        int64_t cachedRawLoopEnd = -1;
+        int64_t snappedLoopStart = 0;
+        int64_t snappedLoopEnd = 0;
+        bool cachedLoopSnap = false;
         double position = 0.0;
         double baseIncrement = 1.0;
         double targetNoteOffsetSemitones = 0.0;
@@ -156,6 +172,11 @@ private:
     float channelAftertouch = 0.0f; // 0..1
     bool sustainPedal = false;
     int lastMonoNote = -1;
+    static constexpr int monoNoteStackCap = 32;
+    std::array<int, monoNoteStackCap> monoHeldNotes {};
+    int monoHeldCount = 0;
+    double startLfoPhase = 0.0;
+    float lastModStartNorm = 0.0f;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothGain;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothPan;
@@ -173,8 +194,14 @@ private:
     std::atomic<uint64_t> telSliceMask { 0 };
     std::array<std::atomic<float>, maxPlayheadTelemetry> telPlayheads {};
     std::atomic<int> telPlayheadCount { 0 };
+    std::atomic<float> telModStartNorm { 0.0f };
+    std::atomic<float> telLastTriggerStartNorm { -1.0f };
+
+    float computeStartModNorm(const PlayRuntimeParams& params, float velocity, float polyAt) const noexcept;
 
     float nextRandom01() noexcept;
+    void pushMonoNote(int note) noexcept;
+    void removeMonoNote(int note) noexcept;
     int allocateVoice() noexcept;
     void handleMidi(const juce::MidiMessage& msg, const LoadedPlayAsset* asset,
                     const SliceTableSnapshot* slices, const PlayRuntimeParams& params) noexcept;

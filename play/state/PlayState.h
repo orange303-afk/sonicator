@@ -25,6 +25,12 @@ struct PlayExtraState
     juce::String browserFolder;
     juce::String browserSearch;
     bool browserStarredOnly = false;
+    float browserLibFrac = 0.28f;
+    float browserFavFrac = 0.22f;
+    std::vector<int64_t> browserTags;
+    juce::String browserType;
+    juce::StringArray browserCategories;
+    juce::String browserCategoryLabel;
     int selectedSlice = 0;
     int windowWidth = defaultWidth;
     int windowHeight = defaultHeight;

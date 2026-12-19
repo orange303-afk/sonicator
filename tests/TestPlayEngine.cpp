@@ -204,17 +204,36 @@ TEST_CASE("PlayEngine Instrument responds to velocity, pitch bend, mod wheel, af
     CHECK(atBuf.getRMSLevel(0, 0, 2048) < loud.getRMSLevel(0, 0, 2048) * 0.4f);
 }
 
-TEST_CASE("PlayEq response curve matches configured boost and bypass is transparent", "[play][dsp]")
+TEST_CASE("PlayEq response curve matches configured boost, cuts and bypass is transparent", "[play][dsp]")
 {
     PlayEq::Params p;
     p.enabled = false;
+    p.lowCutHz = 180.0f;
     p.lowDb = 6.0f;
+    p.highCutHz = 4000.0f;
     CHECK(PlayEq::magnitudeDbAt(100.0f, 44100.0f, p) == Catch::Approx(0.0f));
+    CHECK(PlayEq::magnitudeDbAt(40.0f, 44100.0f, p) == Catch::Approx(0.0f));
+    CHECK(PlayEq::magnitudeDbAt(12000.0f, 44100.0f, p) == Catch::Approx(0.0f));
 
     p.enabled = true;
+    p.lowCutHz = 20.0f;
+    p.highCutHz = 20000.0f;
+    p.lowDb = 0.0f;
     p.midFreq = 1000.0f;
     p.midDb = 9.0f;
     CHECK(PlayEq::magnitudeDbAt(1000.0f, 44100.0f, p) > 7.5f);
+
+    // Low Cut attenuates sub-bass cleanly
+    p.midDb = 0.0f;
+    p.lowCutHz = 150.0f;
+    CHECK(PlayEq::magnitudeDbAt(40.0f, 44100.0f, p) < -18.0f);
+    CHECK(std::abs(PlayEq::magnitudeDbAt(1000.0f, 44100.0f, p)) < 0.5f);
+
+    // High Cut attenuates top end cleanly
+    p.lowCutHz = 20.0f;
+    p.highCutHz = 4000.0f;
+    CHECK(PlayEq::magnitudeDbAt(12000.0f, 44100.0f, p) < -16.0f);
+    CHECK(std::abs(PlayEq::magnitudeDbAt(500.0f, 44100.0f, p)) < 0.5f);
 }
 
 TEST_CASE("PlayTransientDetector finds clear percussive bursts", "[play][dsp]")
@@ -269,4 +288,326 @@ TEST_CASE("PlayEngine safely swaps assets 50 times while voices are ringing", "[
     engine.processBlock(buf, empty, params);
     CHECK(engine.readTelemetry().activeVoices == 0);
     engine.drainRetired(true);
+}
+
+TEST_CASE("PlayEngine FL crossfade handles loopStart == 0 self-overlap seamlessly", "[play][dsp]")
+{
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(makeSineAsset(333.0, 2000, 44100, 60));
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Loop;
+    params.loopStart = 0.0f;
+    params.loopEnd = 1.0f;
+    params.loopCrossfade = 0.25f;
+    params.loopDirection = LoopDirection::Forward;
+
+    juce::AudioBuffer<float> buf(2, 8192);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(buf, midi, params);
+
+    CHECK(engine.readTelemetry().activeVoices == 1);
+    CHECK(buf.getRMSLevel(0, 4096, 4096) > 0.1f);
+    float maxDiff = 0.0f;
+    const float* d = buf.getReadPointer(0);
+    for (int i = 1; i < 8192; ++i)
+    {
+        REQUIRE(std::isfinite(d[i]));
+        maxDiff = std::max(maxDiff, std::abs(d[i] - d[i - 1]));
+    }
+    CHECK(maxDiff < 0.35f);
+}
+
+TEST_CASE("PlayEngine supports start modulation and endPos trimming", "[play][dsp]")
+{
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(makeSineAsset(440.0, 10000, 44100, 60));
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Oneshot;
+    params.startPos = 0.1f;
+    params.endPos = 0.5f;
+    params.startModSource = StartModSource::Velocity;
+    params.startModDepth = 0.5f;
+
+    juce::AudioBuffer<float> buf(2, 512);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(buf, midi, params);
+
+    const auto tel = engine.readTelemetry();
+    CHECK(tel.lastTriggerStartNorm == Catch::Approx(0.30f).margin(0.02f));
+}
+
+TEST_CASE("PlayTransientDetector skips leading silence for first slice and start", "[play][dsp]")
+{
+    SampleAudio a;
+    a.sampleRate = 44100;
+    a.channels = 1;
+    a.frames = 44100;
+    a.left.assign(44100, 0.0f);
+    // 4410 frames (100 ms) of leading silence, then 3 clear hits
+    for (int hit = 0; hit < 3; ++hit)
+    {
+        const int base = 4410 + hit * 11025;
+        for (int i = 0; i < 800 && base + i < a.frames; ++i)
+            a.left[(size_t) (base + i)] = std::exp(-(float) i / 120.0f) * std::sin((float) i * 0.2f);
+    }
+
+    const int64_t first = findFirstNonSilentFrame(a);
+    CHECK(first > 4000);
+    CHECK(first <= 4410);
+
+    const auto starts = detectSliceStarts(a, 60.0f, 32);
+    REQUIRE(starts.size() >= 3);
+    CHECK(starts.front() == first);
+
+    const auto regions = buildSliceRegions(a.frames, starts);
+    REQUIRE(! regions.empty());
+    CHECK(regions.front().startFrame == first);
+}
+
+TEST_CASE("PlayEq FFT spectrum analyzer tracks active signal frequency", "[play][dsp]")
+{
+    PlayEq eq;
+    eq.prepare(44100.0);
+    eq.setParams({ true, 20.0f, 0.0f, 1000.0f, 6.0f, 0.0f, 20000.0f });
+    eq.setObserving(true);
+
+    for (int i = 0; i < 8192; ++i)
+    {
+        float l = 0.7f * std::sin(2.0f * 3.14159265359f * 1000.0f * (float) i / 44100.0f);
+        float r = l;
+        eq.processSample(l, r);
+    }
+    eq.updateSpectrum();
+
+    std::array<float, PlayEq::spectrumBinCount> pre {}, post {};
+    eq.getSpectrum(pre, false);
+    eq.getSpectrum(post, true);
+
+    auto peakBin = [](const std::array<float, PlayEq::spectrumBinCount>& arr)
+    {
+        return (int) (std::max_element(arr.begin(), arr.end()) - arr.begin());
+    };
+    const int pb = peakBin(post);
+    // 1000 Hz on log scale 20..20000 Hz is at log(50)/log(1000) ~= 0.566 -> bin ~108 of 192
+    CHECK(pb >= 100);
+    CHECK(pb <= 116);
+    CHECK(post[(size_t) pb] > pre[(size_t) pb]);
+}
+
+TEST_CASE("PlayEngine Oneshot and Loop run key-gated ADSR envelope", "[play][dsp]")
+{
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(makeSineAsset(440.0, 44100, 44100, 60));
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Loop;
+    params.loopStart = 0.0f;
+    params.loopEnd = 1.0f;
+    params.loopCrossfade = 0.05f;
+    params.ampAttackSec = 0.05f;   // 2205 samples
+    params.ampDecaySec = 0.05f;    // 2205 samples
+    params.ampSustain = 0.4f;
+    params.ampReleaseSec = 0.12f;  // 5292 samples
+
+    juce::AudioBuffer<float> bufEarly(2, 512), bufPeak(2, 2048), bufSus(2, 4096), bufRel(2, 4096), bufDone(2, 4096);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(bufEarly, midi, params);
+    midi.clear();
+
+    // During early attack the level must be noticeably quieter than at peak
+    const float rmsEarly = bufEarly.getRMSLevel(0, 0, 512);
+    engine.processBlock(bufPeak, midi, params); // reaches ~2560 samples (~peak/decay)
+    const float rmsPeak = bufPeak.getRMSLevel(0, 1024, 1024);
+    CHECK(rmsEarly < rmsPeak);
+
+    // Advance into sustain plateau while holding key
+    for (int i = 0; i < 6; ++i)
+        engine.processBlock(bufSus, midi, params);
+    const float rmsSus = bufSus.getRMSLevel(0, 0, 4096);
+    CHECK(rmsSus > 0.1f);
+    CHECK(rmsSus < rmsPeak * 0.85f);
+
+    // Send noteOff and verify release fades down smoothly and voice terminates after releaseSec
+    midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    engine.processBlock(bufRel, midi, params);
+    midi.clear();
+    CHECK(engine.readTelemetry().activeVoices == 1);
+    const float rmsRelStart = bufRel.getRMSLevel(0, 0, 512);
+    const float rmsRelEnd = bufRel.getRMSLevel(0, 3584, 512);
+    CHECK(rmsRelEnd < rmsRelStart);
+
+    // Finish release tail
+    for (int i = 0; i < 4; ++i)
+        engine.processBlock(bufDone, midi, params);
+    CHECK(engine.readTelemetry().activeVoices == 0);
+}
+
+TEST_CASE("PlayEngine Mono Legato glides pitch without retriggering voice", "[play][dsp]")
+{
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(makeSineAsset(440.0, 44100, 44100, 60));
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Loop;
+    params.monoMode = true;
+    params.legato = true;
+    params.glideMs = 80.0f;
+    params.ampAttackSec = 0.002f;
+    params.ampSustain = 1.0f;
+
+    juce::AudioBuffer<float> bufLow(2, 4096), bufMid(2, 4096), bufHigh(2, 4096);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(bufLow, midi, params);
+    midi.clear();
+    CHECK(engine.readTelemetry().activeVoices == 1);
+
+    // Press C5 while holding C4 -> stays 1 voice, glides smoothly upward
+    midi.addEvent(juce::MidiMessage::noteOn(1, 72, 1.0f), 0);
+    engine.processBlock(bufMid, midi, params);
+    midi.clear();
+    CHECK(engine.readTelemetry().activeVoices == 1);
+
+    // Advance past glide time so frequency settles near 880 Hz (2x C4)
+    for (int i = 0; i < 6; ++i)
+        engine.processBlock(bufHigh, midi, params);
+    const int zcLow = countZeroCrossings(bufLow, 4096);
+    const int zcHigh = countZeroCrossings(bufHigh, 4096);
+    REQUIRE(zcLow > 50);
+    CHECK((double) zcHigh / (double) zcLow == Catch::Approx(2.0).margin(0.15));
+    CHECK(bufMid.getRMSLevel(0, 0, 512) > 0.25f);
+}
+
+TEST_CASE("PlayEngine Instrument mode honors master Pan parameter", "[play][dsp]")
+{
+    auto asset = std::make_shared<LoadedPlayAsset>();
+    asset->isInstrument = true;
+    asset->displayName = "PanInst";
+    asset->sources.push_back(makeSineAsset(440.0, 22050)->primaryAudio);
+    PlayZone z;
+    z.sourceIndex = 0;
+    z.keyLow = 0; z.keyHigh = 127;
+    z.velocityLow = 0; z.velocityHigh = 127;
+    z.rootKey = 60;
+    z.pan = 0.0;
+    z.articulation.ampEnv.specified = true;
+    z.articulation.ampEnv.attackSec = 0.001f;
+    z.articulation.ampEnv.sustainLevel = 1.0f;
+    asset->zones.push_back(z);
+
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(asset);
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Instrument;
+    params.pan = 1.0f; // hard right
+
+    juce::AudioBuffer<float> buf(2, 2048);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(buf, midi, params);
+
+    CHECK(buf.getRMSLevel(1, 256, 1500) > 0.2f);
+    CHECK(buf.getRMSLevel(0, 256, 1500) < 0.01f);
+}
+
+TEST_CASE("PlayEngine Ping-Pong loop starts at loopStart and bounces strictly inside loop bounds", "[play][dsp]")
+{
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(makeSineAsset(440.0, 10000, 44100, 60));
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Loop;
+    params.loopDirection = LoopDirection::PingPong;
+    params.loopStart = 0.35f;
+    params.loopEnd = 0.70f;
+    params.loopCrossfade = 0.05f;
+    params.loopSnapZero = true;
+    params.ampSustain = 1.0f;
+
+    juce::AudioBuffer<float> buf(2, 512);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+
+    float minPh = 1.0f;
+    float maxPh = 0.0f;
+    bool sawForward = false;
+    bool sawReverse = false;
+    float prevPh = -1.0f;
+
+    for (int block = 0; block < 40; ++block)
+    {
+        engine.processBlock(buf, midi, params);
+        midi.clear();
+        const auto tel = engine.readTelemetry();
+        REQUIRE(tel.activeVoices == 1);
+        REQUIRE(tel.playheadCount >= 1);
+        const float ph = tel.playheads[0];
+        minPh = std::min(minPh, ph);
+        maxPh = std::max(maxPh, ph);
+        if (prevPh >= 0.0f)
+        {
+            if (ph > prevPh + 0.002f) sawForward = true;
+            if (ph < prevPh - 0.002f) sawReverse = true;
+        }
+        prevPh = ph;
+    }
+
+    // Never drops back toward sample start (0.0); bounces cleanly inside ~[0.35 .. 0.70].
+    CHECK(minPh >= 0.33f);
+    CHECK(maxPh <= 0.72f);
+    CHECK(sawForward);
+    CHECK(sawReverse);
+}
+
+TEST_CASE("PlayEngine Slice continuous play continues past slice end through rest of sample", "[play][dsp]")
+{
+    auto asset = makeSineAsset(440.0, 8000, 44100, 60);
+    auto snap = std::make_shared<SliceTableSnapshot>();
+    snap->count = 2;
+    snap->slices[0].startFrame = 0;
+    snap->slices[0].endFrame = 4000;
+    snap->slices[1].startFrame = 4000;
+    snap->slices[1].endFrame = 8000;
+
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(asset);
+    engine.publishSlices(snap);
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Slice;
+    params.sliceStartNote = 36;
+    params.sliceGate = false;
+
+    // 1. Non-continuous: stops at frame 4000
+    params.sliceContinuous = false;
+    juce::AudioBuffer<float> buf(2, 5000);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 36, 1.0f), 0);
+    engine.processBlock(buf, midi, params);
+    CHECK(engine.readTelemetry().activeVoices == 0);
+    CHECK(buf.getRMSLevel(0, 4200, 600) < 0.01f);
+
+    // 2. Continuous: plays right past frame 4000 into slice 1 (active mask shifts to bit 1)
+    engine.resetVoices();
+    params.sliceContinuous = true;
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1, 36, 1.0f), 0);
+    engine.processBlock(buf, midi, params);
+    const auto tel = engine.readTelemetry();
+    CHECK(tel.activeVoices == 1);
+    CHECK((tel.activeSliceMask & (1ULL << 1)) != 0);
+    CHECK(buf.getRMSLevel(0, 4200, 600) > 0.2f);
 }

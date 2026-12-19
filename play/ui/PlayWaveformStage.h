@@ -1,5 +1,6 @@
 #pragma once
 #include "play/dsp/PlayTypes.h"
+#include "core/export/AudioExporter.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
@@ -13,27 +14,38 @@ class PlayWaveformStage final : public juce::Component,
 {
 public:
     PlayWaveformStage();
+    ~PlayWaveformStage() override;
 
     void setAsset(std::shared_ptr<const LoadedPlayAsset> asset);
     void setMode(PlayMode mode);
     void setSingleEnvelope(const EnvelopeCurve& env);
     void setSlices(const std::vector<SliceRegion>& slices, int selectedIndex);
+    void setShowSliceEnvelope(bool show);
+    bool isShowingSliceEnvelope() const noexcept { return showSliceEnvelope; }
     void setTelemetry(const PlayTelemetrySnapshot& tel);
     void bindParams(juce::AudioProcessorValueTreeState* apvts);
-    void setStatusChips(const juce::String& rootText, const juce::String& filterText,
-                        bool filterActive, bool eqActive, const juce::String& loopDirText = {});
+    void pollParameterChanges();
+    juce::String currentHoverHint() const;
+    void setRootChipText(const juce::String& rootText);
+    void resetZoom();
+
+    double viewStartNorm() const noexcept { return viewStart; }
+    double viewEndNorm() const noexcept { return viewEnd; }
+    void setViewRange(double startNorm, double endNorm);
+    ExportResult exportActiveSelectionToFolder(const juce::File& folder) const;
+    void triggerExternalDragFrom(juce::Component* sourceComp);
 
     std::function<void()> onPrevSample;
     std::function<void()> onNextSample;
     std::function<void(juce::Rectangle<int>)> onRootChipClicked;
-    std::function<void(juce::Rectangle<int>)> onFilterChipClicked;
-    std::function<void(juce::Rectangle<int>)> onLoopDirChipClicked;
-    std::function<void(juce::Rectangle<int>)> onEqChipClicked;
+    std::function<void()> onAutoResliceClicked;
     std::function<void(const EnvelopeCurve&)> onSingleEnvelopeChanged;
     std::function<void(int sliceIndex, const EnvelopeCurve&)> onSliceEnvelopeChanged;
     std::function<void(int sliceIndex)> onSliceSelected;
+    std::function<void(const std::vector<int64_t>&)> onSlicesEdited;
     std::function<void(const juce::File&)> onFileDropped;
     std::function<void(bool down)> onAuditionNote;
+    std::function<void(const juce::File& exportedWav, juce::Component* sourceComp)> onExternalDragRequested;
 
     void paint(juce::Graphics&) override;
     void resized() override;
@@ -41,7 +53,10 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseMove(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseMagnify(const juce::MouseEvent&, float magnifyAmount) override;
 
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void fileDragEnter(const juce::StringArray&, int, int) override;
@@ -49,16 +64,70 @@ public:
     void filesDropped(const juce::StringArray& files, int, int) override;
 
 private:
-    enum class DragTarget { None, EnvNode, StartMarker, LoopStart, LoopEnd };
+    enum class DragTarget
+    {
+        None,
+        Pan,
+        EnvNode,
+        AdsrAttack,
+        AdsrDecaySustain,
+        AdsrSustainHold,
+        AdsrRelease,
+        StartMarker,
+        EndMarker,
+        OneshotRange,
+        LoopStart,
+        LoopEnd,
+        LoopRange,
+        LoopXfade,
+        SliceMarker
+    };
+
+    struct AdsrVisualValues
+    {
+        float attackSec = 0.002f;
+        float decaySec = 0.25f;
+        float sustain = 1.0f;
+        float releaseSec = 0.15f;
+    };
+
+    struct AdsrPoints
+    {
+        juce::Point<float> p0;
+        juce::Point<float> pA;
+        juce::Point<float> pD;
+        juce::Point<float> pS;
+        juce::Point<float> pR;
+    };
 
     juce::Rectangle<float> waveRect() const;
+    juce::Rectangle<float> markerRailRect() const;
     juce::Rectangle<float> activeEnvelopeRect() const;
     EnvelopeCurve& editableCurve();
     const EnvelopeCurve& editableCurve() const;
+
+    float normToX(double norm, const juce::Rectangle<float>& r) const noexcept;
+    double xToNorm(float x, const juce::Rectangle<float>& r) const noexcept;
+    float snapNorm(float norm, bool bypassSnap) const noexcept;
+    void zoomAround(float anchorX, double zoomFactor);
+    void updateZoomResetButton();
+    void updateHoverCursor(const juce::MouseEvent& e);
+
     void paintWaveform(juce::Graphics&, const juce::Rectangle<float>&);
+    void paintCrossfadeRegion(juce::Graphics&, const juce::Rectangle<float>&, float ls, float le, float xf);
     void paintEnvelope(juce::Graphics&, const juce::Rectangle<float>&, const EnvelopeCurve&, bool editable);
-    void paintInstrumentMacroEnv(juce::Graphics&, const juce::Rectangle<float>&);
+    void paintAdsrCurve(juce::Graphics&, const juce::Rectangle<float>&);
+    void paintMarkerReadout(juce::Graphics&, const juce::Rectangle<float>&, float anchorX, const juce::String& text);
+    AdsrVisualValues readEffectiveAdsr() const;
+    AhdsrEnvelope selectedInstrumentBaseEnv() const;
+    AdsrPoints computeAdsrPoints(const juce::Rectangle<float>& r, const AdsrVisualValues& v) const;
+    DragTarget findAdsrHandleAt(juce::Point<float> p, const juce::Rectangle<float>& r) const;
+    void applyAdsrTargetValues(DragTarget target, float attackSec, float decaySec, float sustain, float releaseSec);
     int findEnvNodeAt(juce::Point<float> p, const juce::Rectangle<float>& r, const EnvelopeCurve& env) const;
+    int findSliceMarkerAt(juce::Point<float> p, const juce::Rectangle<float>& r) const;
+    void setParamNormWithRaw(const char* id, float rawVal);
+    void beginParamGesture(const char* id);
+    void endParamGesture(const char* id);
 
     juce::AudioProcessorValueTreeState* state = nullptr;
     std::shared_ptr<const LoadedPlayAsset> asset;
@@ -69,22 +138,42 @@ private:
     PlayTelemetrySnapshot telemetry;
 
     juce::String rootChipText { juce::String::fromUTF8("C4 \xc2\xb7 Auto") };
-    juce::String filterChipText { "Filter Off" };
-    juce::String loopDirText { "Forward" };
-    bool filterChipOn = false;
-    bool eqChipOn = false;
     bool fileDragHover = false;
+
+    double viewStart = 0.0;
+    double viewEnd = 1.0;
 
     juce::TextButton prevBtn, nextBtn;
     juce::TextButton rootBtn { juce::String::fromUTF8("C4 \xc2\xb7 Auto") };
-    juce::TextButton filterBtn { "Filter Off" };
-    juce::TextButton loopDirBtn { "Forward" };
-    juce::TextButton eqBtn { "EQ" };
+    juce::TextButton zoomResetBtn { "1.0x" };
+    juce::TextButton sliceAutoBtn { "Auto" };
+    juce::TextButton dragExportBtn { "Drag" };
+
+    bool showSliceEnvelope = false;
+    bool pendingSliceDrag = false;
+    bool pendingSelectionDrag = false;
+    juce::Point<int> dragPressPos;
+    bool externalDragLaunched = false;
 
     DragTarget dragTarget = DragTarget::None;
+    DragTarget hoverTarget = DragTarget::None;
     int dragNodeIndex = -1;
     int hoveredNodeIndex = -1;
+    int dragSliceIndex = -1;
+    int hoveredSliceIndex = -1;
     bool auditionHeld = false;
+
+    double panDragStartView = 0.0;
+    int panDragStartX = 0;
+    float rangeDragStart = 0.0f;
+    float rangeDragEnd = 1.0f;
+    float rangeDragMouseNorm = 0.0f;
+    std::vector<int64_t> dragSliceStarts;
+
+    float readoutX = -1.0f;
+    juce::String readoutText;
+
+    uint64_t lastPolledParamHash = 0;
 };
 
 } // namespace sonicator::play

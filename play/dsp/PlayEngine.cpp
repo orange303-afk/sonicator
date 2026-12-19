@@ -1,4 +1,5 @@
 #include "PlayEngine.h"
+#include "PlayTransientDetector.h"
 #include <algorithm>
 #include <cmath>
 
@@ -86,6 +87,10 @@ void PlayEngine::resetVoices() noexcept
     modWheel = 0.0f;
     channelAftertouch = 0.0f;
     lastMonoNote = -1;
+    monoHeldCount = 0;
+    startLfoPhase = 0.0;
+    lastModStartNorm = 0.0f;
+    telLastTriggerStartNorm.store(-1.0f, std::memory_order_relaxed);
     eq.reset();
 }
 
@@ -209,6 +214,54 @@ float PlayEngine::nextRandom01() noexcept
     return (float) (x & 0x00ffffffu) / (float) 0x01000000u;
 }
 
+void PlayEngine::pushMonoNote(int note) noexcept
+{
+    removeMonoNote(note);
+    if (monoHeldCount < monoNoteStackCap)
+        monoHeldNotes[(size_t) monoHeldCount++] = note;
+    else
+    {
+        for (int i = 1; i < monoNoteStackCap; ++i)
+            monoHeldNotes[(size_t) (i - 1)] = monoHeldNotes[(size_t) i];
+        monoHeldNotes[(size_t) (monoNoteStackCap - 1)] = note;
+    }
+}
+
+void PlayEngine::removeMonoNote(int note) noexcept
+{
+    int w = 0;
+    for (int i = 0; i < monoHeldCount; ++i)
+    {
+        if (monoHeldNotes[(size_t) i] != note)
+            monoHeldNotes[(size_t) w++] = monoHeldNotes[(size_t) i];
+    }
+    monoHeldCount = w;
+}
+
+float PlayEngine::computeStartModNorm(const PlayRuntimeParams& params, float velocity, float polyAt) const noexcept
+{
+    const float baseStart = std::clamp(params.startPos, 0.0f, 0.95f);
+    const float endNorm = std::clamp(std::max(baseStart + 0.01f, params.endPos), 0.05f, 1.0f);
+    const float span = std::max(0.0f, endNorm - baseStart);
+    float modVal = 0.0f;
+    switch (params.startModSource)
+    {
+        case StartModSource::Lfo:
+            modVal = (float) std::sin(kTwoPi * startLfoPhase) * params.startModDepth * 0.5f * span;
+            break;
+        case StartModSource::Velocity:
+            modVal = std::clamp(velocity, 0.0f, 1.0f) * params.startModDepth * span;
+            break;
+        case StartModSource::ModWheel:
+            modVal = modWheel * params.startModDepth * span;
+            break;
+        case StartModSource::Aftertouch:
+            modVal = std::max(channelAftertouch, std::clamp(polyAt, 0.0f, 1.0f)) * params.startModDepth * span;
+            break;
+    }
+    return std::clamp(baseStart + modVal, 0.0f, std::max(0.0f, endNorm - 0.005f));
+}
+
 float PlayEngine::velocityToGain(float vel01, float sens) noexcept
 {
     const float v = std::clamp(vel01, 0.0f, 1.0f);
@@ -255,7 +308,7 @@ void PlayEngine::releaseVoice(Voice& v, bool fastChoke) noexcept
         v.releaseStep = v.releaseGain / frames;
         return;
     }
-    if (v.isInstrument)
+    if (v.isInstrument || ! v.isSlice)
     {
         if (v.ampStage != Voice::EnvStage::Release && v.ampStage != Voice::EnvStage::Done)
         {
@@ -263,7 +316,7 @@ void PlayEngine::releaseVoice(Voice& v, bool fastChoke) noexcept
             v.ampStageTime = 0.0;
             v.ampReleaseStart = v.ampLevel;
         }
-        if (v.modStage != Voice::EnvStage::Release && v.modStage != Voice::EnvStage::Done)
+        if (v.isInstrument && v.modStage != Voice::EnvStage::Release && v.modStage != Voice::EnvStage::Done)
         {
             v.modStage = Voice::EnvStage::Release;
             v.modStageTime = 0.0;
@@ -295,6 +348,35 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
     const bool useInstrument = asset->isInstrument && ! asset->zones.empty();
     if (useInstrument)
     {
+        pushMonoNote(note);
+        if (params.monoMode && params.legato)
+        {
+            bool slidAny = false;
+            for (auto& existing : voices)
+            {
+                if (existing.active && existing.isInstrument && ! existing.releasing && ! existing.chokeFade)
+                {
+                    existing.note = note;
+                    existing.targetNoteOffsetSemitones = (double) (note - existing.baseNote);
+                    if (params.glideMs <= 0.5f)
+                        existing.currentNoteOffsetSemitones = existing.targetNoteOffsetSemitones;
+                    slidAny = true;
+                }
+            }
+            if (slidAny)
+            {
+                lastMonoNote = note;
+                return;
+            }
+        }
+        if (params.monoMode)
+        {
+            for (auto& existing : voices)
+                if (existing.active && ! existing.chokeFade)
+                    releaseVoice(existing, true);
+        }
+
+        const int prevMonoNote = lastMonoNote;
         const int velMidi = std::clamp((int) std::lround(vel01 * 127.0f), 1, 127);
         for (const auto& zone : asset->zones)
         {
@@ -315,6 +397,7 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
             v.audio = src;
             v.assetOwner = asset;
             v.note = note;
+            v.baseNote = note;
             v.age = ++ageCounter;
             v.exclusiveClass = zone.articulation.exclusiveClass;
             v.velocity = vel01;
@@ -328,6 +411,10 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
             v.sustainLoop = v.isLooping && zone.articulation.loopMode == ZoneLoopMode::Sustain;
             v.gate = ! zone.oneShot;
             v.tuningCents = zone.tuningCents;
+            v.targetNoteOffsetSemitones = 0.0;
+            v.currentNoteOffsetSemitones = (params.monoMode && params.glideMs > 0.5f && prevMonoNote >= 0)
+                ? (double) (prevMonoNote - note)
+                : 0.0;
             const double semis = ((double) (note - zone.rootKey) * (double) zone.articulation.scaleTuningCents) * 0.01;
             v.baseIncrement = (double) src->sampleRate / outputRate
                             * std::pow(2.0, (semis + zone.tuningCents * 0.01) / 12.0);
@@ -342,11 +429,34 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
             v.modLevel = 0.0f;
             v.filter.reset();
         }
+        lastMonoNote = note;
         return;
     }
 
     const SampleAudio* src = asset->primaryAudio.get();
     if (src == nullptr || src->frames <= 0) return;
+
+    if (params.mode != PlayMode::Slice)
+    {
+        pushMonoNote(note);
+        if (params.monoMode && params.legato)
+        {
+            const int root = asset->effectiveRootMidi(params.rootNoteOverride);
+            for (auto& existing : voices)
+            {
+                if (existing.active && ! existing.isInstrument && ! existing.isSlice
+                    && ! existing.releasing && ! existing.chokeFade)
+                {
+                    existing.note = note;
+                    existing.targetNoteOffsetSemitones = (double) (note - root);
+                    if (params.glideMs <= 0.5f)
+                        existing.currentNoteOffsetSemitones = existing.targetNoteOffsetSemitones;
+                    lastMonoNote = note;
+                    return;
+                }
+            }
+        }
+    }
 
     if (params.monoMode)
     {
@@ -374,13 +484,16 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
         v = Voice {};
         v.active = true;
         v.isSlice = true;
+        v.sliceContinuous = params.sliceContinuous;
         v.audio = src;
         v.assetOwner = asset;
         v.note = note;
         v.sliceIndex = sliceIdx;
         v.age = ++ageCounter;
         v.startFrame = std::clamp<int64_t>(sl.startFrame, 0, src->frames - 1);
-        v.endFrame = std::clamp<int64_t>(sl.endFrame, v.startFrame + 1, src->frames);
+        v.endFrame = params.sliceContinuous
+            ? src->frames
+            : std::clamp<int64_t>(sl.endFrame, v.startFrame + 1, src->frames);
         v.position = (double) v.startFrame;
         v.velocity = vel01;
         v.polyAftertouch = polyAftertouchState[(size_t) note];
@@ -400,12 +513,17 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
     v.audio = src;
     v.assetOwner = asset;
     v.note = note;
+    v.baseNote = note;
     v.age = ++ageCounter;
     v.velocity = vel01;
     v.polyAftertouch = polyAftertouchState[(size_t) note];
     v.gate = (params.mode == PlayMode::Loop) ? true : params.oneshotGate;
     v.customEnv = slices != nullptr ? slices->singleSampleEnvelope : EnvelopeCurve::makeDefaultOneshot();
     v.customEnv.sanitise();
+    v.ampStage = Voice::EnvStage::Attack;
+    v.ampStageTime = 0.0;
+    v.ampLevel = 0.0f;
+    v.ampReleaseStart = 0.0f;
 
     const int root = asset->effectiveRootMidi(params.rootNoteOverride);
     v.currentNoteOffsetSemitones = (double) (note - root);
@@ -417,38 +535,103 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
 
     if (params.mode == PlayMode::Loop)
     {
-        const int64_t ls = std::clamp<int64_t>((int64_t) std::llround((double) params.loopStart * (double) src->frames),
-                                               0, std::max<int64_t>(0, src->frames - 2));
-        const int64_t le = std::clamp<int64_t>((int64_t) std::llround((double) params.loopEnd * (double) src->frames),
-                                               ls + 2, src->frames);
-        v.startFrame = ls;
+        const int64_t rawLs = std::clamp<int64_t>((int64_t) std::llround((double) params.loopStart * (double) src->frames),
+                                                  0, std::max<int64_t>(0, src->frames - 2));
+        const int64_t rawLe = std::clamp<int64_t>((int64_t) std::llround((double) params.loopEnd * (double) src->frames),
+                                                  rawLs + 2, src->frames);
+        int64_t ls = rawLs;
+        int64_t le = rawLe;
+        if (params.loopSnapZero && src->frames > 4)
+        {
+            const int64_t snapRadius = std::max<int64_t>(16, (int64_t) std::llround((double) src->sampleRate * 0.005));
+            ls = std::clamp<int64_t>(snapToNearestZeroCrossing(*src, ls, snapRadius), 0, std::max<int64_t>(0, src->frames - 2));
+            le = std::clamp<int64_t>(snapToNearestZeroCrossing(*src, le, snapRadius), std::min(src->frames, ls + 2), src->frames);
+        }
+
+        int64_t initStart = ls;
+        if (params.loopDirection == LoopDirection::Sustain)
+        {
+            const float modStartNorm = computeStartModNorm(params, vel01, polyAftertouchState[(size_t) note]);
+            initStart = std::clamp<int64_t>((int64_t) std::llround((double) modStartNorm * (double) src->frames),
+                                            0, std::max<int64_t>(0, le - 2));
+            if (initStart > ls) initStart = ls;
+        }
+        else if (params.startRand > 0.001f)
+        {
+            const int64_t avail = std::max<int64_t>(0, le - 2 - ls);
+            const int64_t jitter = (int64_t) std::llround((double) nextRandom01() * (double) params.startRand * (double) avail);
+            initStart = std::clamp<int64_t>(ls + jitter, ls, std::max<int64_t>(ls, le - 2));
+        }
+
+        v.startFrame = initStart;
         v.endFrame = src->frames;
         v.loopStart = ls;
         v.loopEnd = le;
-        v.position = (double) ls;
+        v.cachedRawLoopStart = rawLs;
+        v.cachedRawLoopEnd = rawLe;
+        v.snappedLoopStart = ls;
+        v.snappedLoopEnd = le;
+        v.cachedLoopSnap = params.loopSnapZero;
+        v.position = (double) initStart;
+        v.directionReverse = false;
         v.isLooping = le > ls + 1;
+        v.hasLooped = false;
         v.pingPong = params.loopDirection == LoopDirection::PingPong;
         v.sustainLoop = params.loopDirection == LoopDirection::Sustain;
+        telLastTriggerStartNorm.store((float) ((double) initStart / std::max(1.0, (double) src->frames)),
+                                      std::memory_order_relaxed);
     }
     else
     {
-        int64_t start = std::clamp<int64_t>((int64_t) std::llround((double) params.startPos * (double) src->frames),
-                                            0, std::max<int64_t>(0, src->frames - 2));
+        const int64_t endFrame = std::clamp<int64_t>((int64_t) std::llround((double) params.endPos * (double) src->frames),
+                                                     2, src->frames);
+        const float modStartNorm = computeStartModNorm(params, vel01, polyAftertouchState[(size_t) note]);
+        int64_t start = std::clamp<int64_t>((int64_t) std::llround((double) modStartNorm * (double) src->frames),
+                                            0, std::max<int64_t>(0, endFrame - 2));
         if (params.startRand > 0.001f)
         {
-            const int64_t avail = std::max<int64_t>(0, src->frames - 1 - start);
-            const int64_t jitter = (int64_t) std::llround((double) nextRandom01() * (double) params.startRand * 0.5 * (double) avail);
-            start = std::clamp<int64_t>(start + jitter, 0, src->frames - 2);
+            const int64_t avail = std::max<int64_t>(0, endFrame - 2 - start);
+            const int64_t jitter = (int64_t) std::llround((double) nextRandom01() * (double) params.startRand * (double) avail);
+            start = std::clamp<int64_t>(start + jitter, 0, std::max<int64_t>(0, endFrame - 2));
         }
         v.startFrame = start;
-        v.endFrame = src->frames;
+        v.endFrame = endFrame;
         v.position = (double) start;
+        telLastTriggerStartNorm.store((float) ((double) start / std::max(1.0, (double) src->frames)),
+                                      std::memory_order_relaxed);
     }
     v.filter.reset();
 }
 
-void PlayEngine::triggerNoteOff(int note, const PlayRuntimeParams&) noexcept
+void PlayEngine::triggerNoteOff(int note, const PlayRuntimeParams& params) noexcept
 {
+    removeMonoNote(note);
+
+    if (params.monoMode && params.legato && monoHeldCount > 0 && ! sustainPedal)
+    {
+        const int fallbackNote = monoHeldNotes[(size_t) (monoHeldCount - 1)];
+        const LoadedPlayAsset* asset = activeAsset.load(std::memory_order_acquire);
+        const int root = asset != nullptr ? asset->effectiveRootMidi(params.rootNoteOverride) : 60;
+        bool slidAny = false;
+        for (auto& v : voices)
+        {
+            if (! v.active || v.note != note || v.releasing || v.chokeFade || v.isSlice) continue;
+            v.note = fallbackNote;
+            if (v.isInstrument)
+                v.targetNoteOffsetSemitones = (double) (fallbackNote - v.baseNote);
+            else
+                v.targetNoteOffsetSemitones = (double) (fallbackNote - root);
+            if (params.glideMs <= 0.5f)
+                v.currentNoteOffsetSemitones = v.targetNoteOffsetSemitones;
+            slidAny = true;
+        }
+        if (slidAny)
+        {
+            lastMonoNote = fallbackNote;
+            return;
+        }
+    }
+
     for (auto& v : voices)
     {
         if (! v.active || v.note != note) continue;
@@ -561,7 +744,8 @@ float PlayEngine::advanceAhdsr(Voice::EnvStage& stage, double& stageTime, float&
             else
             {
                 const float t = (float) std::min(1.0, stageTime / (double) env.decaySec);
-                level = 1.0f + (env.sustainLevel - 1.0f) * t;
+                const float inv = 1.0f - t;
+                level = env.sustainLevel + (1.0f - env.sustainLevel) * (inv * inv);
                 if (t >= 1.0f) { level = env.sustainLevel; stage = Voice::EnvStage::Sustain; stageTime = 0.0; }
             }
             break;
@@ -603,6 +787,9 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
 
     for (int i = 0; i < count; ++i)
     {
+        startLfoPhase += (double) std::clamp(params.startModRateHz, 0.05f, 10.0f) * dt;
+        if (startLfoPhase >= 1.0) startLfoPhase -= std::floor(startLfoPhase);
+
         float mixL = 0.0f, mixR = 0.0f;
         const bool updateControl = (i % controlDiv == 0);
 
@@ -637,11 +824,15 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                     modLfoVal = (float) std::sin(kTwoPi * v.modPhase);
                 }
 
+                if (params.monoMode)
+                    v.currentNoteOffsetSemitones += (v.targetNoteOffsetSemitones - v.currentNoteOffsetSemitones) * glideCoeff;
+
                 const float vibCents = vibVal * (v.artic.vibLfoToPitchCents
                                                  + exprMw * v.artic.modWheelToVibCents
                                                  + exprAt * v.artic.aftertouchToVibCents);
                 const float pitchCents = (float) pitchBend * v.artic.pitchBendRangeSemitones * 100.0f
                                        + globalTuneSemis * 100.0f
+                                       + (float) v.currentNoteOffsetSemitones * 100.0f
                                        + modE * v.artic.modEnvToPitchCents
                                        + modLfoVal * v.artic.modLfoToPitchCents
                                        + vibCents;
@@ -727,26 +918,90 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
             const double inc = v.baseIncrement * std::pow(2.0, semis / 12.0);
 
             float sL = 0.0f, sR = 0.0f;
-            if (v.isLooping && v.loopEnd > v.loopStart + 1)
+            int64_t liveLoopStart = v.loopStart;
+            int64_t liveLoopEnd = v.loopEnd;
+            int64_t liveXfade = 0;
+            bool selfOverlapXfade = false;
+            if (v.isLooping)
             {
-                const int64_t loopLen = v.loopEnd - v.loopStart;
-                const int64_t xfade = std::clamp<int64_t>(
+                const int64_t rawLs = std::clamp<int64_t>(
+                    (int64_t) std::llround((double) params.loopStart * (double) audio.frames),
+                    0, std::max<int64_t>(0, audio.frames - 2));
+                const int64_t rawLe = std::clamp<int64_t>(
+                    (int64_t) std::llround((double) params.loopEnd * (double) audio.frames),
+                    rawLs + 2, audio.frames);
+                if (rawLs != v.cachedRawLoopStart || rawLe != v.cachedRawLoopEnd || params.loopSnapZero != v.cachedLoopSnap)
+                {
+                    int64_t sLs = rawLs;
+                    int64_t sLe = rawLe;
+                    if (params.loopSnapZero && audio.frames > 4)
+                    {
+                        const int64_t snapRadius = std::max<int64_t>(16, (int64_t) std::llround((double) audio.sampleRate * 0.005));
+                        sLs = std::clamp<int64_t>(snapToNearestZeroCrossing(audio, sLs, snapRadius), 0, std::max<int64_t>(0, audio.frames - 2));
+                        sLe = std::clamp<int64_t>(snapToNearestZeroCrossing(audio, sLe, snapRadius), std::min(audio.frames, sLs + 2), audio.frames);
+                    }
+                    v.cachedRawLoopStart = rawLs;
+                    v.cachedRawLoopEnd = rawLe;
+                    v.snappedLoopStart = sLs;
+                    v.snappedLoopEnd = sLe;
+                    v.cachedLoopSnap = params.loopSnapZero;
+                }
+                liveLoopStart = v.snappedLoopStart;
+                liveLoopEnd = v.snappedLoopEnd;
+                v.loopStart = liveLoopStart;
+                v.loopEnd = liveLoopEnd;
+                v.pingPong = params.loopDirection == LoopDirection::PingPong;
+                v.sustainLoop = params.loopDirection == LoopDirection::Sustain;
+            }
+            if (v.isLooping && liveLoopEnd > liveLoopStart + 1)
+            {
+                const int64_t loopLen = liveLoopEnd - liveLoopStart;
+                liveXfade = std::clamp<int64_t>(
                     (int64_t) std::llround((double) params.loopCrossfade * (double) loopLen),
                     0, loopLen / 2);
+                selfOverlapXfade = (! v.pingPong && liveXfade > 8 && liveLoopStart < liveXfade);
                 readHermiteStereo(audio, v.position, 0, audio.frames, sL, sR);
 
-                // FL-style equal-power crossfade near loopEnd
-                if (! v.pingPong && xfade > 8 && v.position >= (double) (v.loopEnd - xfade))
+                // FL-Studio equal-power crossfade near loopEnd
+                if (! v.pingPong && liveXfade > 8 && v.position >= (double) (liveLoopEnd - liveXfade))
                 {
-                    const float t = std::clamp((float) ((v.position - (double) (v.loopEnd - xfade)) / (double) xfade), 0.0f, 1.0f);
-                    double leadPos = (double) v.loopStart - (double) xfade + (v.position - (double) (v.loopEnd - xfade));
-                    if (leadPos < 0.0) leadPos += (double) loopLen;
+                    const double xfadeOffset = v.position - (double) (liveLoopEnd - liveXfade);
+                    const float t = std::clamp((float) (xfadeOffset / (double) liveXfade), 0.0f, 1.0f);
+                    // Case A: pre-loop lead-in exists (loopStart >= xfade).
+                    // Case B: self-overlap at loopStart (loopStart < xfade, e.g. loopStart == 0).
+                    const double leadPos = selfOverlapXfade
+                        ? (double) liveLoopStart + xfadeOffset
+                        : (double) (liveLoopStart - liveXfade) + xfadeOffset;
                     float xL = 0.0f, xR = 0.0f;
                     readHermiteStereo(audio, leadPos, 0, audio.frames, xL, xR);
                     const float wOut = std::cos(t * kHalfPi);
                     const float wIn = std::sin(t * kHalfPi);
                     sL = sL * wOut + xL * wIn;
                     sR = sR * wOut + xR * wIn;
+                }
+                else if (v.pingPong && liveXfade > 8)
+                {
+                    const int64_t turnFade = std::min<int64_t>(liveXfade, std::max<int64_t>(16, (int64_t) (outputRate * 0.004)));
+                    if (! v.directionReverse && v.position >= (double) (liveLoopEnd - turnFade))
+                    {
+                        const double dist = v.position - (double) (liveLoopEnd - turnFade);
+                        const float t = std::clamp((float) (dist / (double) turnFade), 0.0f, 1.0f);
+                        const double mirrorPos = (double) liveLoopEnd - 1.0 - dist;
+                        float xL = 0.0f, xR = 0.0f;
+                        readHermiteStereo(audio, mirrorPos, 0, audio.frames, xL, xR);
+                        sL = sL * std::cos(t * kHalfPi) + xL * std::sin(t * kHalfPi);
+                        sR = sR * std::cos(t * kHalfPi) + xR * std::sin(t * kHalfPi);
+                    }
+                    else if (v.directionReverse && v.hasLooped && v.position <= (double) (liveLoopStart + turnFade))
+                    {
+                        const double dist = (double) (liveLoopStart + turnFade) - v.position;
+                        const float t = std::clamp((float) (dist / (double) turnFade), 0.0f, 1.0f);
+                        const double mirrorPos = (double) liveLoopStart + dist;
+                        float xL = 0.0f, xR = 0.0f;
+                        readHermiteStereo(audio, mirrorPos, 0, audio.frames, xL, xR);
+                        sL = sL * std::cos(t * kHalfPi) + xL * std::sin(t * kHalfPi);
+                        sR = sR * std::cos(t * kHalfPi) + xR * std::sin(t * kHalfPi);
+                    }
                 }
             }
             else
@@ -763,12 +1018,35 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
             if (params.filterMode != PlayFilterMode::Off)
                 v.filter.processStereo(params.filterMode, sL, sR);
 
-            // Evaluate direct-drawn envelope
-            const double span = std::max(1.0, (double) ((v.isLooping ? v.loopEnd : v.endFrame) - v.startFrame));
-            float envPos = (float) std::clamp((v.position - (double) v.startFrame) / span, 0.0, 1.0);
-            if (v.isLooping)
-                envPos = (float) std::clamp(v.elapsedSec / std::max(0.25, span / std::max(1.0, (double) audio.sampleRate)), 0.0, 0.85);
-            const float envGain = v.customEnv.evaluate(envPos);
+            // Key-gated ADSR for Oneshot & Loop; per-slice editable breakpoint curve for Slice
+            float envGain = 1.0f;
+            if (v.isSlice)
+            {
+                if (v.sliceContinuous)
+                {
+                    envGain = 1.0f;
+                }
+                else
+                {
+                    const double span = std::max(1.0, (double) (v.endFrame - v.startFrame));
+                    const float envPos = (float) std::clamp((v.position - (double) v.startFrame) / span, 0.0, 1.0);
+                    envGain = v.customEnv.evaluate(envPos);
+                }
+            }
+            else
+            {
+                AhdsrEnvelope ampEnv;
+                ampEnv.specified = true;
+                ampEnv.delaySec = 0.0f;
+                ampEnv.holdSec = 0.0f;
+                ampEnv.attackSec = params.ampAttackSec;
+                ampEnv.decaySec = params.ampDecaySec;
+                ampEnv.sustainLevel = params.ampSustain;
+                ampEnv.releaseSec = params.ampReleaseSec;
+                envGain = advanceAhdsr(v.ampStage, v.ampStageTime, v.ampLevel,
+                                       v.ampReleaseStart, ampEnv, dt);
+                if (v.ampStage == Voice::EnvStage::Done) { v.active = false; continue; }
+            }
 
             const float velGain = velocityToGain(v.velocity, params.velSens);
             const float g = envGain * velGain * v.microFadeIn * v.releaseGain;
@@ -776,34 +1054,63 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
             mixL += sL * g * std::cos(panAngle);
             mixR += sR * g * std::sin(panAngle);
 
-            if (v.releasing)
+            if (v.chokeFade || (v.isSlice && v.releasing))
             {
                 v.releaseGain -= v.releaseStep;
                 if (v.releaseGain <= 0.0001f) { v.active = false; continue; }
             }
 
-            if (v.isLooping && v.loopEnd > v.loopStart + 1)
+            if (v.isLooping && liveLoopEnd > liveLoopStart + 1)
             {
                 if (v.pingPong)
                 {
-                    v.position += v.directionReverse ? -inc : inc;
-                    if (v.position >= (double) (v.loopEnd - 1))
+                    const double lo = (double) liveLoopStart;
+                    const double hi = (double) std::max<int64_t>(liveLoopStart + 1, liveLoopEnd - 1);
+                    // Clamp into live loop bounds immediately if the loop was moved past the playhead.
+                    if (v.position < lo)
                     {
-                        v.position = (double) (v.loopEnd - 1);
+                        v.position = lo;
+                        v.directionReverse = false;
+                    }
+                    else if (v.position > hi)
+                    {
+                        v.position = hi;
                         v.directionReverse = true;
                     }
-                    else if (v.position <= (double) v.loopStart)
+
+                    v.position += v.directionReverse ? -inc : inc;
+                    if (v.position >= hi)
                     {
-                        v.position = (double) v.loopStart;
+                        v.position = std::max(lo, hi - (v.position - hi));
+                        v.directionReverse = true;
+                        v.hasLooped = true;
+                    }
+                    else if (v.position <= lo)
+                    {
+                        v.position = std::min(hi, lo + (lo - v.position));
                         v.directionReverse = false;
+                        v.hasLooped = true;
                     }
                 }
                 else
                 {
                     v.position += inc;
-                    const double loopLen = (double) (v.loopEnd - v.loopStart);
-                    if (v.position >= (double) v.loopEnd)
-                        v.position = (double) v.loopStart + std::fmod(v.position - (double) v.loopStart, loopLen);
+                    if (v.position >= (double) liveLoopEnd)
+                    {
+                        const double over = v.position - (double) liveLoopEnd;
+                        if (selfOverlapXfade)
+                        {
+                            const int64_t wrapBase = liveLoopStart + liveXfade;
+                            const double effLen = std::max(2.0, (double) (liveLoopEnd - wrapBase));
+                            v.position = (double) wrapBase + std::fmod(over, effLen);
+                        }
+                        else
+                        {
+                            const double loopLen = (double) (liveLoopEnd - liveLoopStart);
+                            v.position = (double) liveLoopStart + std::fmod(over, loopLen);
+                        }
+                        v.hasLooped = true;
+                    }
                 }
             }
             else
@@ -850,7 +1157,7 @@ void PlayEngine::processBlock(juce::AudioBuffer<float>& output,
     }
 
     smoothGain.setTargetValue(std::clamp(params.volumeLinear, 0.0f, 4.0f));
-    eq.setParams({ params.eqEnabled, params.eqLowDb, params.eqMidFreq, params.eqMidDb, params.eqHighDb });
+    eq.setParams({ params.eqEnabled, params.eqLowCutHz, params.eqLowDb, params.eqMidFreq, params.eqMidDb, params.eqHighDb, params.eqHighCutHz });
 
     // Drain bounded UI audition MIDI events at sample 0.
     while (true)
@@ -901,7 +1208,19 @@ void PlayEngine::processBlock(juce::AudioBuffer<float>& output,
     {
         if (! v.active) continue;
         ++activeCount;
-        if (v.isSlice && v.sliceIndex >= 0 && v.sliceIndex < 64)
+        if (v.isSlice && slices != nullptr && v.sliceContinuous)
+        {
+            for (int si = 0; si < slices->count && si < 64; ++si)
+            {
+                const auto& sl = slices->slices[(size_t) si];
+                if ((int64_t) v.position >= sl.startFrame && (int64_t) v.position < sl.endFrame)
+                {
+                    sliceMask |= (1ULL << si);
+                    break;
+                }
+            }
+        }
+        else if (v.isSlice && v.sliceIndex >= 0 && v.sliceIndex < 64)
             sliceMask |= (1ULL << v.sliceIndex);
         if (phCount < maxPlayheadTelemetry && v.audio != nullptr && v.audio->frames > 0)
         {
@@ -916,6 +1235,8 @@ void PlayEngine::processBlock(juce::AudioBuffer<float>& output,
     telPitchBend.store(pitchBend, std::memory_order_relaxed);
     telModWheel.store(modWheel, std::memory_order_relaxed);
     telAftertouch.store(channelAftertouch, std::memory_order_relaxed);
+    telModStartNorm.store(computeStartModNorm(params, telLastVel.load(std::memory_order_relaxed), channelAftertouch),
+                          std::memory_order_relaxed);
     audioBlockEpoch.fetch_add(1, std::memory_order_release);
 }
 
@@ -934,6 +1255,8 @@ PlayTelemetrySnapshot PlayEngine::readTelemetry() const noexcept
     s.playheadCount = std::clamp(telPlayheadCount.load(std::memory_order_relaxed), 0, maxPlayheadTelemetry);
     for (int i = 0; i < s.playheadCount; ++i)
         s.playheads[(size_t) i] = telPlayheads[(size_t) i].load(std::memory_order_relaxed);
+    s.modStartNorm = telModStartNorm.load(std::memory_order_relaxed);
+    s.lastTriggerStartNorm = telLastTriggerStartNorm.load(std::memory_order_relaxed);
     return s;
 }
 

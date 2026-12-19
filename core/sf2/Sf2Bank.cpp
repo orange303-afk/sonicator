@@ -16,9 +16,47 @@ bool idIs(const juce::uint8* p, const char* id) { return std::memcmp(p, id, 4) =
 struct Range { int low = 0, high = 127; };
 Range keyRange(juce::uint16 amount) { return { amount & 0x7f, (amount >> 8) & 0x7f }; }
 int16_t signed16(juce::uint16 value) { return (int16_t) value; }
+struct Sf2RawArtic
+{
+    int delayVol = -12000;
+    int attackVol = -12000;
+    int holdVol = -12000;
+    int decayVol = -12000;
+    int sustainVolCb = 0;
+    int releaseVol = -12000;
+
+    int delayMod = -12000;
+    int attackMod = -12000;
+    int holdMod = -12000;
+    int decayMod = -12000;
+    int sustainModPermille = 0;
+    int releaseMod = -12000;
+
+    int filterFcCents = 13500;
+    int filterQCb = 0;
+
+    int delayModLfo = -12000;
+    int freqModLfo = 0;
+    int delayVibLfo = -12000;
+    int freqVibLfo = 0;
+
+    int modLfoToPitch = 0;
+    int vibLfoToPitch = 0;
+    int modEnvToPitch = 0;
+    int modLfoToFilter = 0;
+    int modEnvToFilter = 0;
+    int modLfoToVolCb = 0;
+    int scaleTuning = 100;
+
+    bool ampEnvSpecified = false;
+    bool modEnvSpecified = false;
+    bool filterSpecified = false;
+};
+
 struct InstrumentZone
 {
     Sf2Zone zone;
+    Sf2RawArtic rawArtic;
     bool hasSample = false;
 };
 juce::String readName(const juce::uint8* data, size_t maxLength)
@@ -236,73 +274,94 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
         sampleList.push_back(std::move(sample));
     }
     // Helpers for SF2 2.01 articulation generators and modulators.
-    auto applyArticulationGen = [](InstrumentArticulation& a, int oper, juce::uint16 amount, bool additive)
+    // Raw integer generators are accumulated before conversion so preset-level additive offsets
+    // apply strictly relative to the SF2 spec defaults (-12000 timecents ~= 1 ms).
+    auto applyRawGen = [](Sf2RawArtic& r, int oper, juce::uint16 amount, bool additive)
     {
         const int sv = (int) signed16(amount);
-        auto setTc = [&](float& dst, bool& spec)
+        auto setOrAdd = [&](int& dst, bool* spec = nullptr)
         {
-            spec = true;
-            if (additive) dst = std::clamp(dst * std::pow(2.0f, (float) sv / 1200.0f), 0.0f, 100.0f);
-            else dst = articulation_math::sf2TimecentsToSeconds(sv);
+            if (spec != nullptr) *spec = true;
+            if (additive) dst += sv;
+            else dst = sv;
         };
         switch (oper)
         {
-            case 5:  a.modLfoToPitchCents = additive ? a.modLfoToPitchCents + (float) sv : (float) sv; break;
-            case 6:  a.vibLfoToPitchCents = additive ? a.vibLfoToPitchCents + (float) sv : (float) sv; break;
-            case 7:  a.modEnvToPitchCents = additive ? a.modEnvToPitchCents + (float) sv : (float) sv; break;
-            case 8:
-            {
-                if (additive)
-                    a.filterCutoffHz = std::clamp(a.filterCutoffHz * std::pow(2.0f, (float) sv / 1200.0f), 20.0f, 20000.0f);
-                else
-                    a.filterCutoffHz = articulation_math::sf2CentsToHz(sv);
-                if (a.filterCutoffHz < 19500.0f) a.filterMode = FilterMode::LowPass;
+            case 5:  setOrAdd(r.modLfoToPitch); break;
+            case 6:  setOrAdd(r.vibLfoToPitch); break;
+            case 7:  setOrAdd(r.modEnvToPitch); break;
+            case 8:  setOrAdd(r.filterFcCents, &r.filterSpecified); break;
+            case 9:  setOrAdd(r.filterQCb, &r.filterSpecified); break;
+            case 10: setOrAdd(r.modLfoToFilter); break;
+            case 11: setOrAdd(r.modEnvToFilter); break;
+            case 13: setOrAdd(r.modLfoToVolCb); break;
+            case 21: setOrAdd(r.delayModLfo); break;
+            case 22: setOrAdd(r.freqModLfo); break;
+            case 23: setOrAdd(r.delayVibLfo); break;
+            case 24: setOrAdd(r.freqVibLfo); break;
+            case 25: setOrAdd(r.delayMod, &r.modEnvSpecified); break;
+            case 26: setOrAdd(r.attackMod, &r.modEnvSpecified); break;
+            case 27: setOrAdd(r.holdMod, &r.modEnvSpecified); break;
+            case 28: setOrAdd(r.decayMod, &r.modEnvSpecified); break;
+            case 29: setOrAdd(r.sustainModPermille, &r.modEnvSpecified); break;
+            case 30: setOrAdd(r.releaseMod, &r.modEnvSpecified); break;
+            case 33: setOrAdd(r.delayVol, &r.ampEnvSpecified); break;
+            case 34: setOrAdd(r.attackVol, &r.ampEnvSpecified); break;
+            case 35: setOrAdd(r.holdVol, &r.ampEnvSpecified); break;
+            case 36: setOrAdd(r.decayVol, &r.ampEnvSpecified); break;
+            case 37: setOrAdd(r.sustainVolCb, &r.ampEnvSpecified); break;
+            case 38: setOrAdd(r.releaseVol, &r.ampEnvSpecified); break;
+            case 56:
+                if (additive) r.scaleTuning = juce::jlimit(0, 1200, r.scaleTuning + sv);
+                else r.scaleTuning = juce::jlimit(0, 1200, sv);
                 break;
-            }
-            case 9:
-            {
-                const float r = articulation_math::sf2FilterQToResonance(sv);
-                a.filterResonance = additive ? std::clamp(a.filterResonance + r, 0.0f, 0.95f) : r;
-                break;
-            }
-            case 10: a.modLfoToFilterCents = additive ? a.modLfoToFilterCents + (float) sv : (float) sv; break;
-            case 11: a.modEnvToFilterCents = additive ? a.modEnvToFilterCents + (float) sv : (float) sv; break;
-            case 13: a.modLfoToVolumeDb = additive ? a.modLfoToVolumeDb + (float) sv * 0.1f : (float) sv * 0.1f; break;
-            case 21: a.modLfoDelaySec = additive ? std::clamp(a.modLfoDelaySec * std::pow(2.0f, (float) sv / 1200.0f), 0.0f, 20.0f) : articulation_math::sf2TimecentsToSeconds(sv); break;
-            case 22: a.modLfoFreqHz = std::clamp(8.176f * std::pow(2.0f, (float) sv / 1200.0f), 0.01f, 50.0f); break;
-            case 23: a.vibLfoDelaySec = additive ? std::clamp(a.vibLfoDelaySec * std::pow(2.0f, (float) sv / 1200.0f), 0.0f, 20.0f) : articulation_math::sf2TimecentsToSeconds(sv); break;
-            case 24: a.vibLfoFreqHz = std::clamp(8.176f * std::pow(2.0f, (float) sv / 1200.0f), 0.01f, 50.0f); break;
-            case 25: setTc(a.modEnv.delaySec, a.modEnv.specified); break;
-            case 26: setTc(a.modEnv.attackSec, a.modEnv.specified); break;
-            case 27: setTc(a.modEnv.holdSec, a.modEnv.specified); break;
-            case 28: setTc(a.modEnv.decaySec, a.modEnv.specified); break;
-            case 29:
-            {
-                a.modEnv.specified = true;
-                const float delta = std::clamp((float) sv / 1000.0f, -1.0f, 1.0f);
-                a.modEnv.sustainLevel = additive ? std::clamp(a.modEnv.sustainLevel - delta, 0.0f, 1.0f)
-                                                 : std::clamp(1.0f - (float) sv / 1000.0f, 0.0f, 1.0f);
-                break;
-            }
-            case 30: setTc(a.modEnv.releaseSec, a.modEnv.specified); break;
-            case 33: setTc(a.ampEnv.delaySec, a.ampEnv.specified); break;
-            case 34: setTc(a.ampEnv.attackSec, a.ampEnv.specified); break;
-            case 35: setTc(a.ampEnv.holdSec, a.ampEnv.specified); break;
-            case 36: setTc(a.ampEnv.decaySec, a.ampEnv.specified); break;
-            case 37:
-            {
-                a.ampEnv.specified = true;
-                const float attnDb = additive ? (float) sv * 0.1f : (float) juce::jlimit(0, 1440, sv) * 0.1f;
-                if (additive)
-                    a.ampEnv.sustainLevel = std::clamp(a.ampEnv.sustainLevel * std::pow(10.0f, -attnDb / 20.0f), 0.0f, 1.0f);
-                else
-                    a.ampEnv.sustainLevel = attnDb >= 100.0f ? 0.0f : std::pow(10.0f, -attnDb / 20.0f);
-                break;
-            }
-            case 38: setTc(a.ampEnv.releaseSec, a.ampEnv.specified); break;
-            case 56: a.scaleTuningCents = juce::jlimit(0, 1200, sv); break;
             default: break;
         }
+    };
+    auto finalizeRawArtic = [](const Sf2RawArtic& r, InstrumentArticulation& a)
+    {
+        auto tcToSec = [](int tc, float floorAtDefault) noexcept
+        {
+            if (tc <= -12000) return floorAtDefault;
+            return articulation_math::sf2TimecentsToSeconds(juce::jlimit(-12000, 8000, tc));
+        };
+        a.ampEnv.delaySec = tcToSec(r.delayVol, 0.0f);
+        a.ampEnv.attackSec = tcToSec(r.attackVol, 0.001f);
+        a.ampEnv.holdSec = tcToSec(r.holdVol, 0.0f);
+        a.ampEnv.decaySec = tcToSec(r.decayVol, 0.0f);
+        const int susVol = juce::jlimit(0, 1440, r.sustainVolCb);
+        a.ampEnv.sustainLevel = susVol >= 1000 ? 0.0f : std::pow(10.0f, -((float) susVol * 0.1f) / 20.0f);
+        a.ampEnv.releaseSec = r.releaseVol <= -12000
+            ? 0.008f
+            : std::max(0.005f, articulation_math::sf2TimecentsToSeconds(juce::jlimit(-12000, 8000, r.releaseVol)));
+        a.ampEnv.specified = r.ampEnvSpecified;
+
+        a.modEnv.delaySec = tcToSec(r.delayMod, 0.0f);
+        a.modEnv.attackSec = tcToSec(r.attackMod, 0.001f);
+        a.modEnv.holdSec = tcToSec(r.holdMod, 0.0f);
+        a.modEnv.decaySec = tcToSec(r.decayMod, 0.0f);
+        a.modEnv.sustainLevel = std::clamp(1.0f - (float) r.sustainModPermille / 1000.0f, 0.0f, 1.0f);
+        a.modEnv.releaseSec = r.releaseMod <= -12000
+            ? 0.008f
+            : std::max(0.005f, articulation_math::sf2TimecentsToSeconds(juce::jlimit(-12000, 8000, r.releaseMod)));
+        a.modEnv.specified = r.modEnvSpecified;
+
+        a.filterCutoffHz = articulation_math::sf2CentsToHz(juce::jlimit(1500, 13500, r.filterFcCents));
+        a.filterMode = (a.filterCutoffHz < 19500.0f) ? FilterMode::LowPass : FilterMode::Off;
+        a.filterResonance = articulation_math::sf2FilterQToResonance(r.filterQCb);
+
+        a.modLfoDelaySec = tcToSec(r.delayModLfo, 0.0f);
+        a.modLfoFreqHz = std::clamp(8.176f * std::pow(2.0f, (float) juce::jlimit(-16000, 4500, r.freqModLfo) / 1200.0f), 0.01f, 50.0f);
+        a.vibLfoDelaySec = tcToSec(r.delayVibLfo, 0.0f);
+        a.vibLfoFreqHz = std::clamp(8.176f * std::pow(2.0f, (float) juce::jlimit(-16000, 4500, r.freqVibLfo) / 1200.0f), 0.01f, 50.0f);
+
+        a.modLfoToPitchCents = (float) r.modLfoToPitch;
+        a.vibLfoToPitchCents = (float) r.vibLfoToPitch;
+        a.modEnvToPitchCents = (float) r.modEnvToPitch;
+        a.modLfoToFilterCents = (float) r.modLfoToFilter;
+        a.modEnvToFilterCents = (float) r.modEnvToFilter;
+        a.modLfoToVolumeDb = (float) r.modLfoToVolCb * 0.1f;
+        a.scaleTuningCents = juce::jlimit(0, 1200, r.scaleTuning);
     };
     auto applyModulators = [](InstrumentArticulation& a, const Span& modSpan, int start, int end)
     {
@@ -344,6 +403,7 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
         const int bagIndex = le16(record + 20);
         const int nextBag = le16(record + 22 + 20);
         Sf2Zone globalZone;
+        Sf2RawArtic globalRaw;
         bool hasGlobalZone = false;
         for (int b = bagIndex; b < nextBag; ++b)
         {
@@ -375,17 +435,18 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
                         case 54: globalZone.loopMode = amount & 3; break;
                         case 57: globalZone.exclusiveClass = amount; break;
                         case 48: globalZone.attenuationDb = amount * 0.1; break;
-                        case 17: globalZone.pan = ((double) amount - 500.0) / 500.0; break;
+                        case 17: globalZone.pan = juce::jlimit(-1.0, 1.0, (double) signed16(amount) / 500.0); break;
                         case 51: globalZone.tuningCents += signed16(amount); break;
                         case 52: globalZone.tuningCents += signed16(amount) * 100.0; break;
                         case 58: globalZone.rootKey = amount; break;
-                        default: applyArticulationGen(globalZone.articulation, oper, amount, false); break;
+                        default: applyRawGen(globalRaw, oper, amount, false); break;
                     }
                 }
                 applyModulators(globalZone.articulation, imod, modStart, modEnd);
                 continue;
             }
             Sf2Zone zone = hasGlobalZone ? globalZone : Sf2Zone {};
+            Sf2RawArtic raw = hasGlobalZone ? globalRaw : Sf2RawArtic {};
             bool sampleSet = false, hasOverridingRoot = false;
             for (int g = start; g < end; ++g)
             {
@@ -400,11 +461,11 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
                     case 54: zone.loopMode = amount & 3; break;
                     case 57: zone.exclusiveClass = amount; break;
                     case 48: zone.attenuationDb = amount * 0.1; break;
-                    case 17: zone.pan = ((double) amount - 500.0) / 500.0; break;
+                    case 17: zone.pan = juce::jlimit(-1.0, 1.0, (double) signed16(amount) / 500.0); break;
                     case 51: zone.tuningCents += signed16(amount); break;
                     case 52: zone.tuningCents += signed16(amount) * 100.0; break;
                     case 58: zone.rootKey = amount; hasOverridingRoot = true; break;
-                    default: applyArticulationGen(zone.articulation, oper, amount, false); break;
+                    default: applyRawGen(raw, oper, amount, false); break;
                 }
             }
             applyModulators(zone.articulation, imod, modStart, modEnd);
@@ -413,14 +474,12 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
             zone.articulation.exclusiveClass = zone.exclusiveClass;
             zone.articulation.loopMode = zone.loopMode == 1 ? ZoneLoopMode::Continuous
                                        : (zone.loopMode == 3 ? ZoneLoopMode::Sustain : ZoneLoopMode::None);
-            if (zone.articulation.filterMode != FilterMode::Off && zone.articulation.velToFilterCents == 0.0f)
-                zone.articulation.velToFilterCents = -2400.0f;
             zone.rootKey = juce::jlimit(0, 127, zone.rootKey);
             zone.keyLow = juce::jlimit(0, 127, zone.keyLow);
             zone.keyHigh = juce::jlimit(0, 127, zone.keyHigh);
             if (zone.keyLow > zone.keyHigh) std::swap(zone.keyLow, zone.keyHigh);
             if (zone.velocityLow > zone.velocityHigh) std::swap(zone.velocityLow, zone.velocityHigh);
-            instruments[(size_t) i].push_back({ zone, true });
+            instruments[(size_t) i].push_back({ zone, raw, true });
             if (++totalZones > maxZones) { error = "SoundFont has too many zones"; return false; }
         }
     }
@@ -439,6 +498,7 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
         Range globalPresetKeys, globalPresetVel;
         bool hasGlobalPreset = false;
         double globalPresetAttn = 0.0, globalPresetTune = 0.0;
+        int globalPresetModStart = 0, globalPresetModEnd = 0;
         std::vector<std::pair<int, juce::uint16>> globalPresetOps;
         for (int b = bagIndex; b < nextBag; ++b)
         {
@@ -458,6 +518,8 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
             if (b == bagIndex && ! hasInstOp && end > start)
             {
                 hasGlobalPreset = true;
+                globalPresetModStart = modStart;
+                globalPresetModEnd = modEnd;
                 for (int g = start; g < end; ++g)
                 {
                     if ((size_t) (g + 1) * 4 > pgen.size) break;
@@ -495,6 +557,7 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
             for (const auto& instrumentZone : instruments[(size_t) instrumentIndex])
             {
                 auto zone = instrumentZone.zone;
+                auto raw = instrumentZone.rawArtic;
                 zone.keyLow = juce::jmax(zone.keyLow, presetKeys.low);
                 zone.keyHigh = juce::jmin(zone.keyHigh, presetKeys.high);
                 zone.velocityLow = juce::jmax(zone.velocityLow, presetVelocity.low);
@@ -502,10 +565,15 @@ bool Sf2Bank::load(const juce::File& file, juce::String& error)
                 zone.attenuationDb += presetAttn;
                 zone.tuningCents += presetTune;
                 for (const auto& [op, amt] : globalPresetOps)
-                    applyArticulationGen(zone.articulation, op, amt, true);
+                    applyRawGen(raw, op, amt, true);
                 for (const auto& [op, amt] : localPresetOps)
-                    applyArticulationGen(zone.articulation, op, amt, true);
+                    applyRawGen(raw, op, amt, true);
+                finalizeRawArtic(raw, zone.articulation);
+                if (hasGlobalPreset)
+                    applyModulators(zone.articulation, pmod, globalPresetModStart, globalPresetModEnd);
                 applyModulators(zone.articulation, pmod, modStart, modEnd);
+                if (zone.articulation.filterMode != FilterMode::Off && zone.articulation.velToFilterCents == 0.0f)
+                    zone.articulation.velToFilterCents = -2400.0f;
                 if (zone.keyLow > zone.keyHigh || zone.velocityLow > zone.velocityHigh) continue;
                 preset.zones.push_back(zone);
                 if (preset.zones.size() > (size_t) maxZones) break;

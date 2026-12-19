@@ -33,12 +33,24 @@ public:
     PlayWaveformStage& waveformStage() noexcept { return waveform; }
     PlayContextPanel& contextView() noexcept { return contextPanel; }
     PlaySegmentedBar& modeBar() noexcept { return segmentedMode; }
+    PlaySegmentedBar& voicingBar() noexcept { return voicingMode; }
+    juce::TextButton& legatoButton() noexcept { return legatoBtn; }
+    PlayKnob& knobAt(int idx) noexcept { return knobs[(size_t) idx]; }
     PlayPopoverOverlay& popoverOverlay() noexcept { return popover; }
     void openPresetsPopover();
     void openEqPopover();
+    void openStartModPopover();
     void openSettingsPopover();
     void openHelpPopover();
     void dismissPopover();
+    PlayBrowserPanel& browserView() noexcept { return browser; }
+    juce::TextButton& eqButton() noexcept { return eqBtn; }
+    juce::TextButton& filterButton() noexcept { return filterBtn; }
+    juce::TextButton& loopDirButton() noexcept { return loopDirBtn; }
+    juce::TextButton& loopSnapButton() noexcept { return loopSnapBtn; }
+    juce::TextButton& sliceContButton() noexcept { return sliceContBtn; }
+    juce::TextButton& showSliceEnvButton() noexcept { return showSliceEnvBtn; }
+    juce::TextButton& startModButton() noexcept { return startModBtn; }
 
 private:
     void timerCallback() override;
@@ -53,9 +65,30 @@ private:
     void paintHeaderBrand(juce::Graphics&, juce::Rectangle<float>);
     void paintPeakMeter(juce::Graphics&, juce::Rectangle<float>);
     void paintStatusBar(juce::Graphics&, juce::Rectangle<float>);
+    void updateHoverHintFromEvent(const juce::MouseEvent&);
+
+    struct HoverHintListener final : public juce::MouseListener
+    {
+        explicit HoverHintListener(PlayEditor& e) : editor(e) {}
+        void mouseEnter(const juce::MouseEvent& ev) override { editor.updateHoverHintFromEvent(ev); }
+        void mouseMove(const juce::MouseEvent& ev) override { editor.updateHoverHintFromEvent(ev); }
+        void mouseExit(const juce::MouseEvent&) override { editor.setHoverHint({}); }
+        void mouseDown(const juce::MouseEvent& ev) override { editor.ensureArrowKeyFocusAfterClick(ev); }
+        PlayEditor& editor;
+    };
+    struct GlobalArrowKeyListener final : public juce::KeyListener
+    {
+        explicit GlobalArrowKeyListener(PlayEditor& e) : editor(e) {}
+        bool keyPressed(const juce::KeyPress& key, juce::Component*) override;
+        PlayEditor& editor;
+    };
+    void setHoverHint(const juce::String& hint);
+    void ensureArrowKeyFocusAfterClick(const juce::MouseEvent& ev);
 
     PlayProcessor& processor;
     SonicatorLookAndFeel lnf;
+    juce::Image logoDark;
+    juce::Image logoLight;
     float editorScale = 1.0f;
     int lastStateGen = -1;
     int lastAssetGen = -1;
@@ -80,15 +113,28 @@ private:
     PlayBrowserPanel browser;
     PlayWaveformStage waveform;
     PlaySegmentedBar segmentedMode;
-    std::array<PlayKnob, 8> knobs;
+    PlaySegmentedBar voicingMode;
+    juce::TextButton legatoBtn { "Legato" };
+    std::array<PlayKnob, 13> knobs;
     juce::TextButton sliceToggleA { "Choke" };
     juce::TextButton sliceToggleB { "Gate" };
-    juce::TextButton sliceRedetectBtn { "Re-slice" };
+    juce::TextButton sliceContBtn { "Cont" };
+    juce::TextButton showSliceEnvBtn { "Show per-slice envelope" };
+    juce::TextButton startModBtn { "Mod: LFO" };
+    juce::TextButton loopDirBtn { "Forward" };
+    juce::TextButton loopSnapBtn { "Snap" };
+    juce::TextButton filterBtn { "Filter" };
+    juce::TextButton eqBtn { "EQ" };
     PlayContextPanel contextPanel;
     PlayPopoverOverlay popover;
 
     juce::Rectangle<int> splitterRect;
     juce::Rectangle<float> meterRect;
+    juce::Rectangle<int> row2SeparatorArea;
+    juce::Rectangle<int> sliceEnvHintArea;
+    juce::String hoverHint;
+    HoverHintListener hoverListener { *this };
+    GlobalArrowKeyListener arrowKeyListener { *this };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayEditor)
 };

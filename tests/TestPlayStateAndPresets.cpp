@@ -21,6 +21,12 @@ TEST_CASE("PlayExtraState XML round-trip preserves envelopes, slices and clamps 
     extra.selectedSlice = 1;
     extra.windowWidth = 1280;
     extra.windowHeight = 800;
+    extra.browserLibFrac = 0.35f;
+    extra.browserFavFrac = 0.18f;
+    extra.browserTags = { 2, 7 };
+    extra.browserType = "Kick";
+    extra.browserCategories = juce::StringArray { "DRUMKick" };
+    extra.browserCategoryLabel = "Kick";
     extra.singleEnvelope.count = 3;
     extra.singleEnvelope.nodes[0] = { 0.0f, 0.0f, 0.0f };
     extra.singleEnvelope.nodes[1] = { 0.25f, 0.9f, 0.2f };
@@ -37,6 +43,13 @@ TEST_CASE("PlayExtraState XML round-trip preserves envelopes, slices and clamps 
     CHECK(restored.sourcePath == "C:/Samples/Lead.wav");
     CHECK(restored.presetName == "Warm Lead");
     CHECK(restored.windowWidth == 1280);
+    CHECK(restored.browserLibFrac == Catch::Approx(0.35f).margin(0.001f));
+    CHECK(restored.browserFavFrac == Catch::Approx(0.18f).margin(0.001f));
+    CHECK(restored.browserTags.size() == 2);
+    CHECK(restored.browserTags[0] == 2);
+    CHECK(restored.browserType == "Kick");
+    CHECK(restored.browserCategories.size() == 1);
+    CHECK(restored.browserCategoryLabel == "Kick");
     CHECK(restored.singleEnvelope.count == 3);
     CHECK(restored.singleEnvelope.nodes[1].timeNorm == Catch::Approx(0.25f));
     CHECK(restored.sliceStarts.size() == 2);

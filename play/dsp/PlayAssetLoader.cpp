@@ -1,4 +1,5 @@
 #include "PlayAssetLoader.h"
+#include "PlayTransientDetector.h"
 #include "core/audio/FormatRegistry.h"
 #include "core/database/CatalogCompatibility.h"
 #include "core/database/Database.h"
@@ -576,6 +577,12 @@ PlayLoadResult PlayAssetLoader::loadSynchronously(const PlayLoadRequest& req)
     }
 
     if (! ok) return result;
+
+    if (! asset->isInstrument && asset->primaryAudio != nullptr)
+    {
+        asset->firstNonSilentFrame = findFirstNonSilentFrame(*asset->primaryAudio);
+        asset->transientNovelty = buildTransientNovelty(*asset->primaryAudio);
+    }
 
     if (req.useCatalog)
         populateCatalogMeta(req.file, req.databaseFile, asset->meta);
