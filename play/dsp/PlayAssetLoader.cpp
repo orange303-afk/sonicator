@@ -1,6 +1,7 @@
 #include "PlayAssetLoader.h"
 #include "PlayTransientDetector.h"
 #include "core/audio/FormatRegistry.h"
+#include "core/audio/StereoPair.h"
 #include "core/database/CatalogCompatibility.h"
 #include "core/database/Database.h"
 #include "core/database/SampleRepository.h"
@@ -43,6 +44,29 @@ void populateCatalogMeta(const juce::File& file, const juce::File& databaseFile,
         if (! rec.has_value()) return;
         out.fromCatalog = true;
         out.starred = rec->starred;
+        if (rec->sampleRate > 0.0) out.sampleRate = (int) std::llround(rec->sampleRate);
+        if (rec->numChannels > 0) out.channels = rec->numChannels;
+        if (rec->bitsPerSample > 0) out.bitDepth = rec->bitsPerSample;
+        if (rec->duration > 0.0) out.durationSec = rec->duration;
+        if (rec->peakLevel > 0.0)
+        {
+            out.peakDb = 20.0 * std::log10(rec->peakLevel);
+            out.hasPeakRms = true;
+        }
+        if (rec->rmsLevel > 0.0)
+        {
+            out.rmsDb = 20.0 * std::log10(rec->rmsLevel);
+            out.hasPeakRms = true;
+        }
+        if (rec->spectralCentroid > 0.0) out.spectralCentroid = rec->spectralCentroid;
+        if (rec->spectralRolloff > 0.0) out.spectralRolloff = rec->spectralRolloff;
+        if (rec->spectralFlatness > 0.0) out.spectralFlatness = rec->spectralFlatness;
+
+        const auto sampleTags = repo.tagsForSample(rec->id);
+        out.tags.clear();
+        for (size_t i = 0; i < sampleTags.size() && i < 4; ++i)
+            out.tags.push_back({ sampleTags[i].id, sampleTags[i].name, sampleTags[i].colour });
+
         if (const auto smart = repo.smartRepo().smartResult(rec->id); smart.has_value())
         {
             out.detectedType = smart->type;
@@ -101,8 +125,14 @@ void readWavSamplerChunk(const juce::File& file, LoadedPlayAsset& asset)
     }
 }
 
-SampleAudioPtr decodeSingleAudioFile(const juce::File& file, juce::String& error)
+SampleAudioPtr decodeSingleAudioFile(const juce::File& file, bool mergeStereoPairs, juce::String& error)
 {
+    if (mergeStereoPairs)
+    {
+        const auto pair = loadStereoPair(file);
+        if (pair.paired && pair.ok && pair.audio != nullptr)
+            return pair.audio;
+    }
     juce::AudioFormatManager fm;
     FormatRegistry::instance().registerAudioFormats(fm);
     std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(file));
@@ -499,7 +529,7 @@ PlayAssetLoader::~PlayAssetLoader()
 }
 
 uint64_t PlayAssetLoader::requestLoad(const juce::File& file, const juce::File& databaseFile,
-                                      int subIndex, int sampleIndex)
+                                      int subIndex, int sampleIndex, bool mergeStereoPairs)
 {
     const uint64_t gen = nextGeneration.fetch_add(1, std::memory_order_acq_rel);
     latestRequested.store(gen, std::memory_order_release);
@@ -512,6 +542,7 @@ uint64_t PlayAssetLoader::requestLoad(const juce::File& file, const juce::File& 
         pending.subIndex = subIndex;
         pending.sampleIndex = sampleIndex;
         pending.useCatalog = true;
+        pending.mergeStereoPairs = mergeStereoPairs;
         hasPending = true;
     }
     wakeup.signal();
@@ -566,7 +597,7 @@ PlayLoadResult PlayAssetLoader::loadSynchronously(const PlayLoadRequest& req)
     }
     else
     {
-        auto audio = decodeSingleAudioFile(req.file, result.error);
+        auto audio = decodeSingleAudioFile(req.file, req.mergeStereoPairs, result.error);
         if (audio != nullptr)
         {
             asset->primaryAudio = audio;
@@ -586,6 +617,41 @@ PlayLoadResult PlayAssetLoader::loadSynchronously(const PlayLoadRequest& req)
 
     if (req.useCatalog)
         populateCatalogMeta(req.file, req.databaseFile, asset->meta);
+
+    if (asset->primaryAudio != nullptr && asset->primaryAudio->frames > 0)
+    {
+        const auto& a = *asset->primaryAudio;
+        if (asset->meta.sampleRate <= 0) asset->meta.sampleRate = a.sampleRate;
+        if (asset->meta.channels <= 0) asset->meta.channels = a.channels;
+        if (asset->meta.bitDepth <= 0 && a.bitsPerSample > 0) asset->meta.bitDepth = a.bitsPerSample;
+        if (asset->meta.durationSec <= 0.0 && a.sampleRate > 0)
+            asset->meta.durationSec = (double) a.frames / (double) a.sampleRate;
+        if (! asset->meta.hasPeakRms)
+        {
+            double peak = 0.0;
+            double sumSq = 0.0;
+            int64_t count = 0;
+            const bool stereo = a.channels > 1 && a.right.size() == (size_t) a.frames;
+            const int64_t stride = std::max<int64_t>(1, a.frames / 262144);
+            for (int64_t i = 0; i < a.frames; i += stride)
+            {
+                const double l = a.left[(size_t) i];
+                peak = std::max(peak, std::abs(l));
+                sumSq += l * l;
+                ++count;
+                if (stereo)
+                {
+                    const double r = a.right[(size_t) i];
+                    peak = std::max(peak, std::abs(r));
+                    sumSq += r * r;
+                    ++count;
+                }
+            }
+            if (peak > 1e-6) asset->meta.peakDb = 20.0 * std::log10(peak);
+            if (count > 0 && sumSq > 1e-12) asset->meta.rmsDb = 20.0 * std::log10(std::sqrt(sumSq / (double) count));
+            asset->meta.hasPeakRms = true;
+        }
+    }
 
     if (asset->nativeBpm > 0.0 && ! asset->meta.hasBpm)
     {

@@ -21,8 +21,10 @@ inline float softLimit(float x) noexcept
 {
     if (! std::isfinite(x)) return 0.0f;
     const float a = std::abs(x);
-    if (a <= 0.98f) return x;
-    return std::copysign(0.98f + 0.02f * std::tanh((a - 0.98f) * 20.0f), x);
+    constexpr float knee = 0.84f;
+    constexpr float headroom = 0.15f;
+    if (a <= knee) return x;
+    return std::copysign(knee + headroom * std::tanh((a - knee) / headroom), x);
 }
 
 inline AhdsrEnvelope applyMacroEnv(const AhdsrEnvelope& base, const PlayRuntimeParams& p) noexcept
@@ -36,6 +38,50 @@ inline AhdsrEnvelope applyMacroEnv(const AhdsrEnvelope& base, const PlayRuntimeP
     out.releaseSec = std::clamp(base.releaseSec * std::pow(2.0f, p.instRelease * 4.0f) + std::max(0.0f, p.instRelease) * 0.8f,
                                 0.004f, 30.0f);
     return out;
+}
+
+inline float evalLfoWaveform(LfoWaveform shape, double phase01) noexcept
+{
+    const double p = phase01 - std::floor(phase01);
+    switch (shape)
+    {
+        case LfoWaveform::Sine:     return (float) std::sin(kTwoPi * p);
+        case LfoWaveform::Triangle: return (float) (p < 0.25 ? p * 4.0 : (p < 0.75 ? 2.0 - p * 4.0 : p * 4.0 - 4.0));
+        case LfoWaveform::SawUp:    return (float) (p * 2.0 - 1.0);
+        case LfoWaveform::SawDown:  return (float) (1.0 - p * 2.0);
+        case LfoWaveform::Square:   return p < 0.5 ? 1.0f : -1.0f;
+    }
+    return 0.0f;
+}
+
+inline float lfoEnvGain(double elapsedSec, float delaySec, float fadeSec) noexcept
+{
+    const double delay = std::max(0.0, (double) delaySec);
+    if (elapsedSec < delay) return 0.0f;
+    const double fade = std::max(0.0, (double) fadeSec);
+    if (fade <= 0.0005) return 1.0f;
+    return (float) std::clamp((elapsedSec - delay) / fade, 0.0, 1.0);
+}
+
+inline float velocityToGainSigned(float vel01, float signedAmt) noexcept
+{
+    const float v = std::clamp(vel01, 0.0f, 1.0f);
+    if (signedAmt >= 0.0f)
+    {
+        const float s = std::clamp(signedAmt, 0.0f, 1.0f);
+        const float dynamic = 0.08f + 0.92f * std::pow(v, 1.6f);
+        return (1.0f - s) + s * dynamic;
+    }
+    const float s = std::clamp(-signedAmt, 0.0f, 1.0f);
+    const float dynamic = 0.08f + 0.92f * std::pow(1.0f - v, 1.6f);
+    return (1.0f - s) + s * dynamic;
+}
+
+inline float shSlewCoeff(float smooth, float rateHz, double dt) noexcept
+{
+    if (smooth <= 0.001f) return 1.0f;
+    const double tau = (double) (smooth * smooth) * (0.45 / std::max(0.05, (double) rateHz));
+    return (float) (1.0 - std::exp(-dt / std::max(1e-5, tau)));
 }
 } // namespace
 
@@ -61,6 +107,7 @@ void PlayEngine::prepare(double sampleRate, int)
     smoothGain.setCurrentAndTargetValue(1.0f);
     smoothPan.setCurrentAndTargetValue(0.0f);
     eq.prepare(outputRate);
+    widener.prepare(outputRate);
     resetVoices();
 }
 
@@ -90,8 +137,24 @@ void PlayEngine::resetVoices() noexcept
     monoHeldCount = 0;
     startLfoPhase = 0.0;
     lastModStartNorm = 0.0f;
+    lfo1GlobalPhase = 0.0;
+    lfo2GlobalPhase = 0.0;
+    shGlobalPhase = 0.0;
+    shGlobalHeld = 0.0f;
+    shGlobalSlewed = 0.0f;
+    lastLfo1Val = 0.0f;
+    lastLfo2Val = 0.0f;
+    lastShVal = 0.0f;
     telLastTriggerStartNorm.store(-1.0f, std::memory_order_relaxed);
+    telLfo1Phase.store(0.0f, std::memory_order_relaxed);
+    telLfo1Value.store(0.0f, std::memory_order_relaxed);
+    telLfo2Phase.store(0.0f, std::memory_order_relaxed);
+    telLfo2Value.store(0.0f, std::memory_order_relaxed);
+    telShValue.store(0.0f, std::memory_order_relaxed);
     eq.reset();
+    widener.reset();
+    refTonePhase = 0.0;
+    refToneGain = 0.0f;
 }
 
 void PlayEngine::publishAsset(std::shared_ptr<const LoadedPlayAsset> asset)
@@ -214,6 +277,193 @@ float PlayEngine::nextRandom01() noexcept
     return (float) (x & 0x00ffffffu) / (float) 0x01000000u;
 }
 
+float PlayEngine::nextShRandomBipolar() noexcept
+{
+    uint32_t x = shRngState;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    shRngState = x;
+    return (float) (x & 0x00ffffffu) / (float) 0x01000000u * 2.0f - 1.0f;
+}
+
+void PlayEngine::advanceModulatorsGlobal(const PlayRuntimeParams& params, double dt) noexcept
+{
+    const float r1 = resolveLfoRateHz(params.lfo1.sync, params.lfo1.rateHz, params.lfo1.syncDiv, params.hostBpm);
+    const float r2 = resolveLfoRateHz(params.lfo2.sync, params.lfo2.rateHz, params.lfo2.syncDiv, params.hostBpm);
+    const float rSh = resolveLfoRateHz(params.sh.sync, params.sh.rateHz, params.sh.syncDiv, params.hostBpm);
+
+    // Evaluate global LFO speed/depth modulations using previous-step modulator values (zero recursion).
+    const float exprAt = channelAftertouch * params.aftertouchDepth;
+    const float exprMw = modWheel * params.modWheelDepth;
+    float gSpd1 = 0.0f, gDep1 = 0.0f, gSpd2 = 0.0f, gDep2 = 0.0f;
+    for (const auto& slot : params.modSlots)
+    {
+        if (slot.source == ModSource::Off || std::abs(slot.amount) < 1e-5f) continue;
+        if (slot.target != ModTarget::Lfo1Speed && slot.target != ModTarget::Lfo1Depth
+            && slot.target != ModTarget::Lfo2Speed && slot.target != ModTarget::Lfo2Depth)
+            continue;
+        float srcVal = 0.0f;
+        switch (slot.source)
+        {
+            case ModSource::ModWheel:      srcVal = exprMw; break;
+            case ModSource::Aftertouch:    srcVal = exprAt; break;
+            case ModSource::Lfo1:          srcVal = lastLfo1Val; break;
+            case ModSource::Lfo2:          srcVal = lastLfo2Val; break;
+            case ModSource::SampleAndHold: srcVal = lastShVal; break;
+            default: continue;
+        }
+        const float delta = srcVal * slot.amount;
+        if (slot.target == ModTarget::Lfo1Speed) gSpd1 += delta;
+        else if (slot.target == ModTarget::Lfo1Depth) gDep1 += delta;
+        else if (slot.target == ModTarget::Lfo2Speed) gSpd2 += delta;
+        else if (slot.target == ModTarget::Lfo2Depth) gDep2 += delta;
+    }
+
+    const float effR1 = std::clamp(r1 * std::pow(2.0f, std::clamp(gSpd1, -1.0f, 1.0f) * 3.0f), 0.02f, 60.0f);
+    const float effR2 = std::clamp(r2 * std::pow(2.0f, std::clamp(gSpd2, -1.0f, 1.0f) * 3.0f), 0.02f, 60.0f);
+    const float effD1 = std::clamp(params.lfo1.depth + gDep1, 0.0f, 1.0f);
+    const float effD2 = std::clamp(params.lfo2.depth + gDep2, 0.0f, 1.0f);
+
+    lfo1GlobalPhase += (double) effR1 * dt;
+    if (lfo1GlobalPhase >= 1.0) lfo1GlobalPhase -= std::floor(lfo1GlobalPhase);
+
+    lfo2GlobalPhase += (double) effR2 * dt;
+    if (lfo2GlobalPhase >= 1.0) lfo2GlobalPhase -= std::floor(lfo2GlobalPhase);
+
+    shGlobalPhase += (double) rSh * dt;
+    if (shGlobalPhase >= 1.0)
+    {
+        shGlobalPhase -= std::floor(shGlobalPhase);
+        shGlobalHeld = nextShRandomBipolar();
+    }
+    const float coeff = shSlewCoeff(params.sh.smooth, rSh, dt);
+    shGlobalSlewed += (shGlobalHeld - shGlobalSlewed) * coeff;
+
+    lastLfo1Val = evalLfoWaveform(params.lfo1.shape, lfo1GlobalPhase + (double) params.lfo1.phaseDeg / 360.0) * effD1;
+    lastLfo2Val = evalLfoWaveform(params.lfo2.shape, lfo2GlobalPhase + (double) params.lfo2.phaseDeg / 360.0) * effD2;
+    lastShVal = shGlobalSlewed * std::clamp(params.sh.depth, 0.0f, 1.0f);
+}
+
+void PlayEngine::evaluateVoiceModMatrix(Voice& v, const PlayRuntimeParams& params) const noexcept
+{
+    const float exprAt = std::max(channelAftertouch, v.polyAftertouch) * params.aftertouchDepth;
+    const float exprMw = modWheel * params.modWheelDepth;
+
+    const float env1 = lfoEnvGain(v.elapsedSec, params.lfo1.delaySec, params.lfo1.fadeSec);
+    const double ph1 = (params.lfo1.retrigger || v.hasVoiceLfo1SpeedMod)
+        ? v.lfo1Phase
+        : (lfo1GlobalPhase + (double) params.lfo1.phaseDeg / 360.0);
+    const float lfo1Wave = evalLfoWaveform(params.lfo1.shape, ph1);
+
+    const float env2 = lfoEnvGain(v.elapsedSec, params.lfo2.delaySec, params.lfo2.fadeSec);
+    const double ph2 = (params.lfo2.retrigger || v.hasVoiceLfo2SpeedMod)
+        ? v.lfo2Phase
+        : (lfo2GlobalPhase + (double) params.lfo2.phaseDeg / 360.0);
+    const float lfo2Wave = evalLfoWaveform(params.lfo2.shape, ph2);
+
+    const float envSh = lfoEnvGain(v.elapsedSec, params.sh.delaySec, 0.0f);
+    const float shVal = (params.sh.retrigger ? v.shSlewed : shGlobalSlewed)
+                      * std::clamp(params.sh.depth, 0.0f, 1.0f) * envSh;
+
+    // Pass 1: meta-modulations targeting LFO 1/2 Speed & Depth (no recursion: uses raw base waveforms).
+    const float baseLfo1 = lfo1Wave * std::clamp(params.lfo1.depth, 0.0f, 1.0f) * env1;
+    const float baseLfo2 = lfo2Wave * std::clamp(params.lfo2.depth, 0.0f, 1.0f) * env2;
+    float spd1Sum = 0.0f, dep1Sum = 0.0f, spd2Sum = 0.0f, dep2Sum = 0.0f;
+    for (const auto& slot : params.modSlots)
+    {
+        if (slot.source == ModSource::Off || std::abs(slot.amount) < 1e-5f) continue;
+        if (slot.target != ModTarget::Lfo1Speed && slot.target != ModTarget::Lfo1Depth
+            && slot.target != ModTarget::Lfo2Speed && slot.target != ModTarget::Lfo2Depth)
+            continue;
+        float srcVal = 0.0f;
+        switch (slot.source)
+        {
+            case ModSource::Off:           continue;
+            case ModSource::Velocity:      srcVal = v.velocity; break;
+            case ModSource::ModWheel:      srcVal = exprMw; break;
+            case ModSource::Aftertouch:    srcVal = exprAt; break;
+            case ModSource::Random:        srcVal = v.randBipolar; break;
+            case ModSource::Lfo1:          srcVal = baseLfo1; break;
+            case ModSource::Lfo2:          srcVal = baseLfo2; break;
+            case ModSource::SampleAndHold: srcVal = shVal; break;
+        }
+        const float delta = srcVal * slot.amount;
+        if (slot.target == ModTarget::Lfo1Speed) spd1Sum += delta;
+        else if (slot.target == ModTarget::Lfo1Depth) dep1Sum += delta;
+        else if (slot.target == ModTarget::Lfo2Speed) spd2Sum += delta;
+        else if (slot.target == ModTarget::Lfo2Depth) dep2Sum += delta;
+    }
+    v.modLfo1Speed = std::clamp(spd1Sum, -1.0f, 1.0f);
+    v.modLfo1Depth = std::clamp(dep1Sum, -1.0f, 1.0f);
+    v.modLfo2Speed = std::clamp(spd2Sum, -1.0f, 1.0f);
+    v.modLfo2Depth = std::clamp(dep2Sum, -1.0f, 1.0f);
+
+    // Pass 2: audio parameter targets using effective modulated LFO 1/2 depths.
+    const float lfo1Val = lfo1Wave * std::clamp(params.lfo1.depth + v.modLfo1Depth, 0.0f, 1.0f) * env1;
+    const float lfo2Val = lfo2Wave * std::clamp(params.lfo2.depth + v.modLfo2Depth, 0.0f, 1.0f) * env2;
+
+    float pitchSum = 0.0f;
+    float panSum = 0.0f;
+    float cutSum = 0.0f;
+    float resSum = 0.0f;
+    float loopPosSum = 0.0f;
+    float xfadeSum = 0.0f;
+    float velGainSum = 0.0f;
+    float otherGainSum = 0.0f;
+
+    for (const auto& slot : params.modSlots)
+    {
+        if (slot.source == ModSource::Off || slot.target == ModTarget::Off) continue;
+        if (std::abs(slot.amount) < 1e-5f) continue;
+        if (! isModTargetAvailableInMode(slot.target, params.mode)) continue;
+
+        float srcVal = 0.0f;
+        switch (slot.source)
+        {
+            case ModSource::Off:           continue;
+            case ModSource::Velocity:      srcVal = v.velocity; break;
+            case ModSource::ModWheel:      srcVal = exprMw; break;
+            case ModSource::Aftertouch:    srcVal = exprAt; break;
+            case ModSource::Random:        srcVal = v.randBipolar; break;
+            case ModSource::Lfo1:          srcVal = lfo1Val; break;
+            case ModSource::Lfo2:          srcVal = lfo2Val; break;
+            case ModSource::SampleAndHold: srcVal = shVal; break;
+        }
+
+        switch (slot.target)
+        {
+            case ModTarget::Off:         break;
+            case ModTarget::Pitch:       pitchSum += srcVal * slot.amount; break;
+            case ModTarget::Pan:         panSum += srcVal * slot.amount; break;
+            case ModTarget::Cutoff:      cutSum += srcVal * slot.amount; break;
+            case ModTarget::Resonance:   resSum += srcVal * slot.amount; break;
+            case ModTarget::SampleStart: break; // handled at trigger time
+            case ModTarget::LoopPos:     loopPosSum += srcVal * slot.amount; break;
+            case ModTarget::Xfade:       xfadeSum += srcVal * slot.amount; break;
+            case ModTarget::Gain:
+                if (slot.source == ModSource::Velocity)
+                    velGainSum += slot.amount;
+                else
+                    otherGainSum += srcVal * slot.amount;
+                break;
+            case ModTarget::Lfo1Speed:
+            case ModTarget::Lfo1Depth:
+            case ModTarget::Lfo2Speed:
+            case ModTarget::Lfo2Depth:   break; // handled in Pass 1
+        }
+    }
+
+    v.modPitchSemis = std::clamp(pitchSum * 24.0f, -48.0f, 48.0f);
+    v.modPan = panSum;
+    v.modCutoffCents = std::clamp(cutSum * 4800.0f, -9600.0f, 9600.0f);
+    v.modResonance = resSum * 0.90f;
+    v.modLoopPos = std::clamp(loopPosSum, -1.0f, 1.0f);
+    v.modXfade = xfadeSum * 0.5f;
+    v.modVelGainAmt = std::clamp(velGainSum, -1.0f, 1.0f);
+    v.modGainMult = std::clamp(1.0f + otherGainSum, 0.0f, 2.0f);
+}
+
 void PlayEngine::pushMonoNote(int note) noexcept
 {
     removeMonoNote(note);
@@ -238,27 +488,63 @@ void PlayEngine::removeMonoNote(int note) noexcept
     monoHeldCount = w;
 }
 
-float PlayEngine::computeStartModNorm(const PlayRuntimeParams& params, float velocity, float polyAt) const noexcept
+float PlayEngine::computeStartModNorm(const PlayRuntimeParams& params, float velocity, float polyAt,
+                                      float randUnipolar, bool includeRandom,
+                                      bool* outUsedMatrixRandom) const noexcept
 {
     const float baseStart = std::clamp(params.startPos, 0.0f, 0.95f);
     const float endNorm = std::clamp(std::max(baseStart + 0.01f, params.endPos), 0.05f, 1.0f);
     const float span = std::max(0.0f, endNorm - baseStart);
     float modVal = 0.0f;
-    switch (params.startModSource)
+
+    // Legacy single start-mod control (kept for backward compatibility with older tests/presets).
+    if (std::abs(params.startModDepth) > 0.001f)
     {
-        case StartModSource::Lfo:
-            modVal = (float) std::sin(kTwoPi * startLfoPhase) * params.startModDepth * 0.5f * span;
-            break;
-        case StartModSource::Velocity:
-            modVal = std::clamp(velocity, 0.0f, 1.0f) * params.startModDepth * span;
-            break;
-        case StartModSource::ModWheel:
-            modVal = modWheel * params.startModDepth * span;
-            break;
-        case StartModSource::Aftertouch:
-            modVal = std::max(channelAftertouch, std::clamp(polyAt, 0.0f, 1.0f)) * params.startModDepth * span;
-            break;
+        switch (params.startModSource)
+        {
+            case StartModSource::Lfo:
+                modVal += (float) std::sin(kTwoPi * startLfoPhase) * params.startModDepth * 0.5f * span;
+                break;
+            case StartModSource::Velocity:
+                modVal += std::clamp(velocity, 0.0f, 1.0f) * params.startModDepth * span;
+                break;
+            case StartModSource::ModWheel:
+                modVal += modWheel * params.startModDepth * span;
+                break;
+            case StartModSource::Aftertouch:
+                modVal += std::max(channelAftertouch, std::clamp(polyAt, 0.0f, 1.0f)) * params.startModDepth * span;
+                break;
+        }
     }
+
+    bool usedMatrixRandom = false;
+    if (isModTargetAvailableInMode(ModTarget::SampleStart, params.mode))
+    {
+        const float exprAt = std::max(channelAftertouch, std::clamp(polyAt, 0.0f, 1.0f)) * params.aftertouchDepth;
+        const float exprMw = modWheel * params.modWheelDepth;
+        for (const auto& slot : params.modSlots)
+        {
+            if (slot.target != ModTarget::SampleStart || slot.source == ModSource::Off) continue;
+            if (std::abs(slot.amount) < 1e-5f) continue;
+            switch (slot.source)
+            {
+                case ModSource::Off:           break;
+                case ModSource::Velocity:      modVal += std::clamp(velocity, 0.0f, 1.0f) * slot.amount * span; break;
+                case ModSource::ModWheel:      modVal += exprMw * slot.amount * span; break;
+                case ModSource::Aftertouch:    modVal += exprAt * slot.amount * span; break;
+                case ModSource::Random:
+                    usedMatrixRandom = true;
+                    if (includeRandom)
+                        modVal += std::clamp(randUnipolar, 0.0f, 1.0f) * slot.amount * span;
+                    break;
+                case ModSource::Lfo1:          modVal += lastLfo1Val * slot.amount * 0.5f * span; break;
+                case ModSource::Lfo2:          modVal += lastLfo2Val * slot.amount * 0.5f * span; break;
+                case ModSource::SampleAndHold: modVal += lastShVal * slot.amount * 0.5f * span; break;
+            }
+        }
+    }
+
+    if (outUsedMatrixRandom != nullptr) *outUsedMatrixRandom = usedMatrixRandom;
     return std::clamp(baseStart + modVal, 0.0f, std::max(0.0f, endNorm - 0.005f));
 }
 
@@ -427,7 +713,19 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
             v.modStage = Voice::EnvStage::Delay;
             v.modStageTime = 0.0;
             v.modLevel = 0.0f;
+            v.randUnipolar = nextRandom01();
+            v.randBipolar = v.randUnipolar * 2.0f - 1.0f;
+            v.lfo1Phase = params.lfo1.retrigger
+                ? (double) params.lfo1.phaseDeg / 360.0
+                : std::fmod(lfo1GlobalPhase + (double) params.lfo1.phaseDeg / 360.0, 1.0);
+            v.lfo2Phase = params.lfo2.retrigger
+                ? (double) params.lfo2.phaseDeg / 360.0
+                : std::fmod(lfo2GlobalPhase + (double) params.lfo2.phaseDeg / 360.0, 1.0);
+            v.shPhase = 0.0;
+            v.shHeld = nextShRandomBipolar();
+            v.shSlewed = v.shHeld;
             v.filter.reset();
+            evaluateVoiceModMatrix(v, params);
         }
         lastMonoNote = note;
         return;
@@ -501,7 +799,19 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
         v.baseIncrement = (double) src->sampleRate / outputRate;
         v.customEnv = sl.envelope;
         v.customEnv.sanitise();
+        v.randUnipolar = nextRandom01();
+        v.randBipolar = v.randUnipolar * 2.0f - 1.0f;
+        v.lfo1Phase = params.lfo1.retrigger
+            ? (double) params.lfo1.phaseDeg / 360.0
+            : std::fmod(lfo1GlobalPhase + (double) params.lfo1.phaseDeg / 360.0, 1.0);
+        v.lfo2Phase = params.lfo2.retrigger
+            ? (double) params.lfo2.phaseDeg / 360.0
+            : std::fmod(lfo2GlobalPhase + (double) params.lfo2.phaseDeg / 360.0, 1.0);
+        v.shPhase = 0.0;
+        v.shHeld = nextShRandomBipolar();
+        v.shSlewed = v.shHeld;
         v.filter.reset();
+        evaluateVoiceModMatrix(v, params);
         return;
     }
 
@@ -524,6 +834,17 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
     v.ampStageTime = 0.0;
     v.ampLevel = 0.0f;
     v.ampReleaseStart = 0.0f;
+    v.randUnipolar = nextRandom01();
+    v.randBipolar = v.randUnipolar * 2.0f - 1.0f;
+    v.lfo1Phase = params.lfo1.retrigger
+        ? (double) params.lfo1.phaseDeg / 360.0
+        : std::fmod(lfo1GlobalPhase + (double) params.lfo1.phaseDeg / 360.0, 1.0);
+    v.lfo2Phase = params.lfo2.retrigger
+        ? (double) params.lfo2.phaseDeg / 360.0
+        : std::fmod(lfo2GlobalPhase + (double) params.lfo2.phaseDeg / 360.0, 1.0);
+    v.shPhase = 0.0;
+    v.shHeld = nextShRandomBipolar();
+    v.shSlewed = v.shHeld;
 
     const int root = asset->effectiveRootMidi(params.rootNoteOverride);
     v.currentNoteOffsetSemitones = (double) (note - root);
@@ -551,15 +872,23 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
         int64_t initStart = ls;
         if (params.loopDirection == LoopDirection::Sustain)
         {
-            const float modStartNorm = computeStartModNorm(params, vel01, polyAftertouchState[(size_t) note]);
+            bool usedMatrixRandom = false;
+            const float modStartNorm = computeStartModNorm(params, vel01, polyAftertouchState[(size_t) note],
+                                                           v.randUnipolar, true, &usedMatrixRandom);
             initStart = std::clamp<int64_t>((int64_t) std::llround((double) modStartNorm * (double) src->frames),
                                             0, std::max<int64_t>(0, le - 2));
             if (initStart > ls) initStart = ls;
+            if (! usedMatrixRandom && params.startRand > 0.001f)
+            {
+                const int64_t avail = std::max<int64_t>(0, le - 2 - initStart);
+                const int64_t jitter = (int64_t) std::llround((double) v.randUnipolar * (double) params.startRand * (double) avail);
+                initStart = std::clamp<int64_t>(initStart + jitter, 0, std::max<int64_t>(0, le - 2));
+            }
         }
         else if (params.startRand > 0.001f)
         {
             const int64_t avail = std::max<int64_t>(0, le - 2 - ls);
-            const int64_t jitter = (int64_t) std::llround((double) nextRandom01() * (double) params.startRand * (double) avail);
+            const int64_t jitter = (int64_t) std::llround((double) v.randUnipolar * (double) params.startRand * (double) avail);
             initStart = std::clamp<int64_t>(ls + jitter, ls, std::max<int64_t>(ls, le - 2));
         }
 
@@ -585,13 +914,15 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
     {
         const int64_t endFrame = std::clamp<int64_t>((int64_t) std::llround((double) params.endPos * (double) src->frames),
                                                      2, src->frames);
-        const float modStartNorm = computeStartModNorm(params, vel01, polyAftertouchState[(size_t) note]);
+        bool usedMatrixRandom = false;
+        const float modStartNorm = computeStartModNorm(params, vel01, polyAftertouchState[(size_t) note],
+                                                       v.randUnipolar, true, &usedMatrixRandom);
         int64_t start = std::clamp<int64_t>((int64_t) std::llround((double) modStartNorm * (double) src->frames),
                                             0, std::max<int64_t>(0, endFrame - 2));
-        if (params.startRand > 0.001f)
+        if (! usedMatrixRandom && params.startRand > 0.001f)
         {
             const int64_t avail = std::max<int64_t>(0, endFrame - 2 - start);
-            const int64_t jitter = (int64_t) std::llround((double) nextRandom01() * (double) params.startRand * (double) avail);
+            const int64_t jitter = (int64_t) std::llround((double) v.randUnipolar * (double) params.startRand * (double) avail);
             start = std::clamp<int64_t>(start + jitter, 0, std::max<int64_t>(0, endFrame - 2));
         }
         v.startFrame = start;
@@ -601,6 +932,7 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
                                       std::memory_order_relaxed);
     }
     v.filter.reset();
+    evaluateVoiceModMatrix(v, params);
 }
 
 void PlayEngine::triggerNoteOff(int note, const PlayRuntimeParams& params) noexcept
@@ -784,11 +1116,25 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
 
     const bool assetMatches = (asset != nullptr);
     const int controlDiv = 16;
+    const float r1Rate = resolveLfoRateHz(params.lfo1.sync, params.lfo1.rateHz, params.lfo1.syncDiv, params.hostBpm);
+    const float r2Rate = resolveLfoRateHz(params.lfo2.sync, params.lfo2.rateHz, params.lfo2.syncDiv, params.hostBpm);
+    const float rShRate = resolveLfoRateHz(params.sh.sync, params.sh.rateHz, params.sh.syncDiv, params.hostBpm);
+    const float shVoiceCoeff = shSlewCoeff(params.sh.smooth, rShRate, dt);
+    const float refRampCoeff = (float) (1.0 - std::exp(-1.0 / (outputRate * 0.015)));
+    bool anyLfo1SpeedMod = false;
+    bool anyLfo2SpeedMod = false;
+    for (const auto& slot : params.modSlots)
+    {
+        if (slot.source == ModSource::Off || std::abs(slot.amount) < 1e-5f) continue;
+        if (slot.target == ModTarget::Lfo1Speed) anyLfo1SpeedMod = true;
+        else if (slot.target == ModTarget::Lfo2Speed) anyLfo2SpeedMod = true;
+    }
 
     for (int i = 0; i < count; ++i)
     {
         startLfoPhase += (double) std::clamp(params.startModRateHz, 0.05f, 10.0f) * dt;
         if (startLfoPhase >= 1.0) startLfoPhase -= std::floor(startLfoPhase);
+        advanceModulatorsGlobal(params, dt);
 
         float mixL = 0.0f, mixR = 0.0f;
         const bool updateControl = (i % controlDiv == 0);
@@ -799,6 +1145,33 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
             const auto& audio = *v.audio;
             const float exprAt = std::max(channelAftertouch, v.polyAftertouch) * params.aftertouchDepth;
             const float exprMw = modWheel * params.modWheelDepth;
+
+            v.hasVoiceLfo1SpeedMod = anyLfo1SpeedMod;
+            v.hasVoiceLfo2SpeedMod = anyLfo2SpeedMod;
+            if (params.lfo1.retrigger || anyLfo1SpeedMod)
+            {
+                const float effRate1 = std::clamp(r1Rate * std::pow(2.0f, v.modLfo1Speed * 3.0f), 0.02f, 60.0f);
+                v.lfo1Phase += (double) effRate1 * dt;
+                if (v.lfo1Phase >= 1.0) v.lfo1Phase -= std::floor(v.lfo1Phase);
+            }
+            if (params.lfo2.retrigger || anyLfo2SpeedMod)
+            {
+                const float effRate2 = std::clamp(r2Rate * std::pow(2.0f, v.modLfo2Speed * 3.0f), 0.02f, 60.0f);
+                v.lfo2Phase += (double) effRate2 * dt;
+                if (v.lfo2Phase >= 1.0) v.lfo2Phase -= std::floor(v.lfo2Phase);
+            }
+            if (params.sh.retrigger)
+            {
+                v.shPhase += (double) rShRate * dt;
+                if (v.shPhase >= 1.0)
+                {
+                    v.shPhase -= std::floor(v.shPhase);
+                    v.shHeld = nextShRandomBipolar();
+                }
+                v.shSlewed += (v.shHeld - v.shSlewed) * shVoiceCoeff;
+            }
+            if (updateControl)
+                evaluateVoiceModMatrix(v, params);
 
             if (v.isInstrument)
             {
@@ -833,6 +1206,7 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                 const float pitchCents = (float) pitchBend * v.artic.pitchBendRangeSemitones * 100.0f
                                        + globalTuneSemis * 100.0f
                                        + (float) v.currentNoteOffsetSemitones * 100.0f
+                                       + v.modPitchSemis * 100.0f
                                        + modE * v.artic.modEnvToPitchCents
                                        + modLfoVal * v.artic.modLfoToPitchCents
                                        + vibCents;
@@ -841,44 +1215,46 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                 float sL = 0.0f, sR = 0.0f;
                 readHermiteStereo(audio, v.position, v.startFrame, v.endFrame, sL, sR);
 
-                if (updateControl)
+                const bool filterOn = (v.artic.filterMode != FilterMode::Off)
+                                   || std::abs(params.instCutoff) > 0.01f
+                                   || params.filterMode != PlayFilterMode::Off
+                                   || std::abs(v.modCutoffCents) > 0.5f
+                                   || std::abs(v.modResonance) > 0.005f;
+                if (updateControl && filterOn)
                 {
-                    const bool filterOn = (v.artic.filterMode != FilterMode::Off)
-                                       || std::abs(params.instCutoff) > 0.01f
-                                       || params.filterMode != PlayFilterMode::Off;
-                    if (filterOn)
-                    {
-                        float cutHz = v.artic.filterCutoffHz;
-                        const float cutCents = params.instCutoff * 4800.0f
-                                             + modE * v.artic.modEnvToFilterCents
-                                             + modLfoVal * v.artic.modLfoToFilterCents
-                                             + (1.0f - v.velocity) * v.artic.velToFilterCents
-                                             + exprMw * v.artic.modWheelToFilterCents
-                                             + exprAt * v.artic.aftertouchToFilterCents
-                                             + (float) (v.note - 60) * 100.0f * v.artic.filterKeyTrack;
-                        cutHz = std::clamp(cutHz * std::pow(2.0f, cutCents / 1200.0f), 25.0f, 19500.0f);
-                        const float res = std::clamp(v.artic.filterResonance + params.instResonance * 0.6f, 0.0f, 0.94f);
-                        v.filter.setCoefficients(outputRate, cutHz, res);
-                    }
+                    float cutHz = v.artic.filterCutoffHz;
+                    const float cutCents = params.instCutoff * 4800.0f
+                                         + v.modCutoffCents
+                                         + modE * v.artic.modEnvToFilterCents
+                                         + modLfoVal * v.artic.modLfoToFilterCents
+                                         + (1.0f - v.velocity) * v.artic.velToFilterCents
+                                         + exprMw * v.artic.modWheelToFilterCents
+                                         + exprAt * v.artic.aftertouchToFilterCents
+                                         + (float) (v.note - 60) * 100.0f * v.artic.filterKeyTrack;
+                    cutHz = std::clamp(cutHz * std::pow(2.0f, cutCents / 1200.0f), 25.0f, 19500.0f);
+                    const float res = std::clamp(v.artic.filterResonance + params.instResonance * 0.6f + v.modResonance, 0.0f, 0.94f);
+                    v.filter.setCoefficients(outputRate, cutHz, res);
                 }
                 const PlayFilterMode fMode = (v.artic.filterMode == FilterMode::HighPass) ? PlayFilterMode::HighPass12
                                            : (v.artic.filterMode == FilterMode::BandPass) ? PlayFilterMode::BandPass12
-                                           : ((v.artic.filterMode == FilterMode::LowPass || std::abs(params.instCutoff) > 0.01f)
-                                                  ? PlayFilterMode::LowPass12 : PlayFilterMode::Off);
+                                           : (v.artic.filterMode == FilterMode::LowPass) ? PlayFilterMode::LowPass12
+                                           : (params.filterMode != PlayFilterMode::Off ? params.filterMode
+                                              : ((std::abs(params.instCutoff) > 0.01f || std::abs(v.modCutoffCents) > 0.5f || std::abs(v.modResonance) > 0.005f)
+                                                    ? PlayFilterMode::LowPass12 : PlayFilterMode::Off));
                 if (fMode != PlayFilterMode::Off)
                     v.filter.processStereo(fMode, sL, sR);
 
                 const float lfoVolDb = modLfoVal * v.artic.modLfoToVolumeDb + exprAt * v.artic.aftertouchToGainDb;
                 const float lfoGain = std::abs(lfoVolDb) > 0.001f ? std::pow(10.0f, lfoVolDb / 20.0f) : 1.0f;
-                const float velGain = velocityToGain(v.velocity, v.artic.velToAmp * params.velSens);
-                float g = amp * velGain * v.zoneGain * lfoGain * v.releaseGain;
+                const float velGain = velocityToGainSigned(v.velocity, v.artic.velToAmp * v.modVelGainAmt);
+                float g = amp * velGain * v.modGainMult * v.zoneGain * lfoGain * v.releaseGain;
                 if (v.chokeFade)
                 {
                     v.releaseGain -= v.releaseStep;
                     if (v.releaseGain <= 0.0001f) { v.active = false; continue; }
                 }
 
-                const float pan = std::clamp(v.zonePan + params.pan, -1.0f, 1.0f);
+                const float pan = std::clamp(v.zonePan + params.pan + v.modPan, -1.0f, 1.0f);
                 const float panAngle = (pan + 1.0f) * 0.5f * kHalfPi;
                 mixL += sL * g * std::cos(panAngle);
                 mixR += sR * g * std::sin(panAngle);
@@ -903,18 +1279,10 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                 v.currentNoteOffsetSemitones += (v.targetNoteOffsetSemitones - v.currentNoteOffsetSemitones) * glideCoeff;
 
             v.elapsedSec += dt;
-            float vibVal = 0.0f;
-            if (exprMw > 0.001f || exprAt > 0.001f)
-            {
-                v.vibPhase += 5.2 * dt;
-                if (v.vibPhase >= 1.0) v.vibPhase -= 1.0;
-                vibVal = (float) std::sin(kTwoPi * v.vibPhase);
-            }
-            const float exprVibCents = vibVal * (exprMw * 45.0f + exprAt * 30.0f);
             const double semis = (v.isSlice ? 0.0 : v.currentNoteOffsetSemitones)
                                + (double) globalTuneSemis
                                + (double) (pitchBend * params.pitchBendRange)
-                               + (double) exprVibCents * 0.01;
+                               + (double) v.modPitchSemis;
             const double inc = v.baseIncrement * std::pow(2.0, semis / 12.0);
 
             float sL = 0.0f, sR = 0.0f;
@@ -924,40 +1292,52 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
             bool selfOverlapXfade = false;
             if (v.isLooping)
             {
-                const int64_t rawLs = std::clamp<int64_t>(
-                    (int64_t) std::llround((double) params.loopStart * (double) audio.frames),
-                    0, std::max<int64_t>(0, audio.frames - 2));
-                const int64_t rawLe = std::clamp<int64_t>(
-                    (int64_t) std::llround((double) params.loopEnd * (double) audio.frames),
-                    rawLs + 2, audio.frames);
-                if (rawLs != v.cachedRawLoopStart || rawLe != v.cachedRawLoopEnd || params.loopSnapZero != v.cachedLoopSnap)
+                if (updateControl)
                 {
-                    int64_t sLs = rawLs;
-                    int64_t sLe = rawLe;
-                    if (params.loopSnapZero && audio.frames > 4)
+                    const float baseLs = std::clamp(params.loopStart, 0.0f, 0.95f);
+                    const float baseLe = std::clamp(params.loopEnd, std::min(0.99f, baseLs + 0.01f), 1.0f);
+                    const float winLen = std::max(0.005f, baseLe - baseLs);
+                    const float maxStart = std::max(0.0f, 1.0f - winLen);
+                    const bool granularMod = std::abs(v.modLoopPos) > 1e-4f;
+                    const float effLsNorm = std::clamp(baseLs + v.modLoopPos * 0.5f, 0.0f, maxStart);
+                    const float effLeNorm = std::min(1.0f, effLsNorm + winLen);
+                    const int64_t rawLs = std::clamp<int64_t>(
+                        (int64_t) std::llround((double) effLsNorm * (double) audio.frames),
+                        0, std::max<int64_t>(0, audio.frames - 2));
+                    const int64_t rawLe = std::clamp<int64_t>(
+                        (int64_t) std::llround((double) effLeNorm * (double) audio.frames),
+                        rawLs + 2, audio.frames);
+                    const bool useSnap = params.loopSnapZero && ! granularMod;
+                    if (rawLs != v.cachedRawLoopStart || rawLe != v.cachedRawLoopEnd || useSnap != v.cachedLoopSnap)
                     {
-                        const int64_t snapRadius = std::max<int64_t>(16, (int64_t) std::llround((double) audio.sampleRate * 0.005));
-                        sLs = std::clamp<int64_t>(snapToNearestZeroCrossing(audio, sLs, snapRadius), 0, std::max<int64_t>(0, audio.frames - 2));
-                        sLe = std::clamp<int64_t>(snapToNearestZeroCrossing(audio, sLe, snapRadius), std::min(audio.frames, sLs + 2), audio.frames);
+                        int64_t sLs = rawLs;
+                        int64_t sLe = rawLe;
+                        if (useSnap && audio.frames > 4)
+                        {
+                            const int64_t snapRadius = std::max<int64_t>(16, (int64_t) std::llround((double) audio.sampleRate * 0.005));
+                            sLs = std::clamp<int64_t>(snapToNearestZeroCrossing(audio, sLs, snapRadius), 0, std::max<int64_t>(0, audio.frames - 2));
+                            sLe = std::clamp<int64_t>(snapToNearestZeroCrossing(audio, sLe, snapRadius), std::min(audio.frames, sLs + 2), audio.frames);
+                        }
+                        v.cachedRawLoopStart = rawLs;
+                        v.cachedRawLoopEnd = rawLe;
+                        v.snappedLoopStart = sLs;
+                        v.snappedLoopEnd = sLe;
+                        v.cachedLoopSnap = useSnap;
                     }
-                    v.cachedRawLoopStart = rawLs;
-                    v.cachedRawLoopEnd = rawLe;
-                    v.snappedLoopStart = sLs;
-                    v.snappedLoopEnd = sLe;
-                    v.cachedLoopSnap = params.loopSnapZero;
+                    v.loopStart = v.snappedLoopStart;
+                    v.loopEnd = v.snappedLoopEnd;
                 }
-                liveLoopStart = v.snappedLoopStart;
-                liveLoopEnd = v.snappedLoopEnd;
-                v.loopStart = liveLoopStart;
-                v.loopEnd = liveLoopEnd;
+                liveLoopStart = v.loopStart;
+                liveLoopEnd = v.loopEnd;
                 v.pingPong = params.loopDirection == LoopDirection::PingPong;
                 v.sustainLoop = params.loopDirection == LoopDirection::Sustain;
             }
             if (v.isLooping && liveLoopEnd > liveLoopStart + 1)
             {
                 const int64_t loopLen = liveLoopEnd - liveLoopStart;
+                const float effXfade = std::clamp(params.loopCrossfade + v.modXfade, 0.0f, 0.5f);
                 liveXfade = std::clamp<int64_t>(
-                    (int64_t) std::llround((double) params.loopCrossfade * (double) loopLen),
+                    (int64_t) std::llround((double) effXfade * (double) loopLen),
                     0, loopLen / 2);
                 selfOverlapXfade = (! v.pingPong && liveXfade > 8 && liveLoopStart < liveXfade);
                 readHermiteStereo(audio, v.position, 0, audio.frames, sL, sR);
@@ -1011,9 +1391,9 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
 
             if (updateControl && params.filterMode != PlayFilterMode::Off)
             {
-                const float cutMod = exprAt * 2400.0f + exprMw * 1200.0f;
-                const float cutHz = std::clamp(params.filterCutoffHz * std::pow(2.0f, cutMod / 1200.0f), 25.0f, 19500.0f);
-                v.filter.setCoefficients(outputRate, cutHz, params.filterResonance);
+                const float cutHz = std::clamp(params.filterCutoffHz * std::pow(2.0f, v.modCutoffCents / 1200.0f), 25.0f, 19500.0f);
+                const float res = std::clamp(params.filterResonance + v.modResonance, 0.0f, 0.94f);
+                v.filter.setCoefficients(outputRate, cutHz, res);
             }
             if (params.filterMode != PlayFilterMode::Off)
                 v.filter.processStereo(params.filterMode, sL, sR);
@@ -1048,9 +1428,26 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                 if (v.ampStage == Voice::EnvStage::Done) { v.active = false; continue; }
             }
 
-            const float velGain = velocityToGain(v.velocity, params.velSens);
-            const float g = envGain * velGain * v.microFadeIn * v.releaseGain;
-            const float panAngle = (std::clamp(params.pan, -1.0f, 1.0f) + 1.0f) * 0.5f * kHalfPi;
+            float fadeGain = 1.0f;
+            if (! v.isInstrument && ! v.isSlice && ! v.isLooping
+                && (params.oneshotFadeIn > 0.0005f || params.oneshotFadeOut > 0.0005f))
+            {
+                const double span = std::max(1.0, (double) (v.endFrame - v.startFrame));
+                const float normPos = (float) std::clamp((v.position - (double) v.startFrame) / span, 0.0, 1.0);
+                if (params.oneshotFadeIn > 0.0005f && normPos < params.oneshotFadeIn)
+                {
+                    const float u = std::clamp(normPos / params.oneshotFadeIn, 0.0f, 1.0f);
+                    fadeGain *= std::sin(u * kHalfPi);
+                }
+                if (params.oneshotFadeOut > 0.0005f && normPos > (1.0f - params.oneshotFadeOut))
+                {
+                    const float u = std::clamp((1.0f - normPos) / params.oneshotFadeOut, 0.0f, 1.0f);
+                    fadeGain *= std::sin(u * kHalfPi);
+                }
+            }
+            const float velGain = velocityToGainSigned(v.velocity, v.modVelGainAmt);
+            const float g = envGain * fadeGain * velGain * v.modGainMult * v.microFadeIn * v.releaseGain;
+            const float panAngle = (std::clamp(params.pan + v.modPan, -1.0f, 1.0f) + 1.0f) * 0.5f * kHalfPi;
             mixL += sL * g * std::cos(panAngle);
             mixR += sR * g * std::sin(panAngle);
 
@@ -1095,7 +1492,13 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                 else
                 {
                     v.position += inc;
-                    if (v.position >= (double) liveLoopEnd)
+                    if (v.position < (double) liveLoopStart && (v.hasLooped || std::abs(v.modLoopPos) > 1e-4f))
+                    {
+                        const double loopLen = std::max(2.0, (double) (liveLoopEnd - liveLoopStart));
+                        const double offset = std::fmod(std::max(0.0, (double) liveLoopStart - v.position), loopLen);
+                        v.position = (double) liveLoopStart + offset;
+                    }
+                    else if (v.position >= (double) liveLoopEnd)
                     {
                         const double over = v.position - (double) liveLoopEnd;
                         if (selfOverlapXfade)
@@ -1122,9 +1525,33 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
         }
 
         eq.processSample(mixL, mixR);
+        widener.processSample(mixL, mixR, params.stereoWidth);
         const float masterG = smoothGain.getNextValue();
-        mixL = softLimit(mixL * masterG);
-        mixR = softLimit(mixR * masterG);
+        mixL *= masterG;
+        mixR *= masterG;
+
+        // Smooth A440 reference tone mixed post-masterG (centered mono, independent of Wide/volume).
+        const float refTarget = refToneEnabled.load(std::memory_order_relaxed) ? 0.14f : 0.0f;
+        refToneGain += (refTarget - refToneGain) * refRampCoeff;
+        if (refToneGain > 1e-6f)
+        {
+            refTonePhase += 440.0 * dt;
+            if (refTonePhase >= 1.0) refTonePhase -= 1.0;
+            const float refSig = (float) std::sin(kTwoPi * refTonePhase) * refToneGain;
+            mixL += refSig;
+            mixR += refSig;
+        }
+
+        if (params.softClip)
+        {
+            mixL = softLimit(mixL);
+            mixR = softLimit(mixR);
+        }
+        else
+        {
+            mixL = std::isfinite(mixL) ? mixL : 0.0f;
+            mixR = std::isfinite(mixR) ? mixR : 0.0f;
+        }
         outL[i] += mixL;
         if (outR != nullptr) outR[i] += mixR;
     }
@@ -1235,8 +1662,15 @@ void PlayEngine::processBlock(juce::AudioBuffer<float>& output,
     telPitchBend.store(pitchBend, std::memory_order_relaxed);
     telModWheel.store(modWheel, std::memory_order_relaxed);
     telAftertouch.store(channelAftertouch, std::memory_order_relaxed);
-    telModStartNorm.store(computeStartModNorm(params, telLastVel.load(std::memory_order_relaxed), channelAftertouch),
+    telModStartNorm.store(computeStartModNorm(params, telLastVel.load(std::memory_order_relaxed), channelAftertouch, 0.0f, false),
                           std::memory_order_relaxed);
+    telLfo1Phase.store((float) std::fmod(lfo1GlobalPhase + (double) params.lfo1.phaseDeg / 360.0, 1.0), std::memory_order_relaxed);
+    telLfo1Value.store(lastLfo1Val, std::memory_order_relaxed);
+    telLfo2Phase.store((float) std::fmod(lfo2GlobalPhase + (double) params.lfo2.phaseDeg / 360.0, 1.0), std::memory_order_relaxed);
+    telLfo2Value.store(lastLfo2Val, std::memory_order_relaxed);
+    telShValue.store(lastShVal, std::memory_order_relaxed);
+    telHostBpm.store((float) std::clamp(std::isfinite(params.hostBpm) && params.hostBpm > 0.0 ? params.hostBpm : 120.0, 20.0, 300.0),
+                     std::memory_order_relaxed);
     audioBlockEpoch.fetch_add(1, std::memory_order_release);
 }
 
@@ -1257,6 +1691,12 @@ PlayTelemetrySnapshot PlayEngine::readTelemetry() const noexcept
         s.playheads[(size_t) i] = telPlayheads[(size_t) i].load(std::memory_order_relaxed);
     s.modStartNorm = telModStartNorm.load(std::memory_order_relaxed);
     s.lastTriggerStartNorm = telLastTriggerStartNorm.load(std::memory_order_relaxed);
+    s.lfo1Phase = telLfo1Phase.load(std::memory_order_relaxed);
+    s.lfo1Value = telLfo1Value.load(std::memory_order_relaxed);
+    s.lfo2Phase = telLfo2Phase.load(std::memory_order_relaxed);
+    s.lfo2Value = telLfo2Value.load(std::memory_order_relaxed);
+    s.shValue = telShValue.load(std::memory_order_relaxed);
+    s.hostBpm = telHostBpm.load(std::memory_order_relaxed);
     return s;
 }
 

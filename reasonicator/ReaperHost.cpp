@@ -4,6 +4,7 @@
 #include "MacDock.h"
 #include "core/export/ExternalFileDrag.h"
 #include "core/settings/AppSettings.h"
+#include "core/settings/PlayHandoff.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
@@ -19,6 +20,7 @@
 #define REAPERAPI_MINIMAL
 #define REAPERAPI_WANT_AddExtensionsMainMenu
 #define REAPERAPI_WANT_CountTracks
+#define REAPERAPI_WANT_DeleteTrack
 #define REAPERAPI_WANT_DockGetPosition
 #define REAPERAPI_WANT_DockIsChildOfDock
 #define REAPERAPI_WANT_DockWindowActivate
@@ -33,9 +35,11 @@
 #define REAPERAPI_WANT_GetPlayPositionEx
 #define REAPERAPI_WANT_GetPlayStateEx
 #define REAPERAPI_WANT_GetSelectedTrack
+#define REAPERAPI_WANT_GetSetMediaTrackInfo_String
 #define REAPERAPI_WANT_GetSet_ArrangeView2
 #define REAPERAPI_WANT_GetThingFromPoint
 #define REAPERAPI_WANT_GetToggleCommandState
+#define REAPERAPI_WANT_GetTrack
 #define REAPERAPI_WANT_GetTrackFromPoint
 #define REAPERAPI_WANT_InsertMedia
 #define REAPERAPI_WANT_InsertTrackAtIndex
@@ -44,8 +48,12 @@
 #define REAPERAPI_WANT_PlayPreview
 #define REAPERAPI_WANT_PreventUIRefresh
 #define REAPERAPI_WANT_SetEditCurPos2
+#define REAPERAPI_WANT_SetMediaTrackInfo_Value
+#define REAPERAPI_WANT_SetOnlyTrackSelected
 #define REAPERAPI_WANT_SnapToGrid
 #define REAPERAPI_WANT_StopPreview
+#define REAPERAPI_WANT_TrackFX_AddByName
+#define REAPERAPI_WANT_TrackFX_Show
 #define REAPERAPI_WANT_Undo_BeginBlock2
 #define REAPERAPI_WANT_Undo_EndBlock2
 #define REAPERAPI_WANT_UpdateArrange
@@ -884,6 +892,96 @@ juce::String insertMultiple(const juce::StringArray& paths, MultiInsertMode mode
                            : "ReaSonicator: Insert samples on separate tracks",
                        -1);
     return error;
+}
+
+LoadInPlayResult loadSampleInSonicatorPlay(const juce::String& path)
+{
+    const juce::File sampleFile(path);
+    if (path.isEmpty() || ! sampleFile.existsAsFile())
+        return { LoadInPlayStatus::failed, "That file is not on disk" };
+
+    auto* project = EnumProjects(-1, nullptr, 0);
+    if (project == nullptr)
+        return { LoadInPlayStatus::failed, "No active REAPER project" };
+    if (InsertTrackAtIndex == nullptr || GetTrack == nullptr || TrackFX_AddByName == nullptr)
+        return { LoadInPlayStatus::failed, "REAPER FX creation API is unavailable" };
+
+    const int trackCount = CountTracks != nullptr ? juce::jmax(0, CountTracks(project)) : 0;
+    int insertIdx = trackCount;
+    if (auto* selected = GetSelectedTrack(project, 0))
+    {
+        const int num = (int) GetMediaTrackInfo_Value(selected, "IP_TRACKNUMBER");
+        if (num > 0 && num <= trackCount) insertIdx = num;
+    }
+
+    // Write pending handoff BEFORE instantiating the plugin so PlayProcessor consumes it in its ctor.
+    const auto sf = settingsFile();
+    playHandoff::writePendingLoad(sf, sampleFile);
+
+    if (Undo_BeginBlock2 != nullptr) Undo_BeginBlock2(project);
+    if (PreventUIRefresh != nullptr) PreventUIRefresh(1);
+
+    InsertTrackAtIndex(insertIdx, true);
+    MediaTrack* track = GetTrack(project, insertIdx);
+    if (track == nullptr)
+    {
+        playHandoff::clearPendingLoad(sf);
+        if (PreventUIRefresh != nullptr) PreventUIRefresh(-1);
+        if (Undo_EndBlock2 != nullptr) Undo_EndBlock2(project, "ReaSonicator: Load in SONICATOR Play", -1);
+        return { LoadInPlayStatus::failed, "Could not create a new track in REAPER" };
+    }
+
+    static const char* candidates[] = {
+        "VST3i: SONICATOR Play",
+        "VST3i: SONICATOR Play (Ilya Orange)",
+        "VST3: SONICATOR Play",
+        "AUi: SONICATOR Play",
+        "AUi: Ilya Orange: SONICATOR Play",
+        "SONICATOR Play"
+    };
+    int fxIdx = -1;
+    for (const auto* name : candidates)
+    {
+        fxIdx = TrackFX_AddByName(track, name, false, -1);
+        if (fxIdx >= 0) break;
+    }
+
+    if (fxIdx < 0)
+    {
+        playHandoff::clearPendingLoad(sf);
+        if (DeleteTrack != nullptr) DeleteTrack(track);
+        if (PreventUIRefresh != nullptr) PreventUIRefresh(-1);
+        if (UpdateArrange != nullptr) UpdateArrange();
+        if (Undo_EndBlock2 != nullptr) Undo_EndBlock2(project, "ReaSonicator: Check SONICATOR Play", -1);
+        return { LoadInPlayStatus::pluginNotInstalled, "SONICATOR Play plugin is not installed in REAPER" };
+    }
+
+    if (GetSetMediaTrackInfo_String != nullptr)
+    {
+        juce::String trackName = sampleFile.getFileNameWithoutExtension().substring(0, 120);
+        char nameBuf[256] {};
+        trackName.copyToUTF8(nameBuf, sizeof(nameBuf));
+        GetSetMediaTrackInfo_String(track, "P_NAME", nameBuf, true);
+    }
+    if (SetMediaTrackInfo_Value != nullptr)
+    {
+        // Bit 12 (4096) = MIDI, bits 5..10 = physical input 63 (All MIDI inputs), bits 0..4 = channel 0 (All channels).
+        constexpr double kAllMidiInputsAllChannels = (double) (4096 | (63 << 5));
+        SetMediaTrackInfo_Value(track, "I_RECINPUT", kAllMidiInputsAllChannels);
+        SetMediaTrackInfo_Value(track, "I_RECARM", 1.0);
+        SetMediaTrackInfo_Value(track, "I_RECMON", 1.0);
+    }
+    if (SetOnlyTrackSelected != nullptr)
+        SetOnlyTrackSelected(track);
+    if (TrackFX_Show != nullptr)
+        TrackFX_Show(track, fxIdx, 3); // show floating plugin window
+
+    if (PreventUIRefresh != nullptr) PreventUIRefresh(-1);
+    if (UpdateArrange != nullptr) UpdateArrange();
+    if (Undo_EndBlock2 != nullptr)
+        Undo_EndBlock2(project, "ReaSonicator: Load sample in SONICATOR Play", -1);
+
+    return { LoadInPlayStatus::loaded, {} };
 }
 
 } // namespace sonicator::rea

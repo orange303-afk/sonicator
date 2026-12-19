@@ -20,6 +20,7 @@ void PlayContextPanel::setAsset(std::shared_ptr<const LoadedPlayAsset> next)
         tab = Tab::Programs;
     else
         tab = Tab::Samples;
+    updateInfoTooltip();
     repaint();
 }
 
@@ -104,17 +105,34 @@ int PlayContextPanel::rowAt(int y) const
 
 void PlayContextPanel::paint(juce::Graphics& g)
 {
+    tagPillRect = {};
+    tagPillId = 0;
     const auto outer = getLocalBounds().toFloat();
+    if (! showingList())
+    {
+        const float gap = 6.0f;
+        const float halfW = (outer.getWidth() - gap) * 0.5f;
+        const auto leftCard = juce::Rectangle<float>(outer.getX(), outer.getY(), halfW, outer.getHeight());
+        const auto rightCard = juce::Rectangle<float>(outer.getX() + halfW + gap, outer.getY(),
+                                                       outer.getWidth() - halfW - gap, outer.getHeight());
+
+        for (const auto& card : { leftCard, rightCard })
+        {
+            g.setColour(theme::table);
+            g.fillRoundedRectangle(card, 9.0f);
+            g.setColour(theme::line);
+            g.drawRoundedRectangle(card.reduced(0.5f), 9.0f, 1.0f);
+        }
+
+        paintExpressionCard(g, leftCard);
+        paintSampleInfoCard(g, rightCard);
+        return;
+    }
+
     g.setColour(theme::table);
     g.fillRoundedRectangle(outer, 9.0f);
     g.setColour(theme::line);
     g.drawRoundedRectangle(outer.reduced(0.5f), 9.0f, 1.0f);
-
-    if (! showingList())
-    {
-        paintExpressionAndMeta(g, outer);
-        return;
-    }
 
     const bool hasPrograms = asset->isInstrument && ! asset->programs.empty();
     const auto header = getLocalBounds().removeFromTop(headerH);
@@ -212,46 +230,73 @@ void PlayContextPanel::paint(juce::Graphics& g)
     g.drawRoundedRectangle(outer.reduced(0.5f), 9.0f, 1.0f);
 }
 
-void PlayContextPanel::paintExpressionAndMeta(juce::Graphics& g, juce::Rectangle<float> r)
+void PlayContextPanel::updateInfoTooltip()
 {
-    g.setFont(fonts::font(10.0f, fonts::Weight::semiBold).withExtraKerningFactor(0.08f));
+    if (asset == nullptr || showingList())
+    {
+        setTooltip({});
+        return;
+    }
+    juce::StringArray lines;
+    lines.add(asset->displayName + (asset->formatLabel.isNotEmpty() ? (" (" + asset->formatLabel + ")") : juce::String()));
+    const auto& m = asset->meta;
+    juce::StringArray fmt;
+    if (m.channels > 0) fmt.add(m.channels > 1 ? (juce::String(m.channels) + " ch") : "Mono");
+    if (m.sampleRate > 0) fmt.add(juce::String((double) m.sampleRate / 1000.0, 1) + " kHz");
+    if (m.bitDepth > 0) fmt.add(juce::String(m.bitDepth) + " bit");
+    if (! fmt.isEmpty()) lines.add(fmt.joinIntoString(juce::String::fromUTF8(" \xc2\xb7 ")));
+    if (m.spectralRolloff > 0.0)
+        lines.add("Rolloff: " + juce::String(m.spectralRolloff, 0) + " Hz");
+    if (! m.tags.empty())
+    {
+        juce::StringArray tn;
+        for (const auto& t : m.tags) tn.add(t.name);
+        lines.add("Tags: " + tn.joinIntoString(", "));
+    }
+    setTooltip(lines.joinIntoString("\n"));
+}
+
+void PlayContextPanel::paintExpressionCard(juce::Graphics& g, juce::Rectangle<float> r)
+{
+    g.saveState();
+    g.reduceClipRegion(r.reduced(1.0f).toNearestInt());
+
+    g.setFont(fonts::font(9.5f, fonts::Weight::semiBold).withExtraKerningFactor(0.08f));
     g.setColour(theme::muted);
-    g.drawText("EXPRESSION & INFO", r.getX() + 10.0f, r.getY() + 6.0f, r.getWidth() - 20.0f, 16.0f,
+    g.drawText("EXPRESSION", r.getX() + 9.0f, r.getY() + 6.0f, r.getWidth() - 18.0f, 15.0f,
                juce::Justification::centredLeft, false);
 
-    // Compact metadata row from catalog
-    const float metaY = r.getY() + 26.0f;
-    juce::String metaLine = "No catalog metadata";
+    juce::String metaLine = juce::String::fromUTF8("\xe2\x80\x94");
     if (asset != nullptr)
     {
         juce::StringArray parts;
         if (asset->meta.detectedKey.isNotEmpty()) parts.add(asset->meta.detectedKey);
-        if (asset->meta.hasBpm) parts.add(juce::String(juce::roundToInt(asset->meta.detectedBpm)) + " BPM");
+        else if (asset->meta.hasBpm) parts.add(juce::String(juce::roundToInt(asset->meta.detectedBpm)) + " BPM");
         if (asset->meta.detectedType.isNotEmpty()) parts.add(asset->meta.detectedType);
-        if (parts.isEmpty() && asset->primaryAudio != nullptr)
-        {
-            const double sec = (double) asset->primaryAudio->frames / std::max(1.0, (double) asset->primaryAudio->sampleRate);
-            parts.add(juce::String(sec, 2) + "s");
-            parts.add(asset->primaryAudio->channels > 1 ? "Stereo" : "Mono");
-        }
-        if (! parts.isEmpty()) metaLine = parts.joinIntoString(juce::String::fromUTF8("  \xc2\xb7  "));
+        if (! parts.isEmpty()) metaLine = parts.joinIntoString(juce::String::fromUTF8(" \xc2\xb7 "));
+        else if (asset->meta.channels > 0) metaLine = asset->meta.channels > 1 ? "Stereo" : "Mono";
     }
-    g.setFont(fonts::font(11.0f, fonts::Weight::medium));
-    g.setColour(theme::text.withAlpha(0.9f));
-    g.drawFittedText(metaLine, juce::roundToInt(r.getX() + 10.0f), juce::roundToInt(metaY),
-                     juce::roundToInt(r.getWidth() - 20.0f), 18, juce::Justification::centredLeft, 1);
+    g.setFont(fonts::font(10.0f, fonts::Weight::medium));
+    g.setColour(theme::text.withAlpha(0.88f));
+    g.drawFittedText(metaLine, juce::roundToInt(r.getX() + 9.0f), juce::roundToInt(r.getY() + 22.0f),
+                     juce::jmax(10, juce::roundToInt(r.getWidth() - 18.0f)), 16,
+                     juce::Justification::centredLeft, 1, 0.78f);
 
     // Live MIDI expression micro-bars: VEL, MW, AT, PB
-    const float barsTop = r.getY() + 52.0f;
-    const float barW = r.getWidth() - 56.0f;
+    const float barsTop = r.getY() + 48.0f;
+    const float barStep = juce::jmax(17.0f, (r.getHeight() - 58.0f) / 4.0f);
+    const float lblW = 22.0f;
+    const float barX = r.getX() + 9.0f + lblW + 4.0f;
+    const float barW = juce::jmax(20.0f, r.getRight() - 9.0f - barX);
+
     auto drawBar = [&](int row, const char* lbl, float norm, bool bipolar, juce::Colour col)
     {
-        const float y = barsTop + (float) row * 17.0f;
-        g.setFont(fonts::font(9.5f, fonts::Weight::semiBold));
+        const float y = barsTop + (float) row * barStep;
+        g.setFont(fonts::font(9.0f, fonts::Weight::semiBold));
         g.setColour(theme::muted);
-        g.drawText(lbl, r.getX() + 10.0f, y, 28.0f, 12.0f, juce::Justification::centredLeft, false);
+        g.drawText(lbl, r.getX() + 9.0f, y, lblW, 12.0f, juce::Justification::centredLeft, false);
 
-        const auto track = juce::Rectangle<float>(r.getX() + 40.0f, y + 3.0f, barW, 5.0f);
+        const auto track = juce::Rectangle<float>(barX, y + 3.5f, barW, 5.0f);
         g.setColour(theme::panel);
         g.fillRoundedRectangle(track, 2.5f);
         g.setColour(col);
@@ -282,11 +327,149 @@ void PlayContextPanel::paintExpressionAndMeta(juce::Graphics& g, juce::Rectangle
     drawBar(1, "MW", telemetry.modWheel, false, cyan);
     drawBar(2, "AT", telemetry.aftertouch, false, cyan);
     drawBar(3, "PB", telemetry.pitchBend, true, theme::accent);
+
+    g.restoreState();
+}
+
+void PlayContextPanel::paintSampleInfoCard(juce::Graphics& g, juce::Rectangle<float> r)
+{
+    g.saveState();
+    g.reduceClipRegion(r.reduced(1.0f).toNearestInt());
+
+    const float padX = 9.0f;
+    const float innerW = juce::jmax(10.0f, r.getWidth() - padX * 2.0f);
+
+    // Header row: "INFO" + optional colored-dot tag pill right-aligned
+    g.setFont(fonts::font(9.5f, fonts::Weight::semiBold).withExtraKerningFactor(0.08f));
+    g.setColour(theme::muted);
+    g.drawText("INFO", r.getX() + padX, r.getY() + 6.0f, 38.0f, 15.0f,
+               juce::Justification::centredLeft, false);
+
+    if (asset != nullptr && ! asset->meta.tags.empty())
+    {
+        const auto& tag = asset->meta.tags.front();
+        const auto tFont = fonts::font(8.5f, fonts::Weight::medium);
+        const float maxPillW = juce::jmax(0.0f, innerW - 40.0f);
+        if (maxPillW >= 28.0f)
+        {
+            const float txtW = juce::GlyphArrangement::getStringWidth(tFont, tag.name);
+            const float pillW = juce::jmin(maxPillW, txtW + 17.0f);
+            const auto pill = juce::Rectangle<float>(r.getRight() - padX - pillW, r.getY() + 5.5f, pillW, 15.0f);
+            tagPillRect = pill;
+            tagPillId = tag.id;
+            g.setColour(tagPillHovered ? theme::hover : theme::raised);
+            g.fillRoundedRectangle(pill, 4.0f);
+            g.setColour(tagPillHovered ? theme::accent : theme::line.withAlpha(0.7f));
+            g.drawRoundedRectangle(pill.reduced(0.5f), 4.0f, tagPillHovered ? 1.0f : 0.7f);
+            g.setColour(juce::Colour(tag.colour));
+            g.fillEllipse(pill.getX() + 4.5f, pill.getCentreY() - 2.5f, 5.0f, 5.0f);
+            g.setFont(tFont);
+            g.setColour(theme::text.withAlpha(tagPillHovered ? 1.0f : 0.9f));
+            g.drawText(tag.name, pill.withTrimmedLeft(12.0f).withTrimmedRight(3.0f),
+                       juce::Justification::centredLeft, true);
+        }
+    }
+
+    if (asset == nullptr)
+    {
+        g.setFont(fonts::font(10.0f));
+        g.setColour(theme::muted);
+        g.drawText("No sample", r.withTrimmedTop(20.0f), juce::Justification::centred, false);
+        g.restoreState();
+        return;
+    }
+
+    const auto& m = asset->meta;
+    // Compact format line matching big Sonicator's Analysis subtitle
+    juce::StringArray fmt;
+    if (asset->formatLabel.isNotEmpty()) fmt.add(asset->formatLabel);
+    if (m.channels > 0) fmt.add(m.channels > 1 ? (juce::String(m.channels) + "ch") : "1ch");
+    if (m.sampleRate > 0) fmt.add(juce::String((double) m.sampleRate / 1000.0, 1) + "k");
+    if (m.bitDepth > 0) fmt.add(juce::String(m.bitDepth) + "b");
+    const auto fmtLine = fmt.joinIntoString(juce::String::fromUTF8(" \xc2\xb7 "));
+    g.setFont(fonts::font(8.5f, fonts::Weight::medium));
+    g.setColour(theme::muted);
+    g.drawFittedText(fmtLine, juce::roundToInt(r.getX() + padX), juce::roundToInt(r.getY() + 21.0f),
+                     juce::roundToInt(innerW), 13, juce::Justification::centredLeft, 1, 0.78f);
+
+    // 2x4 stat grid matching big Sonicator's AnalysisCard
+    auto fmtLen = [](double sec) -> juce::String
+    {
+        if (sec <= 0.0) return juce::String::fromUTF8("\xe2\x80\x94");
+        if (sec < 1.0) return juce::String(juce::roundToInt(sec * 1000.0)) + " ms";
+        return juce::String(sec, 2) + " s";
+    };
+    auto fmtRate = [](int sr) -> juce::String
+    {
+        if (sr <= 0) return juce::String::fromUTF8("\xe2\x80\x94");
+        return juce::String((double) sr / 1000.0, 1) + "k";
+    };
+    auto fmtDb = [&](double db) -> juce::String
+    {
+        if (! m.hasPeakRms || db <= -90.0) return juce::String::fromUTF8("\xe2\x80\x94");
+        return juce::String(db, 1) + " dB";
+    };
+    auto fmtHz = [](double hz) -> juce::String
+    {
+        if (hz <= 0.0) return juce::String::fromUTF8("\xe2\x80\x94");
+        if (hz >= 1000.0) return juce::String(hz / 1000.0, 1) + "k";
+        return juce::String(juce::roundToInt(hz)) + "Hz";
+    };
+
+    const bool hasSpectral = (m.spectralCentroid > 0.0 || m.spectralFlatness > 0.0);
+    const std::pair<juce::String, juce::String> stats[8] = {
+        { fmtLen(m.durationSec), "Length" },
+        { fmtRate(m.sampleRate), "Rate" },
+        { fmtDb(m.peakDb), "Peak" },
+        { fmtDb(m.rmsDb), "RMS" },
+        hasSpectral
+            ? std::make_pair(fmtHz(m.spectralCentroid), juce::String("Centroid"))
+            : std::make_pair(m.bitDepth > 0 ? (juce::String(m.bitDepth) + " bit") : juce::String::fromUTF8("\xe2\x80\x94"), juce::String("Bits")),
+        hasSpectral
+            ? std::make_pair(m.spectralFlatness > 0.0 ? juce::String(m.spectralFlatness, 3) : juce::String::fromUTF8("\xe2\x80\x94"), juce::String("Flatness"))
+            : std::make_pair(m.channels > 0 ? (m.channels > 1 ? juce::String("Stereo") : juce::String("Mono")) : juce::String::fromUTF8("\xe2\x80\x94"), juce::String("Ch")),
+        { m.detectedKey.isNotEmpty() ? m.detectedKey : juce::String::fromUTF8("\xe2\x80\x93"), "Key" },
+        { m.hasBpm ? juce::String(juce::roundToInt(m.detectedBpm)) : juce::String("n/a"), "BPM" }
+    };
+
+    const float gridTop = r.getY() + 37.0f;
+    const float gridH = juce::jmax(80.0f, r.getBottom() - 6.0f - gridTop);
+    const float rowH = gridH / 4.0f;
+    const float colGap = 6.0f;
+    const float colW = (innerW - colGap) * 0.5f;
+
+    for (int i = 0; i < 8; ++i)
+    {
+        const int row = i / 2;
+        const int col = i % 2;
+        const float cx = r.getX() + padX + (float) col * (colW + colGap);
+        const float cy = gridTop + (float) row * rowH;
+
+        const bool isDim = (stats[i].first == juce::String::fromUTF8("\xe2\x80\x94")
+                         || stats[i].first == juce::String::fromUTF8("\xe2\x80\x93")
+                         || stats[i].first == "n/a");
+        g.setFont(fonts::font(10.0f, fonts::Weight::semiBold));
+        g.setColour(isDim ? theme::muted : theme::text);
+        g.drawFittedText(stats[i].first, juce::roundToInt(cx), juce::roundToInt(cy),
+                         juce::roundToInt(colW), 14, juce::Justification::centredLeft, 1, 0.72f);
+
+        g.setFont(fonts::font(8.0f, fonts::Weight::regular));
+        g.setColour(theme::muted);
+        g.drawFittedText(stats[i].second, juce::roundToInt(cx), juce::roundToInt(cy + 12.5f),
+                         juce::roundToInt(colW), 11, juce::Justification::centredLeft, 1, 0.8f);
+    }
+
+    g.restoreState();
 }
 
 void PlayContextPanel::mouseDown(const juce::MouseEvent& e)
 {
-    if (! showingList()) return;
+    if (! showingList())
+    {
+        if (tagPillId > 0 && tagPillRect.contains(e.position) && onTagClicked != nullptr)
+            onTagClicked(tagPillId);
+        return;
+    }
     if (programsTabRect.contains(e.getPosition()))
     {
         tab = Tab::Programs;
@@ -354,6 +537,17 @@ void PlayContextPanel::mouseUp(const juce::MouseEvent&)
 
 void PlayContextPanel::mouseMove(const juce::MouseEvent& e)
 {
+    if (! showingList())
+    {
+        const bool overTag = tagPillId > 0 && tagPillRect.contains(e.position);
+        if (overTag != tagPillHovered)
+        {
+            tagPillHovered = overTag;
+            setMouseCursor(tagPillHovered ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+        return;
+    }
     const bool overBar = hasScrollbar() && scrollbarLaneRect().contains(e.getPosition());
     const int row = overBar ? -1 : rowAt(e.y);
     if (row != hoveredRow || overBar != scrollbarHovered)
@@ -366,10 +560,15 @@ void PlayContextPanel::mouseMove(const juce::MouseEvent& e)
 
 void PlayContextPanel::mouseExit(const juce::MouseEvent&)
 {
-    if (hoveredRow != -1 || scrollbarHovered)
+    if (hoveredRow != -1 || scrollbarHovered || tagPillHovered)
     {
         hoveredRow = -1;
         scrollbarHovered = false;
+        if (tagPillHovered)
+        {
+            tagPillHovered = false;
+            setMouseCursor(juce::MouseCursor::NormalCursor);
+        }
         repaint();
     }
 }

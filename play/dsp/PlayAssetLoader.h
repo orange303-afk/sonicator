@@ -14,6 +14,7 @@ struct PlayLoadRequest
     int subIndex = 0;         // program index (SF2/KRZ) or sample slot (tracker)
     int sampleIndex = 0;      // previewed source/sample inside instrument
     bool useCatalog = true;
+    bool mergeStereoPairs = true;
     juce::File databaseFile;
 };
 
@@ -37,7 +38,8 @@ public:
     std::function<void(PlayLoadResult)> onLoaded;
 
     uint64_t requestLoad(const juce::File& file, const juce::File& databaseFile,
-                         int subIndex = 0, int sampleIndex = 0);
+                         int subIndex = 0, int sampleIndex = 0,
+                         bool mergeStereoPairs = true);
     void cancelAll();
 
     static PlayLoadResult loadSynchronously(const PlayLoadRequest& request);

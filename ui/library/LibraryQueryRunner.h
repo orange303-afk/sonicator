@@ -15,6 +15,7 @@ struct LibraryQueryRequest
     int pageSize = 10000;
     int pageOffset = 0;
     bool includeUcs = false;
+    bool includeRowMeta = true;
     int64_t selectedSampleId = 0;
 };
 
@@ -61,7 +62,7 @@ inline LibraryQueryResult executeLibraryQuery(SampleRepository& repo, const Libr
         else
         {
             auto page = repo.query(req.filter, req.pageSize, req.pageOffset);
-            if (out.pageOffset > 0 && out.pageOffset >= page.total)
+            if (req.pageSize > 0 && out.pageOffset > 0 && out.pageOffset >= page.total)
             {
                 out.pageOffset = page.total > 0 ? ((page.total - 1) / req.pageSize) * req.pageSize : 0;
                 page = repo.query(req.filter, req.pageSize, out.pageOffset);
@@ -71,12 +72,15 @@ inline LibraryQueryResult executeLibraryQuery(SampleRepository& repo, const Libr
             std::vector<int64_t> ids;
             ids.reserve(out.pageSamples.size());
             for (const auto& sample : out.pageSamples) ids.push_back(sample.id);
-            out.rowTags = repo.tagsForSamples(ids);
-            out.duplicateCounts = repo.duplicateCounts(ids);
-            out.smartDisplays = repo.smartDisplays(ids);
             out.stereoPairs = repo.stereoPairPartners(ids);
-            if (req.includeUcs)
-                out.ucsCategories = repo.ucsCategories(ids);
+            if (req.includeRowMeta)
+            {
+                out.rowTags = repo.tagsForSamples(ids);
+                out.duplicateCounts = repo.duplicateCounts(ids);
+                out.smartDisplays = repo.smartDisplays(ids);
+                if (req.includeUcs)
+                    out.ucsCategories = repo.ucsCategories(ids);
+            }
         }
         out.allTags = repo.tags();
         out.roots = repo.roots();

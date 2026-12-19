@@ -7,6 +7,9 @@ struct StereoName
     juce::String base;
     int side = 0; // -1 left, +1 right, 0 no marker
     juce::String suffix; // the exact marker text, kept so the partner uses the same style
+    juce::String seqPrefix; // prefix before trailing digits when matched via digit+L/R (e.g. "80 3312 ")
+    int seqNumber = -1; // parsed trailing sequence number (e.g. 4 for "04L"), or -1 if none
+    int seqDigits = 0; // digit width of seqNumber (e.g. 2 for "04L")
 };
 StereoName parseStereoName(const juce::String& fileName);
 struct StereoPairResult

@@ -611,3 +611,527 @@ TEST_CASE("PlayEngine Slice continuous play continues past slice end through res
     CHECK((tel.activeSliceMask & (1ULL << 1)) != 0);
     CHECK(buf.getRMSLevel(0, 4200, 600) > 0.2f);
 }
+
+TEST_CASE("Mod Matrix default slot, polarity, mode gating, LFO delay/fade, S&H and sync", "[play][dsp]")
+{
+    // Default matrix has ONLY slot 0 active: Velocity -> Gain at +100%
+    const auto defSlots = makeDefaultModSlots();
+    CHECK(defSlots[0].source == ModSource::Velocity);
+    CHECK(defSlots[0].target == ModTarget::Gain);
+    CHECK(defSlots[0].amount == Catch::Approx(1.0f));
+    for (int i = 1; i < maxModSlots; ++i)
+    {
+        CHECK(defSlots[(size_t) i].source == ModSource::Off);
+        CHECK(defSlots[(size_t) i].target == ModTarget::Off);
+        CHECK(defSlots[(size_t) i].amount == Catch::Approx(0.0f));
+    }
+
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.setRandomSeed(42);
+    engine.publishAsset(makeSineAsset(440.0, 44100, 44100, 60));
+
+    // 1. Velocity -> Gain at +100%, 0%, and -100%
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Oneshot;
+        p.ampAttackSec = 0.001f;
+        p.ampSustain = 1.0f;
+        juce::AudioBuffer<float> loud(2, 2048), soft(2, 2048);
+        juce::MidiBuffer m;
+
+        // +100%: loud > soft
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(loud, m, p);
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 0.2f), 0);
+        engine.processBlock(soft, m, p);
+        CHECK(loud.getRMSLevel(0, 256, 1500) > soft.getRMSLevel(0, 256, 1500) * 2.5f);
+
+        // -100%: soft > loud (inverted!)
+        p.modSlots[0].amount = -1.0f;
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(loud, m, p);
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 0.2f), 0);
+        engine.processBlock(soft, m, p);
+        CHECK(soft.getRMSLevel(0, 256, 1500) > loud.getRMSLevel(0, 256, 1500) * 2.5f);
+
+        // 0%: equal
+        p.modSlots[0].amount = 0.0f;
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(loud, m, p);
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 0.2f), 0);
+        engine.processBlock(soft, m, p);
+        CHECK(soft.getRMSLevel(0, 256, 1500) == Catch::Approx(loud.getRMSLevel(0, 256, 1500)).margin(0.02f));
+    }
+
+    // 2. ModWheel -> Pitch +100% / -100%
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Oneshot;
+        p.modSlots[1] = { ModSource::ModWheel, ModTarget::Pitch, 1.0f };
+        juce::AudioBuffer<float> base(2, 4096), up(2, 4096), down(2, 4096);
+        juce::MidiBuffer m;
+
+        engine.resetVoices();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(base, m, p);
+
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::controllerEvent(1, 1, 127), 0);
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(up, m, p);
+
+        p.modSlots[1].amount = -1.0f;
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::controllerEvent(1, 1, 127), 0);
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(down, m, p);
+
+        const int zcBase = countZeroCrossings(base, 4096);
+        const int zcUp = countZeroCrossings(up, 4096);
+        const int zcDown = countZeroCrossings(down, 4096);
+        REQUIRE(zcBase > 40);
+        CHECK(zcUp > zcBase * 3);   // +24 semitones ~4x
+        CHECK(zcDown * 3 < zcBase); // -24 semitones ~0.25x
+    }
+
+    // 3. Aftertouch -> Pan +100% (right) / -100% (left)
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Oneshot;
+        p.modSlots[1] = { ModSource::Aftertouch, ModTarget::Pan, 1.0f };
+        juce::AudioBuffer<float> buf(2, 2048);
+        juce::MidiBuffer m;
+
+        engine.resetVoices();
+        m.addEvent(juce::MidiMessage::channelPressureChange(1, 127), 0);
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(buf, m, p);
+        CHECK(buf.getRMSLevel(1, 256, 1500) > 0.2f);
+        CHECK(buf.getRMSLevel(0, 256, 1500) < 0.02f);
+
+        p.modSlots[1].amount = -1.0f;
+        engine.resetVoices(); m.clear();
+        m.addEvent(juce::MidiMessage::channelPressureChange(1, 127), 0);
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(buf, m, p);
+        CHECK(buf.getRMSLevel(0, 256, 1500) > 0.2f);
+        CHECK(buf.getRMSLevel(1, 256, 1500) < 0.02f);
+    }
+
+    // 4. LFO 1 -> Pitch with Delay & Fade suppresses early modulation and ramps in
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Loop;
+        // 1.0 Hz Square stays +1 for the first 500ms, well past delay(100ms)+fade(50ms) and block window (325ms).
+        p.lfo1 = { LfoWaveform::Square, false, 1.0f, LfoSyncDiv::Quarter, 1.0f, 0.1f, 0.05f, 0.0f, true };
+        p.modSlots[1] = { ModSource::Lfo1, ModTarget::Pitch, 1.0f };
+        juce::AudioBuffer<float> early(2, 2048), late(2, 4096);
+        juce::MidiBuffer m;
+
+        engine.resetVoices();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(early, m, p);
+        m.clear();
+        // ~2048 samples = 46ms < 100ms delay -> pitch must stay near 440 Hz (~41 zero crossings)
+        CHECK(countZeroCrossings(early, 2048) == Catch::Approx(41).margin(6));
+
+        for (int b = 0; b < 3; ++b)
+            engine.processBlock(late, m, p);
+        // After delay+fade, Square LFO (+1) pushes pitch up drastically
+        CHECK(countZeroCrossings(late, 4096) > 150);
+    }
+
+    // 5. Mode gating: SampleStart only in Oneshot; LoopPos/Xfade only in Loop
+    CHECK(isModTargetAvailableInMode(ModTarget::SampleStart, PlayMode::Oneshot));
+    CHECK_FALSE(isModTargetAvailableInMode(ModTarget::SampleStart, PlayMode::Loop));
+    CHECK_FALSE(isModTargetAvailableInMode(ModTarget::SampleStart, PlayMode::Slice));
+    CHECK(isModTargetAvailableInMode(ModTarget::LoopPos, PlayMode::Loop));
+    CHECK(isModTargetAvailableInMode(ModTarget::Xfade, PlayMode::Loop));
+    CHECK_FALSE(isModTargetAvailableInMode(ModTarget::LoopPos, PlayMode::Oneshot));
+    CHECK_FALSE(isModTargetAvailableInMode(ModTarget::Xfade, PlayMode::Oneshot));
+
+    // 6. Random per trigger -> SampleStart varies across consecutive triggers
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Oneshot;
+        p.startPos = 0.0f;
+        p.endPos = 1.0f;
+        p.modSlots[1] = { ModSource::Random, ModTarget::SampleStart, 1.0f };
+        juce::AudioBuffer<float> buf(2, 256);
+        juce::MidiBuffer m;
+        float first = -1.0f;
+        bool sawDifferent = false;
+        for (int k = 0; k < 6; ++k)
+        {
+            m.clear();
+            m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+            engine.processBlock(buf, m, p);
+            const float trig = engine.readTelemetry().lastTriggerStartNorm;
+            if (k == 0) first = trig;
+            else if (std::abs(trig - first) > 0.02f) sawDifferent = true;
+        }
+        CHECK(sawDifferent);
+    }
+
+    // 7. S&H produces stepped distinct values and Smooth slews transitions
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Loop;
+        p.sh = { false, 12.0f, LfoSyncDiv::Sixteenth, 1.0f, 0.0f, 0.0f, false };
+        p.modSlots[1] = { ModSource::SampleAndHold, ModTarget::Pitch, 0.5f };
+        juce::AudioBuffer<float> buf(2, 512);
+        juce::MidiBuffer m;
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        float prevSh = 0.0f;
+        int changes = 0;
+        for (int b = 0; b < 30; ++b)
+        {
+            engine.processBlock(buf, m, p);
+            m.clear();
+            const float cur = engine.readTelemetry().shValue;
+            if (b > 0 && std::abs(cur - prevSh) > 0.05f) ++changes;
+            prevSh = cur;
+        }
+        CHECK(changes >= 2);
+    }
+
+    // 8. Tempo Sync rate scales accurately with host BPM
+    {
+        const float hz120 = resolveLfoRateHz(true, 1.0f, LfoSyncDiv::Quarter, 120.0);
+        const float hz180 = resolveLfoRateHz(true, 1.0f, LfoSyncDiv::Quarter, 180.0);
+        CHECK(hz120 == Catch::Approx(2.0f).margin(0.01f));
+        CHECK(hz180 == Catch::Approx(3.0f).margin(0.01f));
+    }
+}
+
+TEST_CASE("PlayEngine LoopPos granular modulation scans frequency-chirped sample smoothly", "[play][dsp]")
+{
+    auto asset = std::make_shared<LoadedPlayAsset>();
+    asset->formatLabel = "WAV";
+    auto audio = std::make_shared<SampleAudio>();
+    audio->sampleRate = 44100;
+    audio->channels = 1;
+    audio->frames = 44100;
+    audio->left.resize(44100);
+    double ph = 0.0;
+    for (int i = 0; i < 44100; ++i)
+    {
+        const double freq = 180.0 + 900.0 * ((double) i / 44100.0);
+        ph += 6.283185307179586 * freq / 44100.0;
+        audio->left[(size_t) i] = 0.6f * (float) std::sin(ph);
+    }
+    asset->primaryAudio = audio;
+    asset->nativeRootKey = 60;
+
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(asset);
+
+    PlayRuntimeParams p;
+    p.mode = PlayMode::Loop;
+    p.loopStart = 0.05f;
+    p.loopEnd = 0.20f;
+    p.loopCrossfade = 0.15f;
+    p.modSlots[0] = { ModSource::Velocity, ModTarget::Gain, 1.0f };
+    p.modSlots[1] = { ModSource::ModWheel, ModTarget::LoopPos, 1.0f };
+
+    juce::AudioBuffer<float> bufLow(2, 4096), bufHigh(2, 4096);
+    juce::MidiBuffer m;
+    m.addEvent(juce::MidiMessage::controllerEvent(1, 1, 0), 0);
+    m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(bufLow, m, p);
+
+    m.clear();
+    m.addEvent(juce::MidiMessage::controllerEvent(1, 1, 127), 0);
+    engine.processBlock(bufHigh, m, p);
+    engine.processBlock(bufHigh, m, p);
+
+    for (int i = 0; i < 4096; ++i)
+    {
+        CHECK(std::isfinite(bufHigh.getSample(0, i)));
+        CHECK(std::isfinite(bufHigh.getSample(1, i)));
+    }
+    // Scanning into the higher-frequency region must raise zero-crossings significantly.
+    CHECK(countZeroCrossings(bufHigh, 4096) > countZeroCrossings(bufLow, 4096) * 1.5);
+}
+
+TEST_CASE("PlayEngine Loop mode honours startRand across consecutive triggers", "[play][dsp]")
+{
+    auto asset = makeSineAsset(440.0, 44100, 44100, 60);
+
+    PlayEngine engine;
+    engine.prepare(44100.0, 256);
+    engine.setRandomSeed(123456u);
+    engine.publishAsset(asset);
+
+    PlayRuntimeParams p;
+    p.mode = PlayMode::Loop;
+    p.loopStart = 0.1f;
+    p.loopEnd = 0.9f;
+    p.startRand = 0.8f;
+
+    juce::AudioBuffer<float> buf(2, 256);
+    juce::MidiBuffer m;
+    float first = -1.0f;
+    bool varied = false;
+    for (int k = 0; k < 6; ++k)
+    {
+        m.clear();
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(buf, m, p);
+        const float trig = engine.readTelemetry().lastTriggerStartNorm;
+        CHECK(trig >= 0.08f);
+        CHECK(trig <= 0.92f);
+        if (k == 0) first = trig;
+        else if (std::abs(trig - first) > 0.02f) varied = true;
+    }
+    CHECK(varied);
+}
+
+TEST_CASE("PlayStereoWidener spreads mono mono-compatibly and widens stereo", "[play][dsp]")
+{
+    auto monoAsset = makeSineAsset(1200.0, 22050, 44100, 60);
+
+    PlayEngine engine;
+    engine.prepare(44100.0, 1024);
+    engine.publishAsset(monoAsset);
+
+    auto measureLR = [&](const PlayRuntimeParams& p, double& sideRms, double& midRms)
+    {
+        engine.resetVoices();
+        juce::AudioBuffer<float> buf(2, 1024);
+        juce::MidiBuffer m;
+        m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        for (int b = 0; b < 4; ++b)
+        {
+            engine.processBlock(buf, m, p);
+            m.clear();
+        }
+        double sAcc = 0.0, mAcc = 0.0;
+        for (int i = 0; i < 1024; ++i)
+        {
+            const double l = buf.getSample(0, i);
+            const double r = buf.getSample(1, i);
+            const double md = 0.5 * (l + r);
+            const double sd = 0.5 * (l - r);
+            mAcc += md * md;
+            sAcc += sd * sd;
+        }
+        midRms = std::sqrt(mAcc / 1024.0);
+        sideRms = std::sqrt(sAcc / 1024.0);
+    };
+
+    PlayRuntimeParams p;
+    p.mode = PlayMode::Loop;
+    p.stereoWidth = 0.0f;
+    double side0 = 0.0, mid0 = 0.0;
+    measureLR(p, side0, mid0);
+    CHECK(side0 < 1e-6);
+
+    p.stereoWidth = 1.0f;
+    double side1 = 0.0, mid1 = 0.0;
+    measureLR(p, side1, mid1);
+    CHECK(side1 > 0.05);
+    // Mono compatibility: Mid energy stays strong and uncancelled.
+    CHECK(mid1 > mid0 * 0.80);
+
+    // Stereo source widens existing side energy.
+    auto stereoAsset = std::make_shared<LoadedPlayAsset>();
+    auto st = std::make_shared<SampleAudio>();
+    st->sampleRate = 44100;
+    st->channels = 2;
+    st->frames = 22050;
+    st->left.resize(22050);
+    st->right.resize(22050);
+    for (int i = 0; i < 22050; ++i)
+    {
+        st->left[(size_t) i] = 0.5f * std::sin(2.0f * 3.14159265f * 880.0f * (float) i / 44100.0f);
+        st->right[(size_t) i] = 0.5f * std::sin(2.0f * 3.14159265f * 1320.0f * (float) i / 44100.0f);
+    }
+    stereoAsset->primaryAudio = st;
+    stereoAsset->nativeRootKey = 60;
+    engine.publishAsset(stereoAsset);
+
+    p.stereoWidth = 0.0f;
+    double stSide0 = 0.0, stMid0 = 0.0;
+    measureLR(p, stSide0, stMid0);
+    p.stereoWidth = 1.0f;
+    double stSide1 = 0.0, stMid1 = 0.0;
+    measureLR(p, stSide1, stMid1);
+    CHECK(stSide1 > stSide0 * 1.4);
+}
+
+TEST_CASE("PlayEngine softClip toggle protects output peaks and A440 ref tone toggles cleanly", "[play][dsp]")
+{
+    auto asset = makeSineAsset(440.0, 22050, 44100, 60);
+
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(asset);
+
+    PlayRuntimeParams p;
+    p.mode = PlayMode::Loop;
+    p.volumeLinear = 3.5f; // hot ~+11 dB
+    juce::AudioBuffer<float> buf(2, 1024);
+    juce::MidiBuffer m;
+
+    p.softClip = true;
+    m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(buf, m, p);
+    float peakClipped = 0.0f;
+    for (int i = 0; i < 1024; ++i) peakClipped = std::max(peakClipped, std::abs(buf.getSample(0, i)));
+    CHECK(peakClipped <= 0.995f);
+
+    engine.resetVoices();
+    p.softClip = false;
+    m.clear();
+    m.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(buf, m, p);
+    float peakRaw = 0.0f;
+    for (int i = 0; i < 1024; ++i) peakRaw = std::max(peakRaw, std::abs(buf.getSample(0, i)));
+    CHECK(peakRaw > 1.2f);
+
+    // A440 reference tone works with no loaded asset and fades cleanly when disabled.
+    engine.clearAsset();
+    engine.resetVoices();
+    p.volumeLinear = 0.0f; // independent of master volume
+    p.softClip = true;
+    engine.setRefToneEnabled(true);
+    CHECK(engine.isRefToneEnabled());
+    m.clear();
+    juce::AudioBuffer<float> refBuf(2, 4096);
+    engine.processBlock(refBuf, m, p);
+    engine.processBlock(refBuf, m, p);
+    float refPeak = 0.0f;
+    for (int i = 0; i < 4096; ++i) refPeak = std::max(refPeak, std::abs(refBuf.getSample(0, i)));
+    CHECK(refPeak == Catch::Approx(0.14f).margin(0.02f));
+    CHECK(countZeroCrossings(refBuf, 4096) == Catch::Approx(82).margin(6));
+
+    engine.setRefToneEnabled(false);
+    for (int b = 0; b < 6; ++b)
+        engine.processBlock(refBuf, m, p);
+    float fadedPeak = 0.0f;
+    for (int i = 0; i < 4096; ++i) fadedPeak = std::max(fadedPeak, std::abs(refBuf.getSample(0, i)));
+    CHECK(fadedPeak < 0.001f);
+}
+
+TEST_CASE("PlayEngine modulates LFO 1 and LFO 2 Speed and Depth in all modes", "[play][dsp]")
+{
+    for (const auto m : { PlayMode::Oneshot, PlayMode::Loop, PlayMode::Slice, PlayMode::Instrument })
+    {
+        CHECK(isModTargetAvailableInMode(ModTarget::Lfo1Speed, m));
+        CHECK(isModTargetAvailableInMode(ModTarget::Lfo1Depth, m));
+        CHECK(isModTargetAvailableInMode(ModTarget::Lfo2Speed, m));
+        CHECK(isModTargetAvailableInMode(ModTarget::Lfo2Depth, m));
+    }
+
+    auto asset = makeSineAsset(440.0, 44100, 44100, 60);
+    PlayEngine engine;
+    engine.prepare(44100.0, 1024);
+    engine.publishAsset(asset);
+
+    // 1. ModWheel -> Lfo1Depth gates Lfo1 -> Pitch cleanly (base lfo1.depth = 0)
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Loop;
+        p.lfo1 = { LfoWaveform::Square, false, 1.0f, LfoSyncDiv::Quarter, 0.0f, 0.0f, 0.0f, 0.0f, true };
+        p.modSlots[1] = { ModSource::ModWheel, ModTarget::Lfo1Depth, 1.0f };
+        p.modSlots[2] = { ModSource::Lfo1, ModTarget::Pitch, 1.0f };
+
+        juce::AudioBuffer<float> bufOff(2, 2048), bufOn(2, 2048);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 0), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(bufOff, midi, p);
+        const int zcOff = countZeroCrossings(bufOff, 2048);
+        CHECK(zcOff == Catch::Approx(41).margin(6));
+
+        engine.resetVoices();
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 127), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(bufOn, midi, p);
+        const int zcOn = countZeroCrossings(bufOn, 2048);
+        CHECK(zcOn > 100);
+    }
+
+    // 2. ModWheel -> Lfo1Speed significantly accelerates global LFO1 phase progression
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Loop;
+        p.lfo1 = { LfoWaveform::Sine, false, 1.0f, LfoSyncDiv::Quarter, 1.0f, 0.0f, 0.0f, 0.0f, false };
+        p.modSlots[1] = { ModSource::ModWheel, ModTarget::Lfo1Speed, 1.0f }; // +3 octaves = 8x speed
+
+        juce::AudioBuffer<float> buf(2, 4410); // 100 ms
+        juce::MidiBuffer midi;
+        engine.resetVoices();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 0), 0);
+        engine.processBlock(buf, midi, p);
+        const float phSlow = engine.readTelemetry().lfo1Phase;
+        CHECK(phSlow == Catch::Approx(0.10f).margin(0.02f));
+
+        engine.resetVoices();
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 127), 0);
+        engine.processBlock(buf, midi, p);
+        const float phFast = engine.readTelemetry().lfo1Phase;
+        CHECK(phFast == Catch::Approx(0.80f).margin(0.04f));
+    }
+
+    // 3. ModWheel -> Lfo2Speed and Lfo1 -> Lfo2Depth run cleanly with finite output
+    {
+        PlayRuntimeParams p;
+        p.mode = PlayMode::Loop;
+        p.lfo2 = { LfoWaveform::Triangle, false, 2.0f, LfoSyncDiv::Eighth, 0.5f, 0.0f, 0.0f, 0.0f, true };
+        p.modSlots[1] = { ModSource::ModWheel, ModTarget::Lfo2Speed, 0.75f };
+        p.modSlots[2] = { ModSource::Lfo1, ModTarget::Lfo2Depth, 0.5f };
+        p.modSlots[3] = { ModSource::Lfo2, ModTarget::Cutoff, 0.8f };
+
+        juce::AudioBuffer<float> buf(2, 2048);
+        juce::MidiBuffer midi;
+        engine.resetVoices();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 100), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        engine.processBlock(buf, midi, p);
+        for (int i = 0; i < 2048; ++i)
+        {
+            CHECK(std::isfinite(buf.getSample(0, i)));
+            CHECK(std::isfinite(buf.getSample(1, i)));
+        }
+    }
+}
+
+TEST_CASE("PlayEngine Oneshot applies smooth raised-sine fade in and fade out", "[play][dsp]")
+{
+    PlayEngine engine;
+    engine.prepare(44100.0, 512);
+    engine.publishAsset(makeSineAsset(440.0, 4410, 44100, 60)); // 100 ms
+
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Oneshot;
+    params.filterMode = PlayFilterMode::Off;
+    params.ampAttackSec = 0.0005f;
+    params.ampDecaySec = 0.005f;
+    params.ampSustain = 1.0f;
+    params.ampReleaseSec = 0.5f;
+    params.oneshotFadeIn = 0.25f;
+    params.oneshotFadeOut = 0.25f;
+
+    juce::AudioBuffer<float> buf(2, 4410);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(buf, midi, params);
+
+    const float rmsStart = buf.getRMSLevel(0, 0, 220);       // first 5%
+    const float rmsMid = buf.getRMSLevel(0, 1800, 800);      // middle (full level)
+    const float rmsEnd = buf.getRMSLevel(0, 4190, 200);      // last 5%
+    REQUIRE(rmsMid > 0.4f);
+    CHECK(rmsStart < rmsMid * 0.35f);
+    CHECK(rmsEnd < rmsMid * 0.35f);
+}

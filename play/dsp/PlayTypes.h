@@ -17,6 +17,7 @@ inline constexpr int maxPlaySlices = 64;
 inline constexpr int maxEnvelopeNodes = 8;
 inline constexpr int maxPlayheadTelemetry = 8;
 inline constexpr int waveformOverviewBuckets = 1024;
+inline constexpr int maxModSlots = 8;
 
 enum class PlayMode : int
 {
@@ -24,6 +25,144 @@ enum class PlayMode : int
     Loop = 1,
     Slice = 2,
     Instrument = 3
+};
+
+enum class ModSource : int
+{
+    Off = 0,
+    Velocity = 1,
+    ModWheel = 2,
+    Aftertouch = 3,
+    Random = 4,
+    Lfo1 = 5,
+    Lfo2 = 6,
+    SampleAndHold = 7
+};
+
+enum class ModTarget : int
+{
+    Off = 0,
+    Pitch = 1,
+    Pan = 2,
+    Cutoff = 3,
+    Resonance = 4,
+    SampleStart = 5,
+    LoopPos = 6,
+    Xfade = 7,
+    Gain = 8,
+    Lfo1Speed = 9,
+    Lfo1Depth = 10,
+    Lfo2Speed = 11,
+    Lfo2Depth = 12
+};
+inline constexpr int modTargetCount = 13;
+
+enum class LfoWaveform : int
+{
+    Sine = 0,
+    Triangle = 1,
+    SawUp = 2,
+    SawDown = 3,
+    Square = 4
+};
+
+enum class LfoSyncDiv : int
+{
+    Bar4 = 0,
+    Bar2 = 1,
+    Bar1 = 2,
+    Half = 3,
+    Quarter = 4,
+    Eighth = 5,
+    EighthT = 6,
+    Sixteenth = 7,
+    SixteenthT = 8,
+    ThirtySecond = 9
+};
+
+inline double lfoSyncDivBeats(LfoSyncDiv div) noexcept
+{
+    switch (div)
+    {
+        case LfoSyncDiv::Bar4:         return 16.0;
+        case LfoSyncDiv::Bar2:         return 8.0;
+        case LfoSyncDiv::Bar1:         return 4.0;
+        case LfoSyncDiv::Half:         return 2.0;
+        case LfoSyncDiv::Quarter:      return 1.0;
+        case LfoSyncDiv::Eighth:       return 0.5;
+        case LfoSyncDiv::EighthT:      return 1.0 / 3.0;
+        case LfoSyncDiv::Sixteenth:    return 0.25;
+        case LfoSyncDiv::SixteenthT:   return 1.0 / 6.0;
+        case LfoSyncDiv::ThirtySecond: return 0.125;
+    }
+    return 1.0;
+}
+
+inline float resolveLfoRateHz(bool sync, float rateHz, LfoSyncDiv div, double hostBpm) noexcept
+{
+    if (! sync)
+        return std::clamp(rateHz, 0.05f, 30.0f);
+    const double bpm = std::clamp(std::isfinite(hostBpm) && hostBpm > 0.0 ? hostBpm : 120.0, 20.0, 300.0);
+    return (float) std::clamp((bpm / 60.0) / lfoSyncDivBeats(div), 0.02, 40.0);
+}
+
+inline bool isModTargetAvailableInMode(ModTarget target, PlayMode mode) noexcept
+{
+    switch (target)
+    {
+        case ModTarget::Off:         return true;
+        case ModTarget::Pitch:
+        case ModTarget::Pan:
+        case ModTarget::Cutoff:
+        case ModTarget::Resonance:
+        case ModTarget::Gain:
+        case ModTarget::Lfo1Speed:
+        case ModTarget::Lfo1Depth:
+        case ModTarget::Lfo2Speed:
+        case ModTarget::Lfo2Depth:  return true;
+        case ModTarget::SampleStart: return mode == PlayMode::Oneshot;
+        case ModTarget::LoopPos:
+        case ModTarget::Xfade:       return mode == PlayMode::Loop;
+    }
+    return false;
+}
+
+struct ModSlotParams
+{
+    ModSource source = ModSource::Off;
+    ModTarget target = ModTarget::Off;
+    float amount = 0.0f; // -1..+1
+};
+
+inline std::array<ModSlotParams, maxModSlots> makeDefaultModSlots() noexcept
+{
+    std::array<ModSlotParams, maxModSlots> slots {};
+    slots[0] = { ModSource::Velocity, ModTarget::Gain, 1.0f };
+    return slots;
+}
+
+struct LfoParams
+{
+    LfoWaveform shape = LfoWaveform::Sine;
+    bool sync = false;
+    float rateHz = 1.5f;
+    LfoSyncDiv syncDiv = LfoSyncDiv::Quarter;
+    float depth = 1.0f;
+    float delaySec = 0.0f;
+    float fadeSec = 0.0f;
+    float phaseDeg = 0.0f;
+    bool retrigger = false;
+};
+
+struct ShParams
+{
+    bool sync = false;
+    float rateHz = 4.0f;
+    LfoSyncDiv syncDiv = LfoSyncDiv::Eighth;
+    float depth = 1.0f;
+    float smooth = 0.0f;
+    float delaySec = 0.0f;
+    bool retrigger = false;
 };
 
 enum class LoopDirection : int
@@ -202,6 +341,13 @@ struct PlaySubItem
 
 struct PlayCatalogMeta
 {
+    struct TagChip
+    {
+        int64_t id = 0;
+        juce::String name;
+        uint32_t colour = 0xffd97706u;
+    };
+
     bool fromCatalog = false;
     int detectedRootMidi = -1;      // -1 = unknown
     double detectedPitchCents = 0.0;
@@ -212,6 +358,18 @@ struct PlayCatalogMeta
     juce::String detectedStructure;
     juce::String detectedGenre;
     bool starred = false;
+
+    int sampleRate = 0;
+    int channels = 0;
+    int bitDepth = 0;
+    double durationSec = 0.0;
+    double peakDb = -100.0;
+    double rmsDb = -100.0;
+    bool hasPeakRms = false;
+    double spectralCentroid = 0.0;
+    double spectralRolloff = 0.0;
+    double spectralFlatness = 0.0;
+    std::vector<TagChip> tags;
 };
 
 struct WaveformPeaks
@@ -304,6 +462,8 @@ struct PlayRuntimeParams
     PlayMode mode = PlayMode::Oneshot;
     float volumeLinear = 1.0f;
     float pan = 0.0f;
+    float stereoWidth = 0.0f;
+    bool softClip = true;
     float tuneSemitones = 0.0f;
     float fineCents = 0.0f;
     int rootNoteOverride = -1;
@@ -321,6 +481,8 @@ struct PlayRuntimeParams
     float startPos = 0.0f;
     float endPos = 1.0f;
     float startRand = 0.0f;
+    float oneshotFadeIn = 0.0f;
+    float oneshotFadeOut = 0.0f;
     float startModDepth = 0.0f;
     StartModSource startModSource = StartModSource::Lfo;
     float startModRateHz = 0.5f;
@@ -367,6 +529,13 @@ struct PlayRuntimeParams
     bool legato = false;
     float glideMs = 0.0f;
 
+    // Host tempo & Modulators / Modulation Matrix
+    double hostBpm = 120.0;
+    LfoParams lfo1 { LfoWaveform::Sine, false, 1.5f, LfoSyncDiv::Quarter, 1.0f, 0.0f, 0.0f, 0.0f, false };
+    LfoParams lfo2 { LfoWaveform::Triangle, false, 4.0f, LfoSyncDiv::Eighth, 1.0f, 0.0f, 0.0f, 0.0f, false };
+    ShParams sh {};
+    std::array<ModSlotParams, maxModSlots> modSlots = makeDefaultModSlots();
+
     // Optional UI audition hint
     int selectedSlice = 0;
 };
@@ -386,6 +555,12 @@ struct PlayTelemetrySnapshot
     int playheadCount = 0;
     float modStartNorm = 0.0f;
     float lastTriggerStartNorm = -1.0f;
+    float lfo1Phase = 0.0f;
+    float lfo1Value = 0.0f;
+    float lfo2Phase = 0.0f;
+    float lfo2Value = 0.0f;
+    float shValue = 0.0f;
+    float hostBpm = 120.0f;
 };
 
 } // namespace sonicator::play

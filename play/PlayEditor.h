@@ -6,6 +6,7 @@
 #include "play/ui/PlayPopover.h"
 #include "play/ui/PlaySegmentedBar.h"
 #include "play/ui/PlayWaveformStage.h"
+#include "ui/library/SearchSyntaxCard.h"
 #include "ui/shell/Theme.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
@@ -39,18 +40,24 @@ public:
     PlayPopoverOverlay& popoverOverlay() noexcept { return popover; }
     void openPresetsPopover();
     void openEqPopover();
-    void openStartModPopover();
+    void openModPopover();
+    void openLfoPopover(int initialTab = 0);
     void openSettingsPopover();
     void openHelpPopover();
     void dismissPopover();
     PlayBrowserPanel& browserView() noexcept { return browser; }
+    bool isSearchSyntaxCardVisible() const noexcept { return searchSyntaxCard != nullptr && searchSyntaxCard->isVisible(); }
+    void showSearchSyntaxHelp();
+    void hideSearchSyntaxHelp();
     juce::TextButton& eqButton() noexcept { return eqBtn; }
+    juce::TextButton& modButton() noexcept { return modBtn; }
+    juce::TextButton& lfoButton() noexcept { return lfoBtn; }
     juce::TextButton& filterButton() noexcept { return filterBtn; }
     juce::TextButton& loopDirButton() noexcept { return loopDirBtn; }
     juce::TextButton& loopSnapButton() noexcept { return loopSnapBtn; }
+    juce::TextButton& sliceToggleAButton() noexcept { return sliceToggleA; }
     juce::TextButton& sliceContButton() noexcept { return sliceContBtn; }
     juce::TextButton& showSliceEnvButton() noexcept { return showSliceEnvBtn; }
-    juce::TextButton& startModButton() noexcept { return startModBtn; }
 
 private:
     void timerCallback() override;
@@ -115,17 +122,19 @@ private:
     PlaySegmentedBar segmentedMode;
     PlaySegmentedBar voicingMode;
     juce::TextButton legatoBtn { "Legato" };
-    std::array<PlayKnob, 13> knobs;
+    std::array<PlayKnob, 15> knobs;
     juce::TextButton sliceToggleA { "Choke" };
     juce::TextButton sliceToggleB { "Gate" };
     juce::TextButton sliceContBtn { "Cont" };
     juce::TextButton showSliceEnvBtn { "Show per-slice envelope" };
-    juce::TextButton startModBtn { "Mod: LFO" };
     juce::TextButton loopDirBtn { "Forward" };
     juce::TextButton loopSnapBtn { "Snap" };
     juce::TextButton filterBtn { "Filter" };
     juce::TextButton eqBtn { "EQ" };
+    juce::TextButton modBtn { "Mod" };
+    juce::TextButton lfoBtn { "LFO" };
     PlayContextPanel contextPanel;
+    std::unique_ptr<SearchSyntaxCard> searchSyntaxCard;
     PlayPopoverOverlay popover;
 
     juce::Rectangle<int> splitterRect;

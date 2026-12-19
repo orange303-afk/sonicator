@@ -51,7 +51,8 @@ public:
 
     // Async asset loading & editing (message thread only).
     void requestLoadFile(const juce::File& file, int subIndex = 0, int sampleIndex = 0,
-                         bool keepUserSlices = false, bool preserveUserParams = false);
+                         bool keepUserSlices = false, bool preserveUserParams = false,
+                         bool mergeStereoPairs = true);
     void selectProgram(int programIndex);
     void selectInstrumentSample(int sampleIndex);
     void selectTrackerSlot(int slotIndex);
@@ -80,7 +81,11 @@ public:
                               const juce::String& type = {},
                               const juce::StringArray& categories = {},
                               const juce::String& categoryLabel = {});
-    void updateBrowserSplitters(float libFrac, float favFrac);
+    void updateBrowserFilterFlags(bool hideEmpty, bool hideDuplicates, bool mergeStereoPairs,
+                                  bool showLoops, bool showOneShots);
+    void updateBrowserSplitters(float libFrac, float favFrac,
+                                bool libCollapsed = false, bool favCollapsed = false);
+    void updateBrowserFileLimit(int limit);
 
     juce::String lastStatusMessage() const;
     int stateGeneration() const;
@@ -93,6 +98,10 @@ private:
     void handleAssetLoaded(PlayLoadResult result);
     void publishCurrentSlices();
     void setModeParam(PlayMode mode);
+    void syncVelSensToMatrix();
+    void syncStartRandToMatrix();
+    void syncMatrixToLinkedParams();
+    void migrateLegacyModParamsToMatrix();
 
     juce::File database;
     juce::File settings;
@@ -113,6 +122,8 @@ private:
     bool pendingPreserveUserParams = false;
     std::atomic<bool> loadingFlag { false };
     std::atomic<bool> suppressSliceAutoRedetect { false };
+    std::atomic<bool> suppressModLinkSync { false };
+    std::atomic<uint32_t> pendingAsyncFlags { 0 };
     std::atomic<float> pendingSliceSens { 55.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayProcessor)

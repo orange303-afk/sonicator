@@ -153,9 +153,11 @@ bool PlayPresetStore::save(const juce::String& name,
 bool PlayPresetStore::load(const juce::File& file,
                            PlayExtraState& outExtra,
                            juce::AudioProcessorValueTreeState& apvts,
-                           juce::String& error) const
+                           juce::String& error,
+                           bool* hadModMatrix) const
 {
     error.clear();
+    if (hadModMatrix != nullptr) *hadModMatrix = false;
     if (! file.existsAsFile()) { error = "Preset file not found"; return false; }
     const auto parsed = juce::JSON::parse(file.loadFileAsString());
     const auto* root = parsed.getDynamicObject();
@@ -188,6 +190,8 @@ bool PlayPresetStore::load(const juce::File& file,
 
     if (const auto* pObj = root->getProperty("parameters").getDynamicObject())
     {
+        if (hadModMatrix != nullptr)
+            *hadModMatrix = pObj->hasProperty("modSlot0Src");
         for (const auto& prop : pObj->getProperties())
         {
             if (auto* param = apvts.getParameter(prop.name.toString()))

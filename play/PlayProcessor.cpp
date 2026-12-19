@@ -3,6 +3,7 @@
 #include "play/dsp/PlayTransientDetector.h"
 #include "core/database/CatalogPaths.h"
 #include "core/settings/AppSettings.h"
+#include "core/settings/PlayHandoff.h"
 
 namespace sonicator::play {
 namespace {
@@ -12,6 +13,36 @@ juce::File sharedDatabaseFile()
     const auto s = SettingsStore(AppSettings::defaultSettingsFile()).load();
     if (s.databasePath.isNotEmpty()) return juce::File(s.databasePath);
     return defaultCatalogFile();
+}
+
+struct ScopedAtomicFlag
+{
+    std::atomic<bool>& flag;
+    bool prev;
+    explicit ScopedAtomicFlag(std::atomic<bool>& f) noexcept
+        : flag(f), prev(f.exchange(true, std::memory_order_acq_rel)) {}
+    ~ScopedAtomicFlag() noexcept { flag.store(prev, std::memory_order_release); }
+};
+
+constexpr uint32_t kAsyncSliceRedetect = 1u << 0;
+constexpr uint32_t kAsyncSyncVelSensToMatrix = 1u << 1;
+constexpr uint32_t kAsyncSyncStartRandToMatrix = 1u << 2;
+constexpr uint32_t kAsyncSyncMatrixToLinked = 1u << 3;
+
+void setParamRaw(juce::AudioProcessorValueTreeState& apvts, const char* id, float rawValue)
+{
+    if (auto* p = apvts.getParameter(id))
+    {
+        const auto& r = p->getNormalisableRange();
+        p->setValueNotifyingHost(r.convertTo0to1(juce::jlimit(r.start, r.end, rawValue)));
+    }
+}
+
+float getParamRaw(const juce::AudioProcessorValueTreeState& apvts, const char* id, float fallback = 0.0f)
+{
+    if (auto* p = apvts.getRawParameterValue(id))
+        return p->load(std::memory_order_relaxed);
+    return fallback;
 }
 
 } // namespace
@@ -31,17 +62,36 @@ PlayProcessor::PlayProcessor(juce::File databaseFile, juce::File settingsFile, j
 {
     cachedParams.bind(apvts);
     apvts.addParameterListener(params::sliceSensitivity, this);
+    apvts.addParameterListener(params::velSens, this);
+    apvts.addParameterListener(params::startRand, this);
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        apvts.addParameterListener(params::modSlotSrc[(size_t) i], this);
+        apvts.addParameterListener(params::modSlotDst[(size_t) i], this);
+        apvts.addParameterListener(params::modSlotAmt[(size_t) i], this);
+    }
     setPlayConfigDetails(0, 2, 44100.0, 512);
 
     loader.onLoaded = [this](PlayLoadResult res)
     {
         handleAssetLoaded(std::move(res));
     };
+
+    if (const auto pending = playHandoff::consumePendingLoad(settings); pending.existsAsFile())
+        requestLoadFile(pending);
 }
 
 PlayProcessor::~PlayProcessor()
 {
     apvts.removeParameterListener(params::sliceSensitivity, this);
+    apvts.removeParameterListener(params::velSens, this);
+    apvts.removeParameterListener(params::startRand, this);
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        apvts.removeParameterListener(params::modSlotSrc[(size_t) i], this);
+        apvts.removeParameterListener(params::modSlotDst[(size_t) i], this);
+        apvts.removeParameterListener(params::modSlotAmt[(size_t) i], this);
+    }
     cancelPendingUpdate();
     loader.onLoaded = nullptr;
     loader.cancelAll();
@@ -52,14 +102,181 @@ void PlayProcessor::parameterChanged(const juce::String& parameterID, float newV
     if (parameterID == params::sliceSensitivity && ! suppressSliceAutoRedetect.load(std::memory_order_acquire))
     {
         pendingSliceSens.store(newValue, std::memory_order_release);
+        pendingAsyncFlags.fetch_or(kAsyncSliceRedetect, std::memory_order_release);
         triggerAsyncUpdate();
+        return;
+    }
+
+    if (suppressModLinkSync.load(std::memory_order_acquire))
+        return;
+
+    uint32_t flag = 0;
+    if (parameterID == params::velSens)
+        flag = kAsyncSyncVelSensToMatrix;
+    else if (parameterID == params::startRand)
+        flag = kAsyncSyncStartRandToMatrix;
+    else if (parameterID.startsWith("modSlot"))
+        flag = kAsyncSyncMatrixToLinked;
+
+    if (flag != 0)
+    {
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread())
+        {
+            if (flag == kAsyncSyncVelSensToMatrix) syncVelSensToMatrix();
+            else if (flag == kAsyncSyncStartRandToMatrix) syncStartRandToMatrix();
+            else if (flag == kAsyncSyncMatrixToLinked) syncMatrixToLinkedParams();
+        }
+        else
+        {
+            pendingAsyncFlags.fetch_or(flag, std::memory_order_release);
+            triggerAsyncUpdate();
+        }
     }
 }
 
 void PlayProcessor::handleAsyncUpdate()
 {
-    if (suppressSliceAutoRedetect.load(std::memory_order_acquire)) return;
-    redetectSlices(pendingSliceSens.load(std::memory_order_acquire));
+    const uint32_t flags = pendingAsyncFlags.exchange(0u, std::memory_order_acq_rel);
+    if ((flags & kAsyncSliceRedetect) != 0 && ! suppressSliceAutoRedetect.load(std::memory_order_acquire))
+        redetectSlices(pendingSliceSens.load(std::memory_order_acquire));
+    if (! suppressModLinkSync.load(std::memory_order_acquire))
+    {
+        if ((flags & kAsyncSyncVelSensToMatrix) != 0) syncVelSensToMatrix();
+        if ((flags & kAsyncSyncStartRandToMatrix) != 0) syncStartRandToMatrix();
+        if ((flags & kAsyncSyncMatrixToLinked) != 0) syncMatrixToLinkedParams();
+    }
+}
+
+void PlayProcessor::syncVelSensToMatrix()
+{
+    ScopedAtomicFlag guard(suppressModLinkSync);
+    const float v = juce::jlimit(0.0f, 1.0f, getParamRaw(apvts, params::velSens, 1.0f));
+    int targetSlot = -1;
+    int firstEmpty = -1;
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        const int src = (int) std::lround(getParamRaw(apvts, params::modSlotSrc[(size_t) i], 0.0f));
+        const int dst = (int) std::lround(getParamRaw(apvts, params::modSlotDst[(size_t) i], 0.0f));
+        if (src == (int) ModSource::Velocity && dst == (int) ModTarget::Gain)
+        {
+            targetSlot = i;
+            break;
+        }
+        if (firstEmpty < 0 && (src == (int) ModSource::Off || dst == (int) ModTarget::Off))
+            firstEmpty = i;
+    }
+    if (targetSlot >= 0)
+    {
+        if (std::abs(getParamRaw(apvts, params::modSlotAmt[(size_t) targetSlot], 0.0f) - v) > 0.0005f)
+            setParamRaw(apvts, params::modSlotAmt[(size_t) targetSlot], v);
+    }
+    else if (v > 0.001f && firstEmpty >= 0)
+    {
+        setParamRaw(apvts, params::modSlotSrc[(size_t) firstEmpty], (float) (int) ModSource::Velocity);
+        setParamRaw(apvts, params::modSlotDst[(size_t) firstEmpty], (float) (int) ModTarget::Gain);
+        setParamRaw(apvts, params::modSlotAmt[(size_t) firstEmpty], v);
+    }
+}
+
+void PlayProcessor::syncStartRandToMatrix()
+{
+    ScopedAtomicFlag guard(suppressModLinkSync);
+    const float v = juce::jlimit(0.0f, 1.0f, getParamRaw(apvts, params::startRand, 0.0f));
+    int targetSlot = -1;
+    int firstEmpty = -1;
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        const int src = (int) std::lround(getParamRaw(apvts, params::modSlotSrc[(size_t) i], 0.0f));
+        const int dst = (int) std::lround(getParamRaw(apvts, params::modSlotDst[(size_t) i], 0.0f));
+        if (src == (int) ModSource::Random && dst == (int) ModTarget::SampleStart)
+        {
+            targetSlot = i;
+            break;
+        }
+        if (firstEmpty < 0 && (src == (int) ModSource::Off || dst == (int) ModTarget::Off))
+            firstEmpty = i;
+    }
+    if (targetSlot >= 0)
+    {
+        if (std::abs(getParamRaw(apvts, params::modSlotAmt[(size_t) targetSlot], 0.0f) - v) > 0.0005f)
+            setParamRaw(apvts, params::modSlotAmt[(size_t) targetSlot], v);
+    }
+    else if (v > 0.001f && firstEmpty >= 0)
+    {
+        setParamRaw(apvts, params::modSlotSrc[(size_t) firstEmpty], (float) (int) ModSource::Random);
+        setParamRaw(apvts, params::modSlotDst[(size_t) firstEmpty], (float) (int) ModTarget::SampleStart);
+        setParamRaw(apvts, params::modSlotAmt[(size_t) firstEmpty], v);
+    }
+}
+
+void PlayProcessor::syncMatrixToLinkedParams()
+{
+    ScopedAtomicFlag guard(suppressModLinkSync);
+    float velSum = 0.0f;
+    float randSum = 0.0f;
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        const int src = (int) std::lround(getParamRaw(apvts, params::modSlotSrc[(size_t) i], 0.0f));
+        const int dst = (int) std::lround(getParamRaw(apvts, params::modSlotDst[(size_t) i], 0.0f));
+        const float amt = getParamRaw(apvts, params::modSlotAmt[(size_t) i], 0.0f);
+        if (src == (int) ModSource::Velocity && dst == (int) ModTarget::Gain)
+            velSum += amt;
+        else if (src == (int) ModSource::Random && dst == (int) ModTarget::SampleStart)
+            randSum += amt;
+    }
+    const float nextVel = juce::jlimit(0.0f, 1.0f, velSum);
+    if (std::abs(getParamRaw(apvts, params::velSens, 1.0f) - nextVel) > 0.0005f)
+        setParamRaw(apvts, params::velSens, nextVel);
+
+    const float nextRand = juce::jlimit(0.0f, 1.0f, randSum);
+    if (std::abs(getParamRaw(apvts, params::startRand, 0.0f) - nextRand) > 0.0005f)
+        setParamRaw(apvts, params::startRand, nextRand);
+}
+
+void PlayProcessor::migrateLegacyModParamsToMatrix()
+{
+    ScopedAtomicFlag guard(suppressModLinkSync);
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        setParamRaw(apvts, params::modSlotSrc[(size_t) i], 0.0f);
+        setParamRaw(apvts, params::modSlotDst[(size_t) i], 0.0f);
+        setParamRaw(apvts, params::modSlotAmt[(size_t) i], 0.0f);
+    }
+
+    const float vel = juce::jlimit(0.0f, 1.0f, getParamRaw(apvts, params::velSens, 1.0f));
+    setParamRaw(apvts, params::modSlotSrc[0], (float) (int) ModSource::Velocity);
+    setParamRaw(apvts, params::modSlotDst[0], (float) (int) ModTarget::Gain);
+    setParamRaw(apvts, params::modSlotAmt[0], vel);
+
+    int nextSlot = 1;
+    const float sr = juce::jlimit(0.0f, 1.0f, getParamRaw(apvts, params::startRand, 0.0f));
+    if (sr > 0.001f && nextSlot < maxModSlots)
+    {
+        setParamRaw(apvts, params::modSlotSrc[(size_t) nextSlot], (float) (int) ModSource::Random);
+        setParamRaw(apvts, params::modSlotDst[(size_t) nextSlot], (float) (int) ModTarget::SampleStart);
+        setParamRaw(apvts, params::modSlotAmt[(size_t) nextSlot], sr);
+        ++nextSlot;
+    }
+
+    const float smd = getParamRaw(apvts, params::startModDepth, 0.0f);
+    if (std::abs(smd) > 0.005f && nextSlot < maxModSlots)
+    {
+        const int legacySrc = (int) std::lround(getParamRaw(apvts, params::startModSource, 0.0f));
+        ModSource mapped = ModSource::Lfo1;
+        switch (legacySrc)
+        {
+            case 0: mapped = ModSource::Lfo1; break;
+            case 1: mapped = ModSource::Velocity; break;
+            case 2: mapped = ModSource::ModWheel; break;
+            case 3: mapped = ModSource::Aftertouch; break;
+            default: break;
+        }
+        setParamRaw(apvts, params::modSlotSrc[(size_t) nextSlot], (float) (int) mapped);
+        setParamRaw(apvts, params::modSlotDst[(size_t) nextSlot], (float) (int) ModTarget::SampleStart);
+        setParamRaw(apvts, params::modSlotAmt[(size_t) nextSlot], juce::jlimit(-1.0f, 1.0f, smd));
+        if (legacySrc == 0)
+            setParamRaw(apvts, params::lfo1Rate, getParamRaw(apvts, params::startModRate, 1.5f));
+    }
 }
 
 void PlayProcessor::prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock)
@@ -89,7 +306,14 @@ double PlayProcessor::getTailLengthSeconds() const
 void PlayProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
-    const auto runtime = cachedParams.snapshot();
+    auto runtime = cachedParams.snapshot();
+    if (auto* ph = getPlayHead())
+    {
+        if (const auto pos = ph->getPosition())
+            if (const auto bpm = pos->getBpm())
+                if (*bpm > 0.0 && std::isfinite(*bpm))
+                    runtime.hostBpm = *bpm;
+    }
     playEngine.processBlock(buffer, midiMessages, runtime);
     midiMessages.clear();
 }
@@ -106,7 +330,8 @@ void PlayProcessor::setModeParam(PlayMode mode)
 }
 
 void PlayProcessor::requestLoadFile(const juce::File& file, int subIndex, int sampleIndex,
-                                    bool keepUserSlices, bool preserveUserParams)
+                                    bool keepUserSlices, bool preserveUserParams,
+                                    bool mergeStereoPairs)
 {
     if (! file.existsAsFile())
     {
@@ -122,7 +347,7 @@ void PlayProcessor::requestLoadFile(const juce::File& file, int subIndex, int sa
         statusMessage = "Loading " + file.getFileName() + "...";
     }
     loadingFlag.store(true, std::memory_order_release);
-    loader.requestLoad(file, database, subIndex, sampleIndex);
+    loader.requestLoad(file, database, subIndex, sampleIndex, mergeStereoPairs);
 }
 
 void PlayProcessor::selectProgram(int programIndex)
@@ -450,10 +675,19 @@ bool PlayProcessor::savePreset(const juce::String& name, juce::String& error)
 bool PlayProcessor::loadPreset(const juce::File& file, juce::String& error)
 {
     PlayExtraState next;
-    suppressSliceAutoRedetect.store(true, std::memory_order_release);
-    const bool ok = presets.load(file, next, apvts, error);
-    suppressSliceAutoRedetect.store(false, std::memory_order_release);
+    bool hadModMatrix = false;
+    bool ok = false;
+    {
+        ScopedAtomicFlag modGuard(suppressModLinkSync);
+        suppressSliceAutoRedetect.store(true, std::memory_order_release);
+        ok = presets.load(file, next, apvts, error, &hadModMatrix);
+        suppressSliceAutoRedetect.store(false, std::memory_order_release);
+    }
     if (! ok) return false;
+    if (! hadModMatrix)
+        migrateLegacyModParamsToMatrix();
+    else
+        syncMatrixToLinkedParams();
     {
         const juce::ScopedLock sl(stateLock);
         next.windowWidth = extra.windowWidth;
@@ -464,6 +698,14 @@ bool PlayProcessor::loadPreset(const juce::File& file, juce::String& error)
         next.browserStarredOnly = extra.browserStarredOnly;
         next.browserLibFrac = extra.browserLibFrac;
         next.browserFavFrac = extra.browserFavFrac;
+        next.browserLibCollapsed = extra.browserLibCollapsed;
+        next.browserFavCollapsed = extra.browserFavCollapsed;
+        next.browserHideEmpty = extra.browserHideEmpty;
+        next.browserHideDuplicates = extra.browserHideDuplicates;
+        next.browserMergeStereoPairs = extra.browserMergeStereoPairs;
+        next.browserShowLoops = extra.browserShowLoops;
+        next.browserShowOneShots = extra.browserShowOneShots;
+        next.browserFileLimit = extra.browserFileLimit;
         next.browserTags = extra.browserTags;
         next.browserType = extra.browserType;
         next.browserCategories = extra.browserCategories;
@@ -481,9 +723,14 @@ bool PlayProcessor::loadPreset(const juce::File& file, juce::String& error)
 
 void PlayProcessor::resetToInit()
 {
-    for (auto* p : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
-            rp->setValueNotifyingHost(rp->getDefaultValue());
+    playEngine.setRefToneEnabled(false);
+    {
+        ScopedAtomicFlag modGuard(suppressModLinkSync);
+        for (auto* p : getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
+                rp->setValueNotifyingHost(rp->getDefaultValue());
+    }
+    syncMatrixToLinkedParams();
     {
         const juce::ScopedLock sl(stateLock);
         extra.presetName = "Init";
@@ -538,11 +785,31 @@ void PlayProcessor::updateBrowserContext(const juce::String& folder, const juce:
     extra.browserCategoryLabel = categoryLabel;
 }
 
-void PlayProcessor::updateBrowserSplitters(float libFrac, float favFrac)
+void PlayProcessor::updateBrowserFilterFlags(bool hideEmpty, bool hideDuplicates, bool mergeStereoPairs,
+                                             bool showLoops, bool showOneShots)
+{
+    const juce::ScopedLock sl(stateLock);
+    extra.browserHideEmpty = hideEmpty;
+    extra.browserHideDuplicates = hideDuplicates;
+    extra.browserMergeStereoPairs = mergeStereoPairs;
+    extra.browserShowLoops = showLoops;
+    extra.browserShowOneShots = showOneShots;
+}
+
+void PlayProcessor::updateBrowserSplitters(float libFrac, float favFrac,
+                                           bool libCollapsed, bool favCollapsed)
 {
     const juce::ScopedLock sl(stateLock);
     extra.browserLibFrac = juce::jlimit(0.10f, 0.70f, libFrac);
     extra.browserFavFrac = juce::jlimit(0.10f, 0.70f, favFrac);
+    extra.browserLibCollapsed = libCollapsed;
+    extra.browserFavCollapsed = favCollapsed;
+}
+
+void PlayProcessor::updateBrowserFileLimit(int limit)
+{
+    const juce::ScopedLock sl(stateLock);
+    extra.browserFileLimit = PlayExtraState::sanitiseFileLimit(limit);
 }
 
 juce::String PlayProcessor::lastStatusMessage() const
@@ -580,12 +847,27 @@ void PlayProcessor::setStateInformation(const void* data, int sizeInBytes)
     if (! PlayExtraState::deserialize(data, sizeInBytes > 0 ? (size_t) sizeInBytes : 0, next, nextApvts))
         return;
 
+    bool hadModMatrix = true;
     if (nextApvts.isValid())
     {
+        hadModMatrix = false;
+        for (int i = 0; i < nextApvts.getNumChildren(); ++i)
+        {
+            if (nextApvts.getChild(i).getProperty("id").toString() == "modSlot0Src")
+            {
+                hadModMatrix = true;
+                break;
+            }
+        }
+        ScopedAtomicFlag modGuard(suppressModLinkSync);
         suppressSliceAutoRedetect.store(true, std::memory_order_release);
         apvts.replaceState(nextApvts);
         suppressSliceAutoRedetect.store(false, std::memory_order_release);
     }
+    if (! hadModMatrix)
+        migrateLegacyModParamsToMatrix();
+    else
+        syncMatrixToLinkedParams();
     {
         const juce::ScopedLock sl(stateLock);
         extra = next;

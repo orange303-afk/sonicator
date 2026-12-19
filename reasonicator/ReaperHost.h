@@ -64,4 +64,21 @@ DropTarget probeDropTarget(juce::Point<int> logicalScreenPos);
 juce::String insertMultiple(const juce::StringArray& paths, MultiInsertMode mode,
                             std::optional<DropTarget> target = std::nullopt);
 
+enum class LoadInPlayStatus
+{
+    loaded,
+    pluginNotInstalled,
+    failed,
+};
+
+struct LoadInPlayResult
+{
+    LoadInPlayStatus status = LoadInPlayStatus::failed;
+    juce::String message;
+};
+
+// Creates a new track with the SONICATOR Play instrument and hands off the sample path.
+// Returns pluginNotInstalled without leaving an empty track when REAPER cannot find the plugin.
+LoadInPlayResult loadSampleInSonicatorPlay(const juce::String& path);
+
 } // namespace sonicator::rea

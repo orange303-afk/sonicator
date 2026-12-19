@@ -27,6 +27,14 @@ struct PlayExtraState
     bool browserStarredOnly = false;
     float browserLibFrac = 0.28f;
     float browserFavFrac = 0.22f;
+    bool browserLibCollapsed = false;
+    bool browserFavCollapsed = false;
+    bool browserHideEmpty = true;
+    bool browserHideDuplicates = false;
+    bool browserMergeStereoPairs = true;
+    bool browserShowLoops = true;
+    bool browserShowOneShots = true;
+    int browserFileLimit = 500; // 0 = unlimited (infinity); allowed: 100, 500, 1000, 5000, 0
     std::vector<int64_t> browserTags;
     juce::String browserType;
     juce::StringArray browserCategories;
@@ -39,6 +47,13 @@ struct PlayExtraState
     EnvelopeCurve singleEnvelope = EnvelopeCurve::makeDefaultOneshot();
     std::vector<int64_t> sliceStarts;
     std::vector<EnvelopeCurve> sliceEnvelopes;
+
+    static int sanitiseFileLimit(int v) noexcept
+    {
+        if (v <= 0) return 0;
+        if (v == 100 || v == 500 || v == 1000 || v == 5000) return v;
+        return 500;
+    }
 
     static juce::MemoryBlock serialize(const PlayExtraState& extra, const juce::ValueTree& apvtsState);
     static bool deserialize(const void* data, size_t size,

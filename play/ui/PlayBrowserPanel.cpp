@@ -1,13 +1,17 @@
 #include "PlayBrowserPanel.h"
+#include "core/audio/StereoPair.h"
 #include "core/database/CatalogCompatibility.h"
+#include "core/database/PathRelocation.h"
 #include "core/smart/KeyNames.h"
 #include "core/smart/NameHeuristics.h"
-#include "core/ucs/UcsCatalog.h"
+#include "ui/shell/ActionIcons.h"
 #include "ui/shell/AppFonts.h"
 #include "ui/shell/DesignTokens.h"
 #include "ui/shell/StudioControls.h"
 #include "ui/shell/Theme.h"
 #include <algorithm>
+#include <cmath>
+#include <map>
 
 namespace sonicator::play {
 namespace {
@@ -243,100 +247,51 @@ private:
     int scrollY = 0;
 };
 
-class CategoryFilterPopover final : public juce::Component
+class FileLimitPopover final : public juce::Component
 {
 public:
-    CategoryFilterPopover(juce::StringArray activeIds,
-                          std::function<void(juce::StringArray ids, juce::String label)> onPick)
-        : selectedIds(std::move(activeIds)), picked(std::move(onPick))
+    FileLimitPopover(int currentLimit, std::function<void(int)> onPickLimit)
+        : activeLimit(currentLimit), onPick(std::move(onPickLimit))
     {
-        search.setTextToShowWhenEmpty("Search UCS category...", theme::muted);
-        search.setFont(fonts::font(11.5f));
-        search.setIndents(8, 0);
-        search.onTextChange = [this] { rebuild(); };
-        addAndMakeVisible(search);
-
-        backBtn.setButtonText(juce::String::fromUTF8("\xe2\x80\xb9 Back"));
-        backBtn.getProperties().set(studio::properties::chip, 2);
-        studio::setCompactChip(backBtn, true);
-        backBtn.onClick = [this] { activeCategory.clear(); rebuild(); };
-        addChildComponent(backBtn);
-
-        rebuild();
-    }
-
-    void rebuild()
-    {
-        rows.clear();
-        const auto q = search.getText().trim().toLowerCase();
-        const auto& catalog = ucs::Catalog::get();
-        backBtn.setVisible(q.isEmpty() && activeCategory.isNotEmpty());
-
-        if (q.isNotEmpty())
-        {
-            for (const auto& e : catalog.entries())
-            {
-                const auto label = e.category + " / " + e.subCategory;
-                if (label.toLowerCase().contains(q) || e.catId.toLowerCase().contains(q))
-                    rows.push_back({ label, e.catId, false, false });
-            }
-        }
-        else if (activeCategory.isEmpty())
-        {
-            rows.push_back({ "All categories", "", false, true });
-            for (const auto& cat : catalog.categories())
-                rows.push_back({ cat, cat, true, false });
-        }
-        else
-        {
-            rows.push_back({ "All " + activeCategory, "__ALL_CAT__", false, false });
-            for (const auto& e : catalog.inCategory(activeCategory))
-                rows.push_back({ e.subCategory, e.catId, false, false });
-        }
-        scrollY = 0;
-        repaint();
+        setRepaintsOnMouseActivity(true);
     }
 
     void paint(juce::Graphics& g) override
     {
         g.setFont(fonts::font(10.0f, fonts::Weight::semiBold).withExtraKerningFactor(0.10f));
         g.setColour(theme::muted);
-        const auto hdr = activeCategory.isNotEmpty() && search.getText().isEmpty()
-            ? activeCategory.toUpperCase() : juce::String("UCS CATEGORIES");
-        g.drawText(hdr, 12, 8, getWidth() - 80, 22, juce::Justification::centredLeft);
-        g.setColour(theme::line);
-        g.drawHorizontalLine(69, 8.0f, (float) getWidth() - 8.0f);
+        g.drawText("MAX FILES", 12, 6, getWidth() - 24, 20, juce::Justification::centredLeft, false);
 
-        g.saveState();
-        g.reduceClipRegion(0, 70, getWidth(), juce::jmax(0, getHeight() - 76));
-        for (size_t i = 0; i < rows.size(); ++i)
+        g.setColour(theme::line.withAlpha(0.75f));
+        g.drawHorizontalLine(28, 10.0f, (float) getWidth() - 10.0f);
+
+        for (int i = 0; i < optionCount; ++i)
         {
-            const int y = 74 + (int) i * rowH - scrollY;
-            if (y + rowH < 70 || y > getHeight()) continue;
-            const auto row = juce::Rectangle<int>(6, y + 1, getWidth() - 12, rowH - 2).toFloat();
-            const auto& it = rows[i];
-            const bool isOn = it.isClear ? selectedIds.isEmpty()
-                            : (! it.isGroup && selectedIds.size() == 1 && selectedIds[0] == it.id);
-            if (isOn) { g.setColour(theme::selection); g.fillRoundedRectangle(row, 6.0f); }
-            else if ((int) i == hovered) { g.setColour(theme::hover.withAlpha(0.7f)); g.fillRoundedRectangle(row, 6.0f); }
-            g.setFont(fonts::font(11.5f, isOn ? fonts::Weight::semiBold : fonts::Weight::regular));
-            g.setColour(isOn ? theme::text : theme::text.withAlpha(0.86f));
-            g.drawText(it.label, row.withTrimmedLeft(10.0f).withTrimmedRight(it.isGroup ? 22.0f : 10.0f),
-                       juce::Justification::centredLeft, true);
-            if (it.isGroup)
+            const auto row = rowBounds(i).toFloat();
+            const bool isCur = (options[i].value == activeLimit);
+            const bool isHov = (i == hovered);
+            if (isCur)
             {
-                g.setColour(theme::muted);
-                g.drawText(juce::String::fromUTF8("\xe2\x80\xba"),
-                           row.withTrimmedLeft(row.getWidth() - 20.0f), juce::Justification::centred);
+                g.setColour(theme::selection);
+                g.fillRoundedRectangle(row, 5.0f);
             }
-        }
-        g.restoreState();
-    }
+            else if (isHov)
+            {
+                g.setColour(theme::hover.withAlpha(0.75f));
+                g.fillRoundedRectangle(row, 5.0f);
+            }
 
-    void resized() override
-    {
-        backBtn.setBounds(getWidth() - 64, 8, 52, 22);
-        search.setBounds(10, 36, getWidth() - 20, 26);
+            if (isCur)
+            {
+                g.setColour(theme::accent);
+                g.fillEllipse(row.getX() + 9.0f, row.getCentreY() - 2.5f, 5.0f, 5.0f);
+            }
+
+            g.setFont(fonts::font(11.5f, isCur ? fonts::Weight::semiBold : fonts::Weight::regular));
+            g.setColour(isCur ? theme::accent : (isHov ? theme::text : theme::text.withAlpha(0.88f)));
+            g.drawText(juce::String::fromUTF8(options[i].label), row.withTrimmedLeft(20.0f).withTrimmedRight(8.0f),
+                       juce::Justification::centredLeft, false);
+        }
     }
 
     void mouseMove(const juce::MouseEvent& e) override
@@ -345,57 +300,202 @@ public:
         if (idx != hovered) { hovered = idx; repaint(); }
     }
 
+    void mouseExit(const juce::MouseEvent&) override
+    {
+        if (hovered != -1) { hovered = -1; repaint(); }
+    }
+
     void mouseDown(const juce::MouseEvent& e) override
     {
         const int idx = rowAt(e.y);
-        if (idx < 0 || idx >= (int) rows.size()) return;
-        const auto& it = rows[(size_t) idx];
-        if (it.isClear)
-        {
-            if (picked != nullptr) picked({}, {});
-        }
-        else if (it.isGroup)
-        {
-            activeCategory = it.id;
-            rebuild();
-        }
-        else if (it.id == "__ALL_CAT__")
-        {
-            juce::StringArray ids;
-            for (const auto& entry : ucs::Catalog::get().inCategory(activeCategory))
-                ids.add(entry.catId);
-            if (picked != nullptr) picked(std::move(ids), activeCategory);
-        }
-        else
-        {
-            if (picked != nullptr) picked(juce::StringArray { it.id }, it.label);
-        }
-    }
-
-    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) override
-    {
-        const int maxScroll = juce::jmax(0, (int) rows.size() * rowH - (getHeight() - 74));
-        scrollY = juce::jlimit(0, maxScroll, scrollY - juce::roundToInt(wheel.deltaY * 72.0f));
-        repaint();
+        if (idx >= 0 && idx < optionCount && onPick != nullptr)
+            onPick(options[idx].value);
     }
 
 private:
-    struct Item { juce::String label; juce::String id; bool isGroup = false; bool isClear = false; };
-    int rowAt(int y) const
-    {
-        if (y < 74) return -1;
-        const int idx = (y - 74 + scrollY) / rowH;
-        return (idx >= 0 && idx < (int) rows.size()) ? idx : -1;
-    }
+    struct Option { int value; const char* label; };
+    static constexpr int optionCount = 5;
+    static constexpr Option options[optionCount] = {
+        { 100, "100" },
+        { 500, "500" },
+        { 1000, "1000" },
+        { 5000, "5000" },
+        { 0, "\xe2\x88\x9e  (All)" }
+    };
+    static constexpr int listTop = 34;
     static constexpr int rowH = 26;
-    juce::StringArray selectedIds;
-    std::function<void(juce::StringArray, juce::String)> picked;
-    juce::String activeCategory;
-    std::vector<Item> rows;
-    juce::TextEditor search;
-    juce::TextButton backBtn;
+
+    juce::Rectangle<int> rowBounds(int idx) const noexcept
+    {
+        return { 6, listTop + idx * rowH, getWidth() - 12, rowH - 2 };
+    }
+
+    int rowAt(int y) const noexcept
+    {
+        if (y < listTop) return -1;
+        const int idx = (y - listTop) / rowH;
+        return (idx >= 0 && idx < optionCount) ? idx : -1;
+    }
+
+    int activeLimit = 500;
+    std::function<void(int)> onPick;
     int hovered = -1;
-    int scrollY = 0;
+};
+
+class ShowFilterPopover final : public juce::Component
+{
+public:
+    ShowFilterPopover(PlayBrowserPanel::FilterOptions initialOpts,
+                      std::function<void(const PlayBrowserPanel::FilterOptions&)> onOptsChanged)
+        : opts(initialOpts),
+          optsChanged(std::move(onOptsChanged))
+    {
+        resetBtn.setButtonText("Reset");
+        resetBtn.getProperties().set(studio::properties::chip, 2);
+        studio::setCompactChip(resetBtn, true);
+        resetBtn.onClick = [this]
+        {
+            opts = {};
+            if (optsChanged != nullptr) optsChanged(opts);
+            updateResetVisibility();
+            repaint();
+        };
+        addChildComponent(resetBtn);
+        updateResetVisibility();
+    }
+
+    bool optionValue(int idx) const noexcept
+    {
+        switch (idx)
+        {
+            case 0: return opts.hideEmpty;
+            case 1: return opts.hideDuplicates;
+            case 2: return opts.mergeStereoPairs;
+            case 3: return opts.showLoops;
+            case 4: return opts.showOneShots;
+            default: return false;
+        }
+    }
+
+    void toggleOption(int idx)
+    {
+        switch (idx)
+        {
+            case 0: opts.hideEmpty = ! opts.hideEmpty; break;
+            case 1: opts.hideDuplicates = ! opts.hideDuplicates; break;
+            case 2: opts.mergeStereoPairs = ! opts.mergeStereoPairs; break;
+            case 3: opts.showLoops = ! opts.showLoops; break;
+            case 4: opts.showOneShots = ! opts.showOneShots; break;
+            default: return;
+        }
+        updateResetVisibility();
+        if (optsChanged != nullptr) optsChanged(opts);
+        repaint();
+    }
+
+    void updateResetVisibility()
+    {
+        const bool nonDefault = ! opts.hideEmpty || opts.hideDuplicates || ! opts.mergeStereoPairs
+                             || ! opts.showLoops || ! opts.showOneShots;
+        resetBtn.setVisible(nonDefault);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.setFont(fonts::font(10.0f, fonts::Weight::semiBold).withExtraKerningFactor(0.10f));
+        g.setColour(theme::muted);
+        g.drawText("SHOW", 12, 8, getWidth() - 78, 22, juce::Justification::centredLeft);
+
+        g.setColour(theme::line.withAlpha(0.7f));
+        g.drawHorizontalLine(checkTop - 2, 8.0f, (float) getWidth() - 8.0f);
+
+        static const char* checkLabels[checkCount] = {
+            "Hide empty",
+            "Hide duplicates",
+            "Merge stereo pairs",
+            "Show loops",
+            "Show one-shots"
+        };
+
+        for (int i = 0; i < checkCount; ++i)
+        {
+            const int y = checkTop + i * checkRowH;
+            const auto row = juce::Rectangle<int>(6, y + 1, getWidth() - 12, checkRowH - 2).toFloat();
+            const bool isOn = optionValue(i);
+            if (i == hoveredCheck)
+            {
+                g.setColour(theme::hover.withAlpha(0.7f));
+                g.fillRoundedRectangle(row, 6.0f);
+            }
+
+            const auto box = juce::Rectangle<float>(row.getX() + 8.0f, row.getCentreY() - 7.0f, 14.0f, 14.0f);
+            g.setColour(isOn ? theme::accent : theme::table);
+            g.fillRoundedRectangle(box, 3.5f);
+            g.setColour(isOn ? theme::accent : theme::line.brighter(theme::isDark ? 0.25f : -0.10f));
+            g.drawRoundedRectangle(box.reduced(0.5f), 3.5f, 1.0f);
+            if (isOn)
+            {
+                juce::Path tick;
+                tick.startNewSubPath(box.getX() + 3.2f, box.getCentreY() + 0.2f);
+                tick.lineTo(box.getX() + 6.0f, box.getBottom() - 3.6f);
+                tick.lineTo(box.getRight() - 3.0f, box.getY() + 3.8f);
+                g.setColour(theme::isDark ? juce::Colour(0xff111318) : juce::Colours::white);
+                g.strokePath(tick, juce::PathStrokeType(1.75f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+
+            g.setFont(fonts::font(11.5f, isOn ? fonts::Weight::medium : fonts::Weight::regular));
+            g.setColour(isOn ? theme::text : theme::text.withAlpha(0.82f));
+            g.drawText(checkLabels[i], row.withTrimmedLeft(30.0f).withTrimmedRight(8.0f),
+                       juce::Justification::centredLeft, true);
+        }
+    }
+
+    void resized() override
+    {
+        resetBtn.setBounds(getWidth() - 62, 8, 50, 22);
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        const int nextCheck = checkAt(e.y);
+        if (nextCheck != hoveredCheck)
+        {
+            hoveredCheck = nextCheck;
+            repaint();
+        }
+    }
+
+    void mouseExit(const juce::MouseEvent&) override
+    {
+        if (hoveredCheck != -1)
+        {
+            hoveredCheck = -1;
+            repaint();
+        }
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        const int ck = checkAt(e.y);
+        if (ck >= 0)
+            toggleOption(ck);
+    }
+
+private:
+    static constexpr int checkCount = 5;
+    static constexpr int checkTop = 36;
+    static constexpr int checkRowH = 26;
+
+    int checkAt(int y) const
+    {
+        if (y < checkTop || y >= checkTop + checkCount * checkRowH) return -1;
+        return (y - checkTop) / checkRowH;
+    }
+
+    PlayBrowserPanel::FilterOptions opts;
+    std::function<void(const PlayBrowserPanel::FilterOptions&)> optsChanged;
+    juce::TextButton resetBtn;
+    int hoveredCheck = -1;
 };
 
 } // namespace
@@ -403,6 +503,104 @@ private:
 PlayBrowserPanel::SectionList::SectionList(const juce::String& headerTitle) : title(headerTitle)
 {
     setRepaintsOnMouseActivity(true);
+}
+
+void PlayBrowserPanel::SectionList::setCollapsible(bool canCollapse) noexcept
+{
+    if (collapsible != canCollapse)
+    {
+        collapsible = canCollapse;
+        repaint();
+    }
+}
+
+void PlayBrowserPanel::SectionList::setCollapsed(bool isCollapsed) noexcept
+{
+    if (collapsed != isCollapsed)
+    {
+        collapsed = isCollapsed;
+        hovered = -1;
+        scrollbarHovered = false;
+        draggingScrollbar = false;
+        repaint();
+    }
+}
+
+PlayBrowserPanel::PlaySearchField::PlaySearchField()
+{
+    setBorder(juce::BorderSize<int>(0, magnifierWidth, 0, 24));
+    setIndents(2, 0);
+}
+
+void PlayBrowserPanel::PlaySearchField::hideSyntaxHelp()
+{
+    stopTimer();
+    hoverWaiting = false;
+    if (! syntaxHelpVisible) return;
+    syntaxHelpVisible = false;
+    if (onSyntaxHelpHide != nullptr) onSyntaxHelpHide();
+}
+
+void PlayBrowserPanel::PlaySearchField::paintOverChildren(juce::Graphics& g)
+{
+    juce::TextEditor::paintOverChildren(g);
+    g.setColour(theme::muted);
+    drawActionIcon(g, ActionIcon::search,
+                   juce::Rectangle<float>(7.0f, (float) getHeight() * 0.5f - 6.5f, 13.0f, 13.0f),
+                   1.4f);
+}
+
+void PlayBrowserPanel::PlaySearchField::mouseDown(const juce::MouseEvent& event)
+{
+    juce::TextEditor::mouseDown(event);
+    hideSyntaxHelp();
+}
+
+void PlayBrowserPanel::PlaySearchField::mouseMove(const juce::MouseEvent& event)
+{
+    juce::TextEditor::mouseMove(event);
+    if (event.x >= 0 && event.x < magnifierWidth)
+    {
+        if (! hoverWaiting && ! syntaxHelpVisible)
+        {
+            hoverWaiting = true;
+            startTimer(syntaxHelpDelayMs);
+        }
+    }
+    else
+    {
+        if (hoverWaiting)
+        {
+            stopTimer();
+            hoverWaiting = false;
+        }
+        hideSyntaxHelp();
+    }
+}
+
+void PlayBrowserPanel::PlaySearchField::mouseExit(const juce::MouseEvent& event)
+{
+    juce::TextEditor::mouseExit(event);
+    hideSyntaxHelp();
+}
+
+bool PlayBrowserPanel::PlaySearchField::keyPressed(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::F1Key && onSyntaxHelp != nullptr)
+    {
+        if (! syntaxHelpVisible) onSyntaxHelp();
+        return true;
+    }
+    if (key == juce::KeyPress::escapeKey) hideSyntaxHelp();
+    return juce::TextEditor::keyPressed(key);
+}
+
+void PlayBrowserPanel::PlaySearchField::timerCallback()
+{
+    stopTimer();
+    hoverWaiting = false;
+    if (syntaxHelpVisible || onSyntaxHelp == nullptr) return;
+    onSyntaxHelp();
 }
 
 void PlayBrowserPanel::SectionList::setRows(std::vector<ListRow> nextRows, int selectedIndex, bool preserveScroll)
@@ -477,20 +675,93 @@ int PlayBrowserPanel::SectionList::rowAt(int y) const
     return (idx >= 0 && idx < (int) rows.size()) ? idx : -1;
 }
 
+void PlayBrowserPanel::SectionList::setHeaderCountText(const juce::String& text)
+{
+    if (headerCountOverride != text)
+    {
+        headerCountOverride = text;
+        repaint();
+    }
+}
+
 void PlayBrowserPanel::SectionList::paint(juce::Graphics& g)
 {
     const auto outer = getLocalBounds().toFloat();
     g.setColour(theme::panel);
     g.fillRoundedRectangle(outer, studio::panelRadius);
 
+    int titleX = 12;
+    if (collapsible)
+    {
+        const float cx = 12.0f;
+        const float cy = (float) headerH * 0.5f;
+        juce::Path chev;
+        if (collapsed)
+        {
+            chev.startNewSubPath(cx - 2.0f, cy - 3.5f);
+            chev.lineTo(cx + 2.0f, cy);
+            chev.lineTo(cx - 2.0f, cy + 3.5f);
+        }
+        else
+        {
+            chev.startNewSubPath(cx - 3.5f, cy - 2.0f);
+            chev.lineTo(cx, cy + 2.0f);
+            chev.lineTo(cx + 3.5f, cy - 2.0f);
+        }
+        g.setColour(chevronHovered ? theme::accent : theme::muted.withAlpha(0.85f));
+        g.strokePath(chev, juce::PathStrokeType(1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        titleX = 22;
+    }
+
+    const auto countText = headerCountOverride.isNotEmpty() ? headerCountOverride : juce::String((int) rows.size());
+    int titleRightPad = 44;
+    if (onHeaderCountClick != nullptr)
+    {
+        const auto countFont = fonts::font(9.5f, fonts::Weight::semiBold);
+        const float txtW = juce::GlyphArrangement::getStringWidth(countFont, countText);
+        const int pillW = juce::jlimit(36, 98, juce::roundToInt(txtW) + 20);
+        headerCountRect = { getWidth() - pillW - 8, (headerH - 18) / 2, pillW, 18 };
+        const auto pill = headerCountRect.toFloat();
+        g.setColour(headerCountHovered ? theme::hover : theme::raised);
+        g.fillRoundedRectangle(pill, 4.5f);
+        g.setColour(headerCountHovered ? theme::accent : theme::line.withAlpha(0.85f));
+        g.drawRoundedRectangle(pill.reduced(0.5f), 4.5f, headerCountHovered ? 1.0f : 0.8f);
+
+        g.setFont(countFont);
+        g.setColour(headerCountHovered ? theme::text : theme::muted.brighter(0.25f));
+        g.drawText(countText, pill.withTrimmedLeft(5.0f).withTrimmedRight(13.0f),
+                   juce::Justification::centred, false);
+
+        const float cx = pill.getRight() - 7.5f;
+        const float cy = pill.getCentreY();
+        juce::Path chev;
+        chev.startNewSubPath(cx - 2.6f, cy - 1.3f);
+        chev.lineTo(cx, cy + 1.5f);
+        chev.lineTo(cx + 2.6f, cy - 1.3f);
+        g.setColour(headerCountHovered ? theme::accent : theme::muted);
+        g.strokePath(chev, juce::PathStrokeType(1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        titleRightPad = getWidth() - headerCountRect.getX() + 4;
+    }
+    else
+    {
+        headerCountRect = {};
+        g.setFont(fonts::font(10.0f, fonts::Weight::medium));
+        g.setColour(theme::muted.withAlpha(0.75f));
+        g.drawText(countText, getWidth() - 48, 0, 36, headerH,
+                   juce::Justification::centredRight, false);
+    }
+
     g.setFont(fonts::font(10.0f, fonts::Weight::semiBold).withExtraKerningFactor(0.10f));
     g.setColour(theme::muted);
-    g.drawText(title.toUpperCase(), 12, 0, getWidth() - 56, headerH, juce::Justification::centredLeft, false);
+    g.drawText(title.toUpperCase(), titleX, 0, juce::jmax(10, getWidth() - titleX - titleRightPad), headerH,
+               juce::Justification::centredLeft, false);
 
-    g.setFont(fonts::font(10.0f, fonts::Weight::medium));
-    g.setColour(theme::muted.withAlpha(0.75f));
-    g.drawText(juce::String((int) rows.size()), getWidth() - 48, 0, 36, headerH,
-               juce::Justification::centredRight, false);
+    if (collapsed)
+    {
+        g.setColour(theme::line);
+        g.drawRoundedRectangle(outer.reduced(0.5f), studio::panelRadius, 1.0f);
+        return;
+    }
 
     g.setColour(theme::line.withAlpha(0.7f));
     g.drawHorizontalLine(headerH - 1, 1.0f, outer.getRight() - 1.0f);
@@ -604,6 +875,18 @@ void PlayBrowserPanel::SectionList::paint(juce::Graphics& g)
 
 void PlayBrowserPanel::SectionList::mouseDown(const juce::MouseEvent& e)
 {
+    if (onHeaderCountClick != nullptr && headerCountRect.contains(e.getPosition()))
+    {
+        onHeaderCountClick(localAreaToGlobal(headerCountRect));
+        return;
+    }
+    if (collapsible && e.y >= 0 && e.y < headerH && e.x >= 0 && e.x < 26)
+    {
+        if (e.getNumberOfClicks() == 1 && onToggleCollapsed != nullptr)
+            onToggleCollapsed();
+        return;
+    }
+    if (collapsed) return;
     if (hasScrollbar() && scrollbarLaneRect().contains(e.getPosition()))
     {
         const auto thumb = scrollbarThumbRect();
@@ -661,6 +944,13 @@ void PlayBrowserPanel::SectionList::mouseUp(const juce::MouseEvent&)
 
 void PlayBrowserPanel::SectionList::mouseDoubleClick(const juce::MouseEvent& e)
 {
+    if (collapsible && e.y >= 0 && e.y < headerH)
+    {
+        if (e.x >= 26 && onToggleCollapsed != nullptr)
+            onToggleCollapsed();
+        return;
+    }
+    if (collapsed) return;
     if (hasScrollbar() && scrollbarLaneRect().contains(e.getPosition())) return;
     const int idx = rowAt(e.y);
     if (idx < 0) return;
@@ -670,8 +960,19 @@ void PlayBrowserPanel::SectionList::mouseDoubleClick(const juce::MouseEvent& e)
 
 void PlayBrowserPanel::SectionList::mouseMove(const juce::MouseEvent& e)
 {
-    const bool overBar = hasScrollbar() && scrollbarLaneRect().contains(e.getPosition());
-    const int idx = overBar ? -1 : rowAt(e.y);
+    const bool overChev = collapsible && e.y >= 0 && e.y < headerH && e.x >= 0 && e.x < 26;
+    const bool overCount = onHeaderCountClick != nullptr && headerCountRect.contains(e.getPosition());
+    const bool overBar = ! collapsed && hasScrollbar() && scrollbarLaneRect().contains(e.getPosition());
+    const int idx = (collapsed || overBar || overCount) ? -1 : rowAt(e.y);
+    if (overChev != chevronHovered || overCount != headerCountHovered)
+    {
+        chevronHovered = overChev;
+        headerCountHovered = overCount;
+        setMouseCursor((chevronHovered || headerCountHovered)
+                           ? juce::MouseCursor::PointingHandCursor
+                           : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
     if (idx != hovered || overBar != scrollbarHovered)
     {
         hovered = idx;
@@ -682,16 +983,23 @@ void PlayBrowserPanel::SectionList::mouseMove(const juce::MouseEvent& e)
 
 void PlayBrowserPanel::SectionList::mouseExit(const juce::MouseEvent&)
 {
-    if (hovered != -1 || scrollbarHovered)
+    if (hovered != -1 || scrollbarHovered || chevronHovered || headerCountHovered)
     {
         hovered = -1;
         scrollbarHovered = false;
+        if (chevronHovered || headerCountHovered)
+        {
+            chevronHovered = false;
+            headerCountHovered = false;
+            setMouseCursor(juce::MouseCursor::NormalCursor);
+        }
         repaint();
     }
 }
 
 void PlayBrowserPanel::SectionList::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
 {
+    if (collapsed) return;
     const int maxScroll = maxScrollY();
     scrollY = juce::jlimit(0, maxScroll, scrollY - juce::roundToInt(wheel.deltaY * 72.0f));
     repaint();
@@ -707,12 +1015,19 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
     searchField.setTextToShowWhenEmpty("Search samples...", theme::muted);
     searchField.setFont(fonts::font(12.0f));
     searchField.setJustification(juce::Justification::centredLeft);
-    searchField.setBorder(juce::BorderSize<int>(0, 8, 0, 24));
-    searchField.setIndents(2, 0);
     searchField.setEscapeAndReturnKeysConsumed(false);
-    searchField.setTooltip("Search samples by name, format, tag, key, BPM, type or category");
+    searchField.setTooltip("Search syntax: \"phrase\", -exclude, a|b, type:, tag:, genre:, key:, note:, category:, bpm:, dur:, star:yes (hover icon or F1)");
+    searchField.onSyntaxHelp = [this]
+    {
+        if (onShowSearchSyntaxHelp != nullptr) onShowSearchSyntaxHelp();
+    };
+    searchField.onSyntaxHelpHide = [this]
+    {
+        if (onHideSearchSyntaxHelp != nullptr) onHideSearchSyntaxHelp();
+    };
     searchField.onTextChange = [this]
     {
+        searchField.hideSyntaxHelp();
         updateSearchClearVisibility();
         if (onFilterChanged != nullptr) onFilterChanged();
         runQuery();
@@ -754,7 +1069,7 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
     };
     addAndMakeVisible(starFilterBtn);
 
-    for (auto* b : { &tagsFilterBtn, &typeFilterBtn, &categoryFilterBtn })
+    for (auto* b : { &tagsFilterBtn, &typeFilterBtn, &showFilterBtn })
     {
         b->getProperties().set(studio::properties::chip, 2);
         studio::setCompactChip(*b, true);
@@ -784,16 +1099,14 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
         if (onFilterChanged != nullptr) onFilterChanged();
         runQuery();
     };
-    categoryFilterBtn.setButtonText("Cat");
-    categoryFilterBtn.setTooltip("Filter by UCS category (right-click to clear)");
-    categoryFilterBtn.onClick = [this] { openCategoryPopover(); };
-    categoryFilterBtn.onRightClick = [this]
+    showFilterBtn.setButtonText("Show");
+    showFilterBtn.setTooltip("Library visibility filters: hide empty, hide duplicates, merge stereo pairs, loops/one-shots (right-click resets)");
+    showFilterBtn.onClick = [this] { openShowPopover(); };
+    showFilterBtn.onRightClick = [this]
     {
-        if (selectedCategories.isEmpty()) return;
-        selectedCategories.clear();
-        selectedCategoryLabel.clear();
+        filterOpts = {};
         updateFilterChips();
-        if (onFilterChanged != nullptr) onFilterChanged();
+        if (onFilterOptionsChanged != nullptr) onFilterOptionsChanged(filterOpts);
         runQuery();
     };
 
@@ -802,6 +1115,7 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
         if (const auto* r = librariesList.row(idx))
         {
             activeFolder = r->path;
+            activeFromFavorites = false;
             favoritesList.setSelectedIndex(-1);
             if (onFilterChanged != nullptr) onFilterChanged();
             runQuery();
@@ -816,6 +1130,7 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
     {
         if (const auto* r = favoritesList.row(idx))
         {
+            activeFromFavorites = true;
             if (r->path == "__starred__")
             {
                 activeFolder.clear();
@@ -833,6 +1148,15 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
             runQuery();
         }
     };
+    favoritesList.onToggleExpand = [this](int idx)
+    {
+        if (const auto* r = favoritesList.row(idx); r != nullptr && r->path.isNotEmpty() && r->path != "__starred__")
+            toggleFavoriteFolderExpanded(r->path);
+    };
+    filesList.onHeaderCountClick = [this](juce::Rectangle<int> anchor)
+    {
+        openFileLimitPopoverAt(anchor);
+    };
     filesList.onPick = [this](int idx)
     {
         if (const auto* r = filesList.row(idx); r != nullptr && r->path.isNotEmpty())
@@ -842,6 +1166,24 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
         }
     };
 
+    librariesList.setCollapsible(true);
+    librariesList.onToggleCollapsed = [this]
+    {
+        librariesList.setCollapsed(! librariesList.isCollapsed());
+        resized();
+        repaint();
+        if (onLayoutChanged != nullptr)
+            onLayoutChanged(libFraction, favFraction, librariesList.isCollapsed(), favoritesList.isCollapsed());
+    };
+    favoritesList.setCollapsible(true);
+    favoritesList.onToggleCollapsed = [this]
+    {
+        favoritesList.setCollapsed(! favoritesList.isCollapsed());
+        resized();
+        repaint();
+        if (onLayoutChanged != nullptr)
+            onLayoutChanged(libFraction, favFraction, librariesList.isCollapsed(), favoritesList.isCollapsed());
+    };
     addAndMakeVisible(librariesList);
     addAndMakeVisible(favoritesList);
     addAndMakeVisible(filesList);
@@ -849,6 +1191,7 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
     openReadOnlyCatalog();
     refreshCatalog();
     updateFilterChips();
+    updateFilesHeaderCount();
 }
 
 PlayBrowserPanel::~PlayBrowserPanel()
@@ -880,7 +1223,7 @@ void PlayBrowserPanel::openReadOnlyCatalog()
         repo->requireCompatibleSchema();
         cachedTags = repo->tags();
         for (const auto& t : repo->customTypes()) cachedTypes.addIfNotAlreadyThere(t);
-        hasUcsColumns = repo->hasUcsColumns();
+        hasUcsColumns = false;
         folderRunner = std::make_unique<FolderIndexRunner>(dbFile);
         queryRunner = std::make_unique<LibraryQueryRunner>(dbFile);
         statusText = "Catalog ready (read-only)";
@@ -891,21 +1234,13 @@ void PlayBrowserPanel::openReadOnlyCatalog()
         db.reset();
         statusText = juce::String::fromUTF8(e.what());
     }
-    categoryFilterBtn.setEnabled(hasUcsColumns);
+    showFilterBtn.setEnabled(true);
 }
 
 void PlayBrowserPanel::refreshCatalog()
 {
     settings = SettingsStore(settingsPath).load();
-
-    std::vector<ListRow> favRows;
-    favRows.push_back({ "Starred samples", juce::String::fromUTF8("\xe2\x98\x85"), "__starred__", false });
-    for (const auto& folder : settings.favoriteFolders)
-    {
-        const auto name = juce::File(folder).getFileName();
-        favRows.push_back({ name.isNotEmpty() ? name : folder, "", folder, false });
-    }
-    favoritesList.setRows(std::move(favRows), -1);
+    rebuildFavoriteRows(true);
 
     if (repo == nullptr || folderRunner == nullptr)
     {
@@ -930,6 +1265,18 @@ void PlayBrowserPanel::applyFolderIndex(const FolderIndex& idx)
     if (activeFolder.isNotEmpty())
         expandAncestorsOf(activeFolder);
     rebuildLibraryRows(true);
+    rebuildFavoriteRows(true);
+}
+
+const std::set<juce::String>* PlayBrowserPanel::findFolderChildren(const juce::String& path) const
+{
+    const auto norm = pathrelocation::toNative(pathrelocation::trimTrailingSeparators(path));
+    if (auto it = cachedFolderIndex.children.find(norm); it != cachedFolderIndex.children.end())
+        return &it->second;
+    for (const auto& [k, v] : cachedFolderIndex.children)
+        if (k.equalsIgnoreCase(norm))
+            return &v;
+    return nullptr;
 }
 
 void PlayBrowserPanel::expandAncestorsOf(const juce::String& path)
@@ -940,27 +1287,30 @@ void PlayBrowserPanel::expandAncestorsOf(const juce::String& path)
     {
         const auto parent = f.getParentDirectory();
         if (parent == f || parent.getFullPathName().isEmpty()) break;
-        const auto pPath = parent.getFullPathName();
-        if (cachedFolderIndex.children.count(pPath) > 0)
+        const auto pPath = pathrelocation::toNative(pathrelocation::trimTrailingSeparators(parent.getFullPathName()));
+        if (findFolderChildren(pPath) != nullptr)
             expandedFolders.insert(pPath);
         f = parent;
     }
 }
 
-void PlayBrowserPanel::appendFolderRows(std::vector<ListRow>& rows, const juce::String& path, int depth, int& sel)
+void PlayBrowserPanel::appendFolderRows(std::vector<ListRow>& rows, const juce::String& path, int depth, int& sel,
+                                        const std::set<juce::String>& expandedSet, bool trackSelection)
 {
     if (depth > 12) return;
-    const auto alias = settings.folderAliases.getValue(path, {});
-    const auto label = (depth == 0 && alias.isNotEmpty()) ? alias : juce::File(path).getFileName();
-    auto it = cachedFolderIndex.children.find(path);
-    const bool hasKids = (it != cachedFolderIndex.children.end() && ! it->second.empty());
-    const bool exp = hasKids && (expandedFolders.count(path) > 0);
-    if (path == activeFolder) sel = (int) rows.size();
-    rows.push_back({ label.isNotEmpty() ? label : path, "", path, false, depth, hasKids, exp });
+    const auto norm = pathrelocation::toNative(pathrelocation::trimTrailingSeparators(path));
+    const auto alias = settings.folderAliases.getValue(path, settings.folderAliases.getValue(norm, {}));
+    const auto label = (depth == 0 && alias.isNotEmpty()) ? alias : juce::File(norm).getFileName();
+    const auto* kids = findFolderChildren(norm);
+    const bool hasKids = (kids != nullptr && ! kids->empty());
+    const bool exp = hasKids && (expandedSet.count(norm) > 0);
+    if (trackSelection && (norm == activeFolder || path == activeFolder))
+        sel = (int) rows.size();
+    rows.push_back({ label.isNotEmpty() ? label : norm, "", norm, false, depth, hasKids, exp });
     if (exp)
     {
-        for (const auto& sub : it->second)
-            appendFolderRows(rows, sub, depth + 1, sel);
+        for (const auto& sub : *kids)
+            appendFolderRows(rows, sub, depth + 1, sel, expandedSet, trackSelection);
     }
 }
 
@@ -968,22 +1318,47 @@ void PlayBrowserPanel::rebuildLibraryRows(bool preserveScroll)
 {
     std::vector<ListRow> rows;
     rows.push_back({ "All samples", "", "", false, 0, false, false });
-    int sel = activeFolder.isEmpty() ? 0 : -1;
+    int sel = (! activeFromFavorites && activeFolder.isEmpty()) ? 0 : -1;
     for (const auto& root : cachedFolderIndex.roots)
-        appendFolderRows(rows, root, 0, sel);
+        appendFolderRows(rows, root, 0, sel, expandedFolders, ! activeFromFavorites);
     librariesList.setRows(std::move(rows), sel, preserveScroll);
+}
+
+void PlayBrowserPanel::rebuildFavoriteRows(bool preserveScroll)
+{
+    std::vector<ListRow> favRows;
+    int sel = (activeFromFavorites && starredOnly) ? 0 : -1;
+    favRows.push_back({ "Starred samples", juce::String::fromUTF8("\xe2\x98\x85"), "__starred__", false, 0, false, false });
+    for (const auto& folder : settings.favoriteFolders)
+        appendFolderRows(favRows, folder, 0, sel, expandedFavoriteFolders, activeFromFavorites && ! starredOnly);
+    favoritesList.setRows(std::move(favRows), sel, preserveScroll);
 }
 
 bool PlayBrowserPanel::toggleFolderExpanded(const juce::String& folderPath)
 {
     if (folderPath.isEmpty()) return false;
-    auto it = cachedFolderIndex.children.find(folderPath);
-    if (it == cachedFolderIndex.children.end() || it->second.empty()) return false;
-    if (expandedFolders.count(folderPath) > 0)
-        expandedFolders.erase(folderPath);
+    const auto norm = pathrelocation::toNative(pathrelocation::trimTrailingSeparators(folderPath));
+    const auto* kids = findFolderChildren(norm);
+    if (kids == nullptr || kids->empty()) return false;
+    if (expandedFolders.count(norm) > 0)
+        expandedFolders.erase(norm);
     else
-        expandedFolders.insert(folderPath);
+        expandedFolders.insert(norm);
     rebuildLibraryRows(true);
+    return true;
+}
+
+bool PlayBrowserPanel::toggleFavoriteFolderExpanded(const juce::String& folderPath)
+{
+    if (folderPath.isEmpty() || folderPath == "__starred__") return false;
+    const auto norm = pathrelocation::toNative(pathrelocation::trimTrailingSeparators(folderPath));
+    const auto* kids = findFolderChildren(norm);
+    if (kids == nullptr || kids->empty()) return false;
+    if (expandedFavoriteFolders.count(norm) > 0)
+        expandedFavoriteFolders.erase(norm);
+    else
+        expandedFavoriteFolders.insert(norm);
+    rebuildFavoriteRows(true);
     return true;
 }
 
@@ -1011,19 +1386,11 @@ void PlayBrowserPanel::updateFilterChips()
         typeFilterBtn.setToggleState(true, juce::dontSendNotification);
     }
 
-    if (selectedCategories.isEmpty())
-    {
-        categoryFilterBtn.setButtonText("Cat");
-        categoryFilterBtn.setToggleState(false, juce::dontSendNotification);
-    }
-    else
-    {
-        juce::String lbl = selectedCategoryLabel.isNotEmpty()
-            ? selectedCategoryLabel : selectedCategories[0];
-        if (lbl.length() > 10) lbl = lbl.substring(0, 9) + juce::String::fromUTF8("\xe2\x80\xa6");
-        categoryFilterBtn.setButtonText(lbl);
-        categoryFilterBtn.setToggleState(true, juce::dontSendNotification);
-    }
+    const bool optsNonDefault = ! filterOpts.hideEmpty || filterOpts.hideDuplicates
+                               || ! filterOpts.mergeStereoPairs || ! filterOpts.showLoops
+                               || ! filterOpts.showOneShots;
+    showFilterBtn.setButtonText("Show");
+    showFilterBtn.setToggleState(optsNonDefault, juce::dontSendNotification);
 }
 
 void PlayBrowserPanel::openTagsPopover()
@@ -1057,21 +1424,61 @@ void PlayBrowserPanel::openTypePopover()
     onShowPopover(std::move(content), typeFilterBtn.getScreenBounds(), 220, 300);
 }
 
-void PlayBrowserPanel::openCategoryPopover()
+void PlayBrowserPanel::openShowPopover()
 {
-    if (! hasUcsColumns || onShowPopover == nullptr) return;
-    auto content = std::make_unique<CategoryFilterPopover>(
-        selectedCategories,
-        [this](juce::StringArray ids, juce::String label)
+    if (onShowPopover == nullptr) return;
+    auto content = std::make_unique<ShowFilterPopover>(
+        filterOpts,
+        [this](const FilterOptions& nextOpts)
         {
-            selectedCategories = std::move(ids);
-            selectedCategoryLabel = std::move(label);
+            filterOpts = nextOpts;
             updateFilterChips();
-            if (onFilterChanged != nullptr) onFilterChanged();
+            if (onFilterOptionsChanged != nullptr) onFilterOptionsChanged(filterOpts);
             runQuery();
+        });
+    onShowPopover(std::move(content), showFilterBtn.getScreenBounds(), 236, 182);
+}
+
+void PlayBrowserPanel::openFileLimitPopover()
+{
+    openFileLimitPopoverAt(filesList.localAreaToGlobal(filesList.headerCountBounds()));
+}
+
+void PlayBrowserPanel::openFileLimitPopoverAt(juce::Rectangle<int> screenAnchor)
+{
+    if (onShowPopover == nullptr) return;
+    auto content = std::make_unique<FileLimitPopover>(
+        maxDisplayFiles,
+        [this](int nextLimit)
+        {
+            setFileLimit(nextLimit);
+            if (onFileLimitChanged != nullptr) onFileLimitChanged(maxDisplayFiles);
             if (onDismissPopover != nullptr) onDismissPopover();
         });
-    onShowPopover(std::move(content), categoryFilterBtn.getScreenBounds(), 260, 340);
+    onShowPopover(std::move(content), screenAnchor, 148, 170);
+}
+
+void PlayBrowserPanel::updateFilesHeaderCount()
+{
+    const auto limitText = maxDisplayFiles <= 0
+        ? juce::String::fromUTF8("\xe2\x88\x9e")
+        : juce::String(maxDisplayFiles);
+    filesList.setHeaderCountText(juce::String(filesList.rowCount()) + " / " + limitText);
+    filesList.setTooltip("Click the file count to change display limit (100 / 500 / 1000 / 5000 / All)");
+}
+
+void PlayBrowserPanel::setFileLimit(int limit)
+{
+    const int sanitised = (limit <= 0) ? 0
+        : ((limit == 100 || limit == 500 || limit == 1000 || limit == 5000) ? limit : 500);
+    if (maxDisplayFiles == sanitised)
+    {
+        updateFilesHeaderCount();
+        return;
+    }
+    maxDisplayFiles = sanitised;
+    updateFilesHeaderCount();
+    runQuery();
 }
 
 void PlayBrowserPanel::runQuery()
@@ -1085,13 +1492,16 @@ void PlayBrowserPanel::runQuery()
     req.filter.includeTags = selectedTagIds;
     if (selectedType.isNotEmpty())
         req.filter.types = { selectedType };
-    if (hasUcsColumns && ! selectedCategories.isEmpty())
-        req.filter.categories.assign(selectedCategories.begin(), selectedCategories.end());
-    req.filter.hideEmpty = true;
+    req.filter.hideEmpty = filterOpts.hideEmpty;
+    req.filter.hideDuplicates = filterOpts.hideDuplicates;
+    req.filter.mergeStereoPairs = filterOpts.mergeStereoPairs;
+    req.filter.showLoops = filterOpts.showLoops;
+    req.filter.showOneShots = filterOpts.showOneShots;
     req.filter.sort = LibrarySort::Name;
     req.filter.ascending = true;
-    req.includeUcs = hasUcsColumns;
-    req.pageSize = 500;
+    req.includeUcs = false;
+    req.includeRowMeta = false;
+    req.pageSize = (maxDisplayFiles <= 0) ? -1 : maxDisplayFiles;
     req.pageOffset = 0;
 
     queryRunner->request(std::move(req), [this](LibraryQueryResult res)
@@ -1104,24 +1514,97 @@ void PlayBrowserPanel::runQuery()
         if (! res.allTags.empty())
             cachedTags = res.allTags;
 
+        std::set<int64_t> hiddenRightIds;
+        std::set<int64_t> foldedLeftIds;
+        if (filterOpts.mergeStereoPairs)
+        {
+            struct PairCandidate
+            {
+                int64_t id = 0;
+                int side = 0;
+                juce::String baseLower;
+                juce::String seqPrefixLower;
+                int seqNumber = -1;
+                double duration = 0.0;
+                bool paired = false;
+            };
+            std::map<juce::String, std::vector<PairCandidate>> groups;
+            for (const auto& s : res.pageSamples)
+            {
+                if (res.stereoPairs.count(s.id) > 0) continue;
+                if (s.numChannels != 1 || s.duration <= 0.0 || s.sampleRate <= 0.0) continue;
+                if (s.containerPath.isNotEmpty()) continue;
+                const auto parsed = parseStereoName(s.fileName);
+                if (parsed.side == 0 || parsed.base.isEmpty()) continue;
+                const auto folder = juce::File(s.filePath).getParentDirectory().getFullPathName().toLowerCase();
+                const auto ext = s.fileName.fromLastOccurrenceOf(".", true, false).toLowerCase();
+                const auto groupKey = folder + "\n" + ext + "\n" + juce::String(juce::roundToInt(s.sampleRate));
+                groups[groupKey].push_back({ s.id, parsed.side, parsed.base.toLowerCase(),
+                                             parsed.seqPrefix.toLowerCase(), parsed.seqNumber, s.duration, false });
+            }
+            for (auto& [key, group] : groups)
+            {
+                if (group.size() < 2) continue;
+                // Pass 1: exact same base (O(N log N) via map)
+                std::multimap<juce::String, size_t> rightByBase;
+                for (size_t j = 0; j < group.size(); ++j)
+                    if (group[j].side == 1)
+                        rightByBase.emplace(group[j].baseLower, j);
+                for (size_t i = 0; i < group.size(); ++i)
+                {
+                    if (group[i].paired || group[i].side != -1) continue;
+                    auto range = rightByBase.equal_range(group[i].baseLower);
+                    for (auto it = range.first; it != range.second; ++it)
+                    {
+                        const size_t j = it->second;
+                        if (group[j].paired) continue;
+                        if (std::abs(group[i].duration - group[j].duration) >= 0.001) continue;
+                        group[i].paired = true;
+                        group[j].paired = true;
+                        foldedLeftIds.insert(group[i].id);
+                        hiddenRightIds.insert(group[j].id);
+                        break;
+                    }
+                }
+                // Pass 2: consecutive numbered mono stems (e.g. "80 3312 04L.wav" / "80 3312 05R.wav")
+                std::multimap<std::pair<juce::String, int>, size_t> rightBySeq;
+                for (size_t j = 0; j < group.size(); ++j)
+                    if (! group[j].paired && group[j].side == 1 && group[j].seqNumber >= 0)
+                        rightBySeq.emplace(std::make_pair(group[j].seqPrefixLower, group[j].seqNumber), j);
+                for (size_t i = 0; i < group.size(); ++i)
+                {
+                    if (group[i].paired || group[i].side != -1 || group[i].seqNumber < 0) continue;
+                    auto range = rightBySeq.equal_range(std::make_pair(group[i].seqPrefixLower, group[i].seqNumber + 1));
+                    for (auto it = range.first; it != range.second; ++it)
+                    {
+                        const size_t j = it->second;
+                        if (group[j].paired) continue;
+                        if (std::abs(group[i].duration - group[j].duration) >= 0.001) continue;
+                        group[i].paired = true;
+                        group[j].paired = true;
+                        foldedLeftIds.insert(group[i].id);
+                        hiddenRightIds.insert(group[j].id);
+                        break;
+                    }
+                }
+            }
+        }
+
         std::vector<ListRow> rows;
         rows.reserve(res.pageSamples.size());
         int sel = -1;
         for (size_t i = 0; i < res.pageSamples.size(); ++i)
         {
             const auto& s = res.pageSamples[i];
-            if (s.filePath == selectedFilePath) sel = (int) i;
+            if (hiddenRightIds.count(s.id) > 0) continue;
+            if (s.filePath == selectedFilePath) sel = (int) rows.size();
             juce::String badge = s.format;
-            if (auto it = res.smartDisplays.find(s.id); it != res.smartDisplays.end())
-            {
-                if (it->second.hasPitch && it->second.pitchMidi >= 0)
-                    badge = midiNoteName(it->second.pitchMidi);
-                else if (it->second.hasBpm && it->second.bpm > 0.0)
-                    badge = juce::String(juce::roundToInt(it->second.bpm));
-            }
+            if (filterOpts.mergeStereoPairs && (res.stereoPairs.count(s.id) > 0 || foldedLeftIds.count(s.id) > 0))
+                badge = "L+R";
             rows.push_back({ s.fileName, badge, s.filePath, s.starred });
         }
         filesList.setRows(std::move(rows), sel);
+        updateFilesHeaderCount();
         statusText = juce::String(res.catalogCount) + " samples in view";
     });
 }
@@ -1185,6 +1668,27 @@ void PlayBrowserPanel::setFilters(const juce::String& folder, const juce::String
     runQuery();
 }
 
+void PlayBrowserPanel::filterByTag(int64_t tagId)
+{
+    if (tagId <= 0) return;
+    activeFolder.clear();
+    activeFromFavorites = false;
+    starredOnly = false;
+    selectedType.clear();
+    selectedCategories.clear();
+    selectedCategoryLabel.clear();
+    selectedTagIds = { tagId };
+    starFilterBtn.setToggleState(false, juce::dontSendNotification);
+    searchField.setText({}, juce::dontSendNotification);
+    updateSearchClearVisibility();
+    favoritesList.setSelectedIndex(-1);
+    if (librariesList.rowCount() > 0)
+        librariesList.setSelectedIndex(0);
+    updateFilterChips();
+    if (onFilterChanged != nullptr) onFilterChanged();
+    runQuery();
+}
+
 void PlayBrowserPanel::updateSearchClearVisibility()
 {
     const bool hasText = searchField.getText().isNotEmpty();
@@ -1200,6 +1704,27 @@ void PlayBrowserPanel::populateFilesForTest(const std::vector<std::pair<juce::St
     for (const auto& [name, badge] : items)
         rows.push_back({ name, badge, {}, false });
     filesList.setRows(std::move(rows), -1);
+    updateFilesHeaderCount();
+}
+
+void PlayBrowserPanel::setFilterOptions(const FilterOptions& opts)
+{
+    filterOpts = opts;
+    updateFilterChips();
+    runQuery();
+}
+
+void PlayBrowserPanel::setSectionCollapsed(bool libCollapsed, bool favCollapsed)
+{
+    librariesList.setCollapsed(libCollapsed);
+    favoritesList.setCollapsed(favCollapsed);
+    resized();
+    repaint();
+}
+
+void PlayBrowserPanel::setSearchSyntaxHelpVisible(bool visible)
+{
+    searchField.setSyntaxHelpVisible(visible);
 }
 
 void PlayBrowserPanel::setSplitterFractions(float libFrac, float favFrac)
@@ -1249,19 +1774,60 @@ void PlayBrowserPanel::resized()
     chipRow.removeFromLeft(gap);
     typeFilterBtn.setBounds(chipRow.removeFromLeft(cw));
     chipRow.removeFromLeft(gap);
-    categoryFilterBtn.setBounds(chipRow);
+    showFilterBtn.setBounds(chipRow);
 
     area.removeFromTop(8);
-    const int availH = juce::jmax(kMinLibH + kMinFavH + kMinFilesH, area.getHeight() - kSplitterH * 2);
-    int libH = juce::jlimit(kMinLibH, juce::jmax(kMinLibH, availH - kMinFavH - kMinFilesH),
-                            juce::roundToInt(libFraction * (float) availH));
-    int favH = juce::jlimit(kMinFavH, juce::jmax(kMinFavH, availH - libH - kMinFilesH),
-                            juce::roundToInt(favFraction * (float) availH));
+    const bool libCol = librariesList.isCollapsed();
+    const bool favCol = favoritesList.isCollapsed();
+    const int gap1 = libCol ? 4 : kSplitterH;
+    const int gap2 = favCol ? 4 : kSplitterH;
+    const int collapsedH = SectionList::headerHeightPx;
+
+    int libH = collapsedH;
+    int favH = collapsedH;
+    const int availH = juce::jmax(1, area.getHeight() - gap1 - gap2);
+
+    if (! libCol && ! favCol)
+    {
+        const int workH = juce::jmax(kMinLibH + kMinFavH + kMinFilesH, availH);
+        libH = juce::jlimit(kMinLibH, juce::jmax(kMinLibH, workH - kMinFavH - kMinFilesH),
+                            juce::roundToInt(libFraction * (float) workH));
+        favH = juce::jlimit(kMinFavH, juce::jmax(kMinFavH, workH - libH - kMinFilesH),
+                            juce::roundToInt(favFraction * (float) workH));
+    }
+    else if (! libCol && favCol)
+    {
+        const int maxLib = juce::jmax(kMinLibH, availH - collapsedH - kMinFilesH);
+        libH = juce::jlimit(kMinLibH, maxLib, juce::roundToInt(libFraction * (float) availH));
+        favH = collapsedH;
+    }
+    else if (libCol && ! favCol)
+    {
+        libH = collapsedH;
+        const int maxFav = juce::jmax(kMinFavH, availH - collapsedH - kMinFilesH);
+        favH = juce::jlimit(kMinFavH, maxFav, juce::roundToInt(favFraction * (float) availH));
+    }
 
     librariesList.setBounds(area.removeFromTop(libH));
-    splitter1Rect = area.removeFromTop(kSplitterH);
+    if (libCol)
+    {
+        splitter1Rect = {};
+        area.removeFromTop(gap1);
+    }
+    else
+    {
+        splitter1Rect = area.removeFromTop(gap1);
+    }
     favoritesList.setBounds(area.removeFromTop(favH));
-    splitter2Rect = area.removeFromTop(kSplitterH);
+    if (favCol)
+    {
+        splitter2Rect = {};
+        area.removeFromTop(gap2);
+    }
+    else
+    {
+        splitter2Rect = area.removeFromTop(gap2);
+    }
     filesList.setBounds(area);
 }
 
@@ -1306,22 +1872,35 @@ void PlayBrowserPanel::mouseDrag(const juce::MouseEvent& e)
 {
     if (draggingSplitter == 0) return;
     const int dy = e.y - dragStartY;
+    const bool libCol = librariesList.isCollapsed();
+    const bool favCol = favoritesList.isCollapsed();
     int libH = dragStartLibH;
     int favH = dragStartFavH;
-    if (draggingSplitter == 1)
+    if (draggingSplitter == 1 && ! libCol)
     {
-        const int maxLib = juce::jmax(kMinLibH, dragStartLibH + dragStartFavH - kMinFavH);
-        libH = juce::jlimit(kMinLibH, maxLib, dragStartLibH + dy);
-        favH = (dragStartLibH + dragStartFavH) - libH;
+        if (favCol)
+        {
+            const int maxLib = juce::jmax(kMinLibH, dragAvailH - SectionList::headerHeightPx - kMinFilesH);
+            libH = juce::jlimit(kMinLibH, maxLib, dragStartLibH + dy);
+            libFraction = std::clamp((float) libH / (float) dragAvailH, 0.10f, 0.70f);
+        }
+        else
+        {
+            const int maxLib = juce::jmax(kMinLibH, dragStartLibH + dragStartFavH - kMinFavH);
+            libH = juce::jlimit(kMinLibH, maxLib, dragStartLibH + dy);
+            favH = (dragStartLibH + dragStartFavH) - libH;
+            libFraction = std::clamp((float) libH / (float) dragAvailH, 0.10f, 0.70f);
+            favFraction = std::clamp((float) favH / (float) dragAvailH, 0.10f, 0.70f);
+        }
     }
-    else if (draggingSplitter == 2)
+    else if (draggingSplitter == 2 && ! favCol)
     {
         const int maxFav = juce::jmax(kMinFavH, dragAvailH - libH - kMinFilesH);
         favH = juce::jlimit(kMinFavH, maxFav, dragStartFavH + dy);
+        favFraction = std::clamp((float) favH / (float) dragAvailH, 0.10f, 0.70f);
     }
-    libFraction = std::clamp((float) libH / (float) dragAvailH, 0.10f, 0.70f);
-    favFraction = std::clamp((float) favH / (float) dragAvailH, 0.10f, 0.70f);
-    if (onLayoutChanged != nullptr) onLayoutChanged(libFraction, favFraction);
+    if (onLayoutChanged != nullptr)
+        onLayoutChanged(libFraction, favFraction, libCol, favCol);
     resized();
     repaint();
 }

@@ -10,7 +10,8 @@ namespace sonicator::play {
 // - Instrument mode: Programs & Samples/Zones selector (SF2/KRZ/EXS/SFZ/NKI/AKP/SXT/XPM).
 // - Tracker mode: Embedded sample slots selector.
 // - Single sample mode: Catalog metadata (Key/Pitch/BPM/Type) + live MIDI expression meters.
-class PlayContextPanel final : public juce::Component
+class PlayContextPanel final : public juce::Component,
+                               public juce::SettableTooltipClient
 {
 public:
     PlayContextPanel();
@@ -21,6 +22,9 @@ public:
     std::function<void(int programIndex)> onSelectProgram;
     std::function<void(int sampleIndex)> onSelectInstrumentSample;
     std::function<void(int slotIndex)> onSelectTrackerSlot;
+    std::function<void(int64_t tagId)> onTagClicked;
+
+    juce::Rectangle<float> tagPillBoundsForTest() const noexcept { return tagPillRect; }
 
     void paint(juce::Graphics&) override;
     void resized() override;
@@ -42,7 +46,9 @@ private:
     bool hasScrollbar() const noexcept;
     juce::Rectangle<int> scrollbarLaneRect() const noexcept;
     juce::Rectangle<float> scrollbarThumbRect() const noexcept;
-    void paintExpressionAndMeta(juce::Graphics&, juce::Rectangle<float>);
+    void paintExpressionCard(juce::Graphics&, juce::Rectangle<float>);
+    void paintSampleInfoCard(juce::Graphics&, juce::Rectangle<float>);
+    void updateInfoTooltip();
 
     std::shared_ptr<const LoadedPlayAsset> asset;
     PlayTelemetrySnapshot telemetry;
@@ -57,6 +63,9 @@ private:
     static constexpr int rowH = 24;
     static constexpr int scrollbarLaneW = 12;
     juce::Rectangle<int> samplesTabRect, programsTabRect;
+    juce::Rectangle<float> tagPillRect;
+    int64_t tagPillId = 0;
+    bool tagPillHovered = false;
 };
 
 } // namespace sonicator::play

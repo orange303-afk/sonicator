@@ -1,5 +1,6 @@
 #pragma once
 #include "PlayEq.h"
+#include "PlayStereoWidener.h"
 #include "PlayTptFilter.h"
 #include "PlayTypes.h"
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -33,7 +34,15 @@ public:
     void queueUiNoteOff(int note) noexcept;
     void queueAllNotesOff() noexcept;
 
-    void setRandomSeed(uint32_t seed) noexcept { rngState = seed != 0 ? seed : 0x6d2b79f5u; }
+    void setRandomSeed(uint32_t seed) noexcept
+    {
+        rngState = seed != 0 ? seed : 0x6d2b79f5u;
+        shRngState = (seed ^ 0x9e3779b9u) != 0 ? (seed ^ 0x9e3779b9u) : 0x9e3779b9u;
+    }
+
+    // Lock-free A440 reference tone toggle (mixed smoothly post-master gain).
+    void setRefToneEnabled(bool on) noexcept { refToneEnabled.store(on, std::memory_order_release); }
+    bool isRefToneEnabled() const noexcept { return refToneEnabled.load(std::memory_order_acquire); }
 
     // Audio-thread entry point. Zero allocations, zero locks, zero file/SQLite access.
     void processBlock(juce::AudioBuffer<float>& output,
@@ -118,6 +127,30 @@ private:
         double modPhase = 0.0;
         bool chokeFade = false;
 
+        // Per-voice modulator & matrix state
+        float randUnipolar = 0.0f;
+        float randBipolar = 0.0f;
+        double lfo1Phase = 0.0;
+        double lfo2Phase = 0.0;
+        double shPhase = 0.0;
+        float shHeld = 0.0f;
+        float shSlewed = 0.0f;
+
+        float modPitchSemis = 0.0f;
+        float modPan = 0.0f;
+        float modCutoffCents = 0.0f;
+        float modResonance = 0.0f;
+        float modLoopPos = 0.0f;
+        float modXfade = 0.0f;
+        float modVelGainAmt = 1.0f;
+        float modGainMult = 1.0f;
+        float modLfo1Speed = 0.0f;
+        float modLfo1Depth = 0.0f;
+        float modLfo2Speed = 0.0f;
+        float modLfo2Depth = 0.0f;
+        bool hasVoiceLfo1SpeedMod = false;
+        bool hasVoiceLfo2SpeedMod = false;
+
         PlayTptFilter filter;
     };
 
@@ -166,6 +199,7 @@ private:
     double outputRate = 44100.0;
     uint64_t ageCounter = 0;
     uint32_t rngState = 0x6d2b79f5u;
+    uint32_t shRngState = 0x9e3779b9u;
 
     float pitchBend = 0.0f;         // -1..+1
     float modWheel = 0.0f;          // 0..1
@@ -178,9 +212,24 @@ private:
     double startLfoPhase = 0.0;
     float lastModStartNorm = 0.0f;
 
+    // Global LFO 1 / LFO 2 / S&H modulator state (free-running unless Retrig is enabled)
+    double lfo1GlobalPhase = 0.0;
+    double lfo2GlobalPhase = 0.0;
+    double shGlobalPhase = 0.0;
+    float shGlobalHeld = 0.0f;
+    float shGlobalSlewed = 0.0f;
+    float lastLfo1Val = 0.0f;
+    float lastLfo2Val = 0.0f;
+    float lastShVal = 0.0f;
+
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothGain;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothPan;
     PlayEq eq;
+    PlayStereoWidener widener;
+
+    std::atomic<bool> refToneEnabled { false };
+    double refTonePhase = 0.0;
+    float refToneGain = 0.0f;
 
     // Lock-free telemetry atomics
     std::atomic<float> telPeakL { 0.0f };
@@ -196,10 +245,21 @@ private:
     std::atomic<int> telPlayheadCount { 0 };
     std::atomic<float> telModStartNorm { 0.0f };
     std::atomic<float> telLastTriggerStartNorm { -1.0f };
+    std::atomic<float> telLfo1Phase { 0.0f };
+    std::atomic<float> telLfo1Value { 0.0f };
+    std::atomic<float> telLfo2Phase { 0.0f };
+    std::atomic<float> telLfo2Value { 0.0f };
+    std::atomic<float> telShValue { 0.0f };
+    std::atomic<float> telHostBpm { 120.0f };
 
-    float computeStartModNorm(const PlayRuntimeParams& params, float velocity, float polyAt) const noexcept;
+    float computeStartModNorm(const PlayRuntimeParams& params, float velocity, float polyAt,
+                              float randUnipolar, bool includeRandom,
+                              bool* outUsedMatrixRandom = nullptr) const noexcept;
+    void advanceModulatorsGlobal(const PlayRuntimeParams& params, double dt) noexcept;
+    void evaluateVoiceModMatrix(Voice& v, const PlayRuntimeParams& params) const noexcept;
 
     float nextRandom01() noexcept;
+    float nextShRandomBipolar() noexcept;
     void pushMonoNote(int note) noexcept;
     void removeMonoNote(int note) noexcept;
     int allocateVoice() noexcept;

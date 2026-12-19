@@ -15,6 +15,8 @@ set(play_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlaySegmentedBar.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlayPopover.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlayEqPopover.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlayModPopover.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlayLfoPopover.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlayWaveformStage.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlayContextPanel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/PlayBrowserPanel.cpp"

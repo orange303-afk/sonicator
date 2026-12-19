@@ -32,7 +32,8 @@ public:
     bool load(const juce::File& file,
               PlayExtraState& outExtra,
               juce::AudioProcessorValueTreeState& apvts,
-              juce::String& error) const;
+              juce::String& error,
+              bool* hadModMatrix = nullptr) const;
 
     bool remove(const juce::File& file) const;
 

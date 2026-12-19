@@ -51,6 +51,14 @@ juce::MemoryBlock PlayExtraState::serialize(const PlayExtraState& extra,
     root.setAttribute("browserStarredOnly", extra.browserStarredOnly);
     root.setAttribute("browserLibFrac", (double) juce::jlimit(0.10f, 0.70f, extra.browserLibFrac));
     root.setAttribute("browserFavFrac", (double) juce::jlimit(0.10f, 0.70f, extra.browserFavFrac));
+    root.setAttribute("browserLibCollapsed", extra.browserLibCollapsed);
+    root.setAttribute("browserFavCollapsed", extra.browserFavCollapsed);
+    root.setAttribute("browserHideEmpty", extra.browserHideEmpty);
+    root.setAttribute("browserHideDuplicates", extra.browserHideDuplicates);
+    root.setAttribute("browserMergeStereoPairs", extra.browserMergeStereoPairs);
+    root.setAttribute("browserShowLoops", extra.browserShowLoops);
+    root.setAttribute("browserShowOneShots", extra.browserShowOneShots);
+    root.setAttribute("browserFileLimit", sanitiseFileLimit(extra.browserFileLimit));
     {
         juce::StringArray tagStrs;
         for (int64_t id : extra.browserTags) tagStrs.add(juce::String(id));
@@ -114,6 +122,14 @@ bool PlayExtraState::deserialize(const void* data, size_t size,
     parsed.browserStarredOnly = root->getBoolAttribute("browserStarredOnly", false);
     parsed.browserLibFrac = juce::jlimit(0.10f, 0.70f, (float) root->getDoubleAttribute("browserLibFrac", 0.28));
     parsed.browserFavFrac = juce::jlimit(0.10f, 0.70f, (float) root->getDoubleAttribute("browserFavFrac", 0.22));
+    parsed.browserLibCollapsed = root->getBoolAttribute("browserLibCollapsed", false);
+    parsed.browserFavCollapsed = root->getBoolAttribute("browserFavCollapsed", false);
+    parsed.browserHideEmpty = root->getBoolAttribute("browserHideEmpty", true);
+    parsed.browserHideDuplicates = root->getBoolAttribute("browserHideDuplicates", false);
+    parsed.browserMergeStereoPairs = root->getBoolAttribute("browserMergeStereoPairs", true);
+    parsed.browserShowLoops = root->getBoolAttribute("browserShowLoops", true);
+    parsed.browserShowOneShots = root->getBoolAttribute("browserShowOneShots", true);
+    parsed.browserFileLimit = sanitiseFileLimit(root->getIntAttribute("browserFileLimit", 500));
     {
         juce::StringArray tagTokens;
         tagTokens.addTokens(root->getStringAttribute("browserTags"), ",", "");

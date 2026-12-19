@@ -20,7 +20,7 @@ struct LibraryFilter
     std::vector<int64_t> includeTags;
     std::vector<int64_t> excludeTags;
     bool matchAnyTag = false, starredOnly = false, hideDuplicates = false, hideEmpty = false,
-         ignoreSymlinks = false;
+         ignoreSymlinks = false, mergeStereoPairs = true;
     // Confirmed program structure, which is independent of tempo: a loop without a known BPM is
     // still a loop. Both on shows every row, unclassified files included; asking for one category
     // shows only that category, and asking for neither leaves the rows that are neither.
@@ -53,7 +53,7 @@ struct LibraryFilter
     bool hasTextOrTagFilter() const
     {
         return text.isNotEmpty() || ! includeTags.empty() || ! excludeTags.empty()
-            || starredOnly || hideDuplicates || hideEmpty || ignoreSymlinks
+            || starredOnly || hideDuplicates || hideEmpty || ignoreSymlinks || ! mergeStereoPairs
             || ! showLoops || ! showOneShots || ! types.empty()
             || bpmMin > 0.0 || bpmMax > 0.0 || keyTonic >= 0 || keyMode.isNotEmpty()
             || ! categories.empty()

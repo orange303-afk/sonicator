@@ -559,7 +559,7 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
         }
     }
     if (! filter.showIgnored) appendIgnore(sql, ignored);
-    appendStereoVisibility(sql);
+    if (filter.mergeStereoPairs) appendStereoVisibility(sql);
     return sql;
 }
 }
@@ -1299,7 +1299,7 @@ LibraryPage SampleRepository::query(const LibraryFilter& filter, int limit, int 
             + " ORDER BY " + orderClause(filter) + " LIMIT ? OFFSET ?";
         detail::Statement s(db.handle, sql.toRawUTF8());
         const int next = bindFilter(s, parts);
-        s.integer(next, juce::jlimit(0, 50000, limit));
+        s.integer(next, limit < 0 ? -1 : juce::jlimit(0, 50000, limit));
         s.integer(next + 1, juce::jmax(0, offset));
         while (s.step()) result.samples.push_back(read(s));
     }

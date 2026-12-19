@@ -27,17 +27,29 @@ public:
     void pollParameterChanges();
     juce::String currentHoverHint() const;
     void setRootChipText(const juce::String& rootText);
+    void setRefToneEnabled(bool on);
+    bool isRefToneEnabled() const noexcept;
+    juce::Button& a440Button() noexcept;
+    juce::Rectangle<float> adsrBoundsForTest() const;
+    float visualGainScale() const noexcept;
     void resetZoom();
 
     double viewStartNorm() const noexcept { return viewStart; }
     double viewEndNorm() const noexcept { return viewEnd; }
     void setViewRange(double startNorm, double endNorm);
+    bool hasCustomRegionSelection() const noexcept { return hasCustomRegion && customSelEnd > customSelStart + 0.001; }
+    std::pair<double, double> customRegionNorm() const noexcept { return { customSelStart, customSelEnd }; }
+    std::pair<int, int> selectedSliceRange() const noexcept { return { selSliceFirst, selSliceLast }; }
+    bool hasMultiSliceSelection() const noexcept { return mode == PlayMode::Slice && selSliceFirst >= 0 && selSliceLast >= selSliceFirst; }
+    void clearDragSelection();
     ExportResult exportActiveSelectionToFolder(const juce::File& folder) const;
+    std::vector<ExportResult> exportActiveSelectionsToFolder(const juce::File& folder) const;
     void triggerExternalDragFrom(juce::Component* sourceComp);
 
     std::function<void()> onPrevSample;
     std::function<void()> onNextSample;
     std::function<void(juce::Rectangle<int>)> onRootChipClicked;
+    std::function<void(bool on)> onRefToneToggled;
     std::function<void()> onAutoResliceClicked;
     std::function<void(const EnvelopeCurve&)> onSingleEnvelopeChanged;
     std::function<void(int sliceIndex, const EnvelopeCurve&)> onSliceEnvelopeChanged;
@@ -46,6 +58,7 @@ public:
     std::function<void(const juce::File&)> onFileDropped;
     std::function<void(bool down)> onAuditionNote;
     std::function<void(const juce::File& exportedWav, juce::Component* sourceComp)> onExternalDragRequested;
+    std::function<void(const juce::StringArray& exportedWavs, juce::Component* sourceComp)> onExternalDragFilesRequested;
 
     void paint(juce::Graphics&) override;
     void resized() override;
@@ -103,6 +116,7 @@ private:
     juce::Rectangle<float> waveRect() const;
     juce::Rectangle<float> markerRailRect() const;
     juce::Rectangle<float> activeEnvelopeRect() const;
+    juce::Rectangle<float> adsrCurveRect(const juce::Rectangle<float>& waveR) const;
     EnvelopeCurve& editableCurve();
     const EnvelopeCurve& editableCurve() const;
 
@@ -144,14 +158,24 @@ private:
     double viewEnd = 1.0;
 
     juce::TextButton prevBtn, nextBtn;
+    class CheckPillButton;
+    std::unique_ptr<CheckPillButton> a440Btn;
     juce::TextButton rootBtn { juce::String::fromUTF8("C4 \xc2\xb7 Auto") };
     juce::TextButton zoomResetBtn { "1.0x" };
     juce::TextButton sliceAutoBtn { "Auto" };
-    juce::TextButton dragExportBtn { "Drag" };
 
     bool showSliceEnvelope = false;
     bool pendingSliceDrag = false;
     bool pendingSelectionDrag = false;
+    bool draggingRightSelection = false;
+    bool hasCustomRegion = false;
+    double customSelStart = 0.0;
+    double customSelEnd = 0.0;
+    double rightSelAnchorNorm = 0.0;
+    int selSliceAnchor = -1;
+    int selSliceFirst = -1;
+    int selSliceLast = -1;
+    bool hoverOverCustomSel = false;
     juce::Point<int> dragPressPos;
     bool externalDragLaunched = false;
 

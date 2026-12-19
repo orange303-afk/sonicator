@@ -106,6 +106,56 @@ uint64_t hashFloat(uint64_t h, float v) noexcept
 }
 } // namespace
 
+class PlayWaveformStage::CheckPillButton final : public juce::Button
+{
+public:
+    explicit CheckPillButton(const juce::String& text) : juce::Button(text)
+    {
+        setClickingTogglesState(true);
+        setWantsKeyboardFocus(false);
+        setMouseClickGrabsKeyboardFocus(false);
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override
+    {
+        const auto bounds = getLocalBounds().toFloat();
+        const bool on = getToggleState();
+        const auto fill = on
+            ? theme::accent.withAlpha(down ? 0.24f : (highlighted ? 0.20f : 0.14f))
+            : (down ? theme::selection : (highlighted ? theme::hover : theme::raised));
+        const auto border = on
+            ? theme::accent.withAlpha(0.75f)
+            : theme::line.brighter(theme::isDark ? 0.18f : -0.06f);
+        g.setColour(fill);
+        g.fillRoundedRectangle(bounds, bounds.getHeight() * 0.5f);
+        g.setColour(border);
+        g.drawRoundedRectangle(bounds.reduced(0.5f), bounds.getHeight() * 0.5f, 1.0f);
+
+        const auto box = juce::Rectangle<float>(bounds.getX() + 7.5f, bounds.getCentreY() - 6.0f, 12.0f, 12.0f);
+        g.setColour(on ? theme::accent : theme::table);
+        g.fillRoundedRectangle(box, 3.0f);
+        g.setColour(on ? theme::accent : theme::line.brighter(theme::isDark ? 0.28f : -0.10f));
+        g.drawRoundedRectangle(box.reduced(0.5f), 3.0f, 1.0f);
+        if (on)
+        {
+            juce::Path tick;
+            tick.startNewSubPath(box.getX() + 2.6f, box.getCentreY() + 0.2f);
+            tick.lineTo(box.getX() + 5.0f, box.getBottom() - 3.0f);
+            tick.lineTo(box.getRight() - 2.6f, box.getY() + 3.2f);
+            g.setColour(theme::isDark ? juce::Colour(0xff111318) : juce::Colours::white);
+            g.strokePath(tick, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        g.setFont(fonts::font(10.5f, fonts::Weight::semiBold));
+        g.setColour(on ? theme::text : theme::text.withAlpha(0.84f));
+        g.drawText(getButtonText(),
+                   juce::Rectangle<float>(box.getRight() + 5.0f, bounds.getY(),
+                                          bounds.getRight() - box.getRight() - 10.0f, bounds.getHeight()),
+                   juce::Justification::centredLeft, false);
+    }
+};
+
 PlayWaveformStage::PlayWaveformStage()
 {
     setRepaintsOnMouseActivity(true);
@@ -124,7 +174,7 @@ PlayWaveformStage::PlayWaveformStage()
     prevBtn.onClick = [this] { if (onPrevSample != nullptr) onPrevSample(); };
     nextBtn.onClick = [this] { if (onNextSample != nullptr) onNextSample(); };
 
-    for (auto* b : { &rootBtn, &zoomResetBtn, &sliceAutoBtn, &dragExportBtn })
+    for (auto* b : { &rootBtn, &zoomResetBtn, &sliceAutoBtn })
     {
         b->getProperties().set(studio::properties::chip, 2);
         b->setWantsKeyboardFocus(false);
@@ -133,11 +183,16 @@ PlayWaveformStage::PlayWaveformStage()
     }
     studio::setCompactChip(zoomResetBtn, true);
     studio::setCompactChip(sliceAutoBtn, true);
-    studio::setCompactChip(dragExportBtn, true);
-    dragExportBtn.setMouseCursor(juce::MouseCursor::DraggingHandCursor);
-    dragExportBtn.setTooltip("Drag into a DAW or another plugin to export the active selection or selected slice as WAV");
-    dragExportBtn.addMouseListener(this, false);
-    dragExportBtn.setVisible(false);
+    a440Btn = std::make_unique<CheckPillButton>("A440");
+    a440Btn->setTooltip("Toggle A440 reference tone for tuning by ear");
+    a440Btn->setVisible(true);
+    a440Btn->onClick = [this]
+    {
+        if (onRefToneToggled != nullptr)
+            onRefToneToggled(a440Btn->getToggleState());
+    };
+    addChildComponent(*a440Btn);
+
     rootBtn.setTooltip("Root MIDI note (click to override auto-detected pitch)");
     zoomResetBtn.setTooltip("Reset waveform zoom to full sample");
     sliceAutoBtn.setTooltip("Re-detect transient slices using current sensitivity");
@@ -147,10 +202,7 @@ PlayWaveformStage::PlayWaveformStage()
     sliceAutoBtn.onClick = [this] { if (onAutoResliceClicked != nullptr) onAutoResliceClicked(); };
 }
 
-PlayWaveformStage::~PlayWaveformStage()
-{
-    dragExportBtn.removeMouseListener(this);
-}
+PlayWaveformStage::~PlayWaveformStage() = default;
 
 void PlayWaveformStage::bindParams(juce::AudioProcessorValueTreeState* apvts)
 {
@@ -168,10 +220,19 @@ void PlayWaveformStage::pollParameterChanges()
         return p != nullptr ? p->load(std::memory_order_relaxed) : 0.0f;
     };
     uint64_t h = 1469598103934665603ULL;
+    h = hashFloat(h, load(params::volumeDb));
     h = hashFloat(h, load(params::startPos));
     h = hashFloat(h, load(params::endPos));
     h = hashFloat(h, load(params::startRand));
+    h = hashFloat(h, load(params::oneshotFadeIn));
+    h = hashFloat(h, load(params::oneshotFadeOut));
     h = hashFloat(h, load(params::startModDepth));
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        h = hashFloat(h, load(params::modSlotSrc[(size_t) i]));
+        h = hashFloat(h, load(params::modSlotDst[(size_t) i]));
+        h = hashFloat(h, load(params::modSlotAmt[(size_t) i]));
+    }
     h = hashFloat(h, load(params::loopStart));
     h = hashFloat(h, load(params::loopEnd));
     h = hashFloat(h, load(params::loopCrossfade));
@@ -211,13 +272,15 @@ juce::String PlayWaveformStage::currentHoverHint() const
         case DragTarget::SliceMarker: return "Drag slice boundary | Double-click marker to remove slice";
         default: break;
     }
+    if (hoverOverCustomSel)
+        return "Drag highlighted selection into DAW (right-click to clear)";
     if (hoveredNodeIndex >= 0)
         return "Drag envelope node | Double-click node to remove";
     if (mode == PlayMode::Slice)
-        return "Dbl-click wave to add slice | Dbl-click line to remove | Drag slice body or Drag chip to DAW";
+        return "Dbl-click wave/line edits slices | Right-drag to select multiple slices & drag to DAW";
     if (mode == PlayMode::Loop)
-        return "Drag inside loop to move it | Wheel zooms at cursor | Middle-drag pans | Drag chip exports loop WAV";
-    return "Wheel zooms at cursor | Middle-drag pans | Drag ADSR nodes | Ctrl+Drag or Drag chip exports WAV";
+        return "Drag inside loop to move | Wheel zooms | Right-drag region & drag highlight to DAW";
+    return "Wheel zooms | Middle-drag pans | Drag ADSR | Right-drag region & drag highlight to DAW";
 }
 
 void PlayWaveformStage::setAsset(std::shared_ptr<const LoadedPlayAsset> next)
@@ -228,9 +291,11 @@ void PlayWaveformStage::setAsset(std::shared_ptr<const LoadedPlayAsset> next)
             && (asset->file != next->file || asset->subProgramIndex != next->subProgramIndex
                 || asset->selectedSourceIndex != next->selectedSourceIndex));
     asset = std::move(next);
-    dragExportBtn.setVisible(asset != nullptr && asset->primaryAudio != nullptr);
     if (newFile)
+    {
+        clearDragSelection();
         resetZoom();
+    }
     resized();
     repaint();
 }
@@ -249,9 +314,24 @@ void PlayWaveformStage::setShowSliceEnvelope(bool show)
 void PlayWaveformStage::setMode(PlayMode m)
 {
     mode = m;
+    clearDragSelection();
+    if (a440Btn != nullptr) a440Btn->setVisible(mode != PlayMode::Slice);
     rootBtn.setVisible(mode != PlayMode::Slice);
     sliceAutoBtn.setVisible(mode == PlayMode::Slice);
     resized();
+    repaint();
+}
+
+void PlayWaveformStage::clearDragSelection()
+{
+    hasCustomRegion = false;
+    customSelStart = 0.0;
+    customSelEnd = 0.0;
+    draggingRightSelection = false;
+    selSliceAnchor = -1;
+    selSliceFirst = -1;
+    selSliceLast = -1;
+    hoverOverCustomSel = false;
     repaint();
 }
 
@@ -286,6 +366,53 @@ void PlayWaveformStage::setRootChipText(const juce::String& rootText)
 {
     rootChipText = rootText;
     rootBtn.setButtonText(rootChipText);
+}
+
+void PlayWaveformStage::setRefToneEnabled(bool on)
+{
+    if (a440Btn != nullptr)
+        a440Btn->setToggleState(on, juce::dontSendNotification);
+}
+
+bool PlayWaveformStage::isRefToneEnabled() const noexcept
+{
+    return a440Btn != nullptr && a440Btn->getToggleState();
+}
+
+juce::Button& PlayWaveformStage::a440Button() noexcept
+{
+    return *a440Btn;
+}
+
+juce::Rectangle<float> PlayWaveformStage::adsrCurveRect(const juce::Rectangle<float>& waveR) const
+{
+    const auto base = waveR.withTrimmedTop(kRailH + 6.0f).withTrimmedBottom(6.0f).reduced(12.0f, 10.0f);
+    if (mode == PlayMode::Oneshot && state != nullptr)
+    {
+        const float sNorm = std::clamp(state->getRawParameterValue(params::startPos)->load(), 0.0f, 0.95f);
+        const float eNorm = std::clamp(std::max(sNorm + 0.01f, state->getRawParameterValue(params::endPos)->load()), 0.05f, 1.0f);
+        const float sx = normToX(sNorm, waveR);
+        const float ex = normToX(eNorm, waveR);
+        const float leftX = std::clamp(sx, base.getX(), std::max(base.getX(), base.getRight() - 44.0f));
+        const float rightX = std::clamp(ex, std::min(base.getRight(), leftX + 44.0f), base.getRight());
+        return { leftX, base.getY(), std::max(40.0f, rightX - leftX), base.getHeight() };
+    }
+    return base;
+}
+
+juce::Rectangle<float> PlayWaveformStage::adsrBoundsForTest() const
+{
+    return adsrCurveRect(waveRect());
+}
+
+float PlayWaveformStage::visualGainScale() const noexcept
+{
+    if (state == nullptr) return 1.0f;
+    const auto* p = state->getRawParameterValue(params::volumeDb);
+    if (p == nullptr) return 1.0f;
+    const float db = p->load(std::memory_order_relaxed);
+    if (db <= -47.9f) return 0.0f;
+    return std::clamp(std::pow(10.0f, db / 20.0f), 0.0f, 4.0f);
 }
 
 void PlayWaveformStage::resetZoom()
@@ -374,7 +501,13 @@ ExportResult PlayWaveformStage::exportActiveSelectionToFolder(const juce::File& 
     double endSec = totalSec;
     juce::String stem = asset->displayName.isNotEmpty() ? asset->displayName : "sample";
 
-    if (mode == PlayMode::Oneshot && state != nullptr)
+    if (hasCustomRegionSelection())
+    {
+        startSec = std::clamp(customSelStart, 0.0, 1.0) * totalSec;
+        endSec = std::clamp(customSelEnd, 0.0, 1.0) * totalSec;
+        stem << "_sel";
+    }
+    else if (mode == PlayMode::Oneshot && state != nullptr)
     {
         const float sNorm = state->getRawParameterValue(params::startPos)->load();
         const float eNorm = std::max(sNorm + 0.005f, state->getRawParameterValue(params::endPos)->load());
@@ -408,20 +541,56 @@ ExportResult PlayWaveformStage::exportActiveSelectionToFolder(const juce::File& 
     return AudioExporter().exportSampleSelection(audio, stem, startSec, endSec, folder);
 }
 
+std::vector<ExportResult> PlayWaveformStage::exportActiveSelectionsToFolder(const juce::File& folder) const
+{
+    std::vector<ExportResult> results;
+    if (asset == nullptr || asset->primaryAudio == nullptr || asset->primaryAudio->frames <= 0)
+        return results;
+    if (hasMultiSliceSelection() && ! slices.empty())
+    {
+        const auto& audio = *asset->primaryAudio;
+        const double sr = std::max(1.0, (double) audio.sampleRate);
+        const int lo = juce::jlimit(0, (int) slices.size() - 1, selSliceFirst);
+        const int hi = juce::jlimit(lo, (int) slices.size() - 1, selSliceLast);
+        const juce::String baseStem = asset->displayName.isNotEmpty() ? asset->displayName : "sample";
+        AudioExporter exporter;
+        for (int idx = lo; idx <= hi; ++idx)
+        {
+            const auto& sl = slices[(size_t) idx];
+            const double startSec = (double) sl.startFrame / sr;
+            const double endSec = (double) std::max(sl.startFrame + 1, sl.endFrame) / sr;
+            if (endSec <= startSec) continue;
+            const juce::String stem = baseStem + "_s" + juce::String(idx + 1).paddedLeft('0', 2);
+            results.push_back(exporter.exportSampleSelection(audio, stem, startSec, endSec, folder));
+        }
+        return results;
+    }
+    results.push_back(exportActiveSelectionToFolder(folder));
+    return results;
+}
+
 void PlayWaveformStage::triggerExternalDragFrom(juce::Component* sourceComp)
 {
     const auto dragDir = AudioExporter::defaultExportFolder().getChildFile("drag/play");
-    const auto res = exportActiveSelectionToFolder(dragDir);
-    if (! res.success || ! res.file.existsAsFile()) return;
-    if (onExternalDragRequested != nullptr)
+    const auto results = exportActiveSelectionsToFolder(dragDir);
+    juce::StringArray files;
+    for (const auto& res : results)
+        if (res.success && res.file.existsAsFile())
+            files.add(res.file.getFullPathName());
+    if (files.isEmpty()) return;
+
+    auto* src = sourceComp != nullptr ? sourceComp : this;
+    if (onExternalDragFilesRequested != nullptr)
     {
-        onExternalDragRequested(res.file, sourceComp != nullptr ? sourceComp : this);
+        onExternalDragFilesRequested(files, src);
         return;
     }
-    juce::StringArray files;
-    files.add(res.file.getFullPathName());
-    juce::DragAndDropContainer::performExternalDragDropOfFiles(
-        files, false, sourceComp != nullptr ? sourceComp : this);
+    if (files.size() == 1 && onExternalDragRequested != nullptr)
+    {
+        onExternalDragRequested(juce::File(files[0]), src);
+        return;
+    }
+    juce::DragAndDropContainer::performExternalDragDropOfFiles(files, false, src);
 }
 
 juce::Rectangle<float> PlayWaveformStage::waveRect() const
@@ -478,6 +647,11 @@ void PlayWaveformStage::resized()
         rootBtn.setBounds(rx - 90, cy, 90, 26);
         rx -= 96;
     }
+    if (a440Btn != nullptr && a440Btn->isVisible())
+    {
+        a440Btn->setBounds(rx - 64, cy, 64, 26);
+        rx -= 70;
+    }
     if (sliceAutoBtn.isVisible())
     {
         sliceAutoBtn.setBounds(rx - 52, cy, 52, 26);
@@ -486,11 +660,6 @@ void PlayWaveformStage::resized()
     if (zoomResetBtn.isVisible())
     {
         zoomResetBtn.setBounds(rx - 48, cy, 48, 26);
-        rx -= 54;
-    }
-    if (dragExportBtn.isVisible())
-    {
-        dragExportBtn.setBounds(rx - 48, cy, 48, 26);
     }
 }
 
@@ -509,9 +678,9 @@ void PlayWaveformStage::paint(juce::Graphics& g)
     // Right limit for title & badges
     int rightLimit = getWidth() - 14;
     if (zoomResetBtn.isVisible()) rightLimit = juce::jmin(rightLimit, zoomResetBtn.getX() - 10);
-    if (dragExportBtn.isVisible()) rightLimit = juce::jmin(rightLimit, dragExportBtn.getX() - 10);
     if (sliceAutoBtn.isVisible()) rightLimit = juce::jmin(rightLimit, sliceAutoBtn.getX() - 10);
     if (rootBtn.isVisible()) rightLimit = juce::jmin(rightLimit, rootBtn.getX() - 10);
+    if (a440Btn != nullptr && a440Btn->isVisible()) rightLimit = juce::jmin(rightLimit, a440Btn->getX() - 10);
 
     // Subtle slice count badge in Slice mode
     if (mode == PlayMode::Slice && ! slices.empty())
@@ -616,6 +785,19 @@ void PlayWaveformStage::paint(juce::Graphics& g)
         const float eNorm = std::max(sNorm + 0.01f, state->getRawParameterValue(params::endPos)->load());
         const float randNorm = state->getRawParameterValue(params::startRand)->load();
         const float modDepth = state->getRawParameterValue(params::startModDepth)->load();
+        bool hasMatrixStartMod = false;
+        for (int mi = 0; mi < maxModSlots; ++mi)
+        {
+            const auto ms = (ModSource) std::lround(state->getRawParameterValue(params::modSlotSrc[(size_t) mi])->load());
+            const auto md = (ModTarget) std::lround(state->getRawParameterValue(params::modSlotDst[(size_t) mi])->load());
+            const float ma = state->getRawParameterValue(params::modSlotAmt[(size_t) mi])->load();
+            if (md == ModTarget::SampleStart && ms != ModSource::Off && std::abs(ma) > 0.005f)
+            {
+                hasMatrixStartMod = true;
+                break;
+            }
+        }
+        const bool startModActive = (std::abs(modDepth) > 0.005f) || hasMatrixStartMod;
         const float sx = normToX(sNorm, r);
         const float ex = normToX(eNorm, r);
 
@@ -630,7 +812,7 @@ void PlayWaveformStage::paint(juce::Graphics& g)
         g.fillRect(sx, r.getY(), std::max(2.0f, ex - sx), kRailH);
 
         // Start Rand zone
-        const float modStart = (std::abs(modDepth) > 0.005f) ? telemetry.modStartNorm : sNorm;
+        const float modStart = startModActive ? telemetry.modStartNorm : sNorm;
         const float msx = normToX(modStart, r);
         if (randNorm > 0.005f)
         {
@@ -644,7 +826,7 @@ void PlayWaveformStage::paint(juce::Graphics& g)
             }
         }
         // Start Mod live indicator
-        if (std::abs(modDepth) > 0.005f)
+        if (startModActive)
         {
             const float dashLengths[] = { 4.0f, 3.0f };
             g.setColour(cyan.withAlpha(0.8f));
@@ -652,7 +834,7 @@ void PlayWaveformStage::paint(juce::Graphics& g)
             g.fillEllipse(msx - 3.0f, r.getY() + kRailH - 3.0f, 6.0f, 6.0f);
         }
         // Last trigger start hairline
-        if (telemetry.lastTriggerStartNorm >= 0.0f && (randNorm > 0.005f || std::abs(modDepth) > 0.005f))
+        if (telemetry.lastTriggerStartNorm >= 0.0f && (randNorm > 0.005f || startModActive))
         {
             const float tx = normToX(telemetry.lastTriggerStartNorm, r);
             g.setColour(amber.withAlpha(0.65f));
@@ -745,6 +927,45 @@ void PlayWaveformStage::paint(juce::Graphics& g)
             paintCrossfadeRegion(g, waveBody, ls, le, xf);
         }
     }
+    else if (mode == PlayMode::Oneshot && state != nullptr)
+    {
+        const float sNorm = std::clamp(state->getRawParameterValue(params::startPos)->load(), 0.0f, 0.95f);
+        const float eNorm = std::clamp(std::max(sNorm + 0.01f, state->getRawParameterValue(params::endPos)->load()), 0.05f, 1.0f);
+        const float fIn = std::clamp(state->getRawParameterValue(params::oneshotFadeIn)->load(), 0.0f, 0.5f);
+        const float fOut = std::clamp(state->getRawParameterValue(params::oneshotFadeOut)->load(), 0.0f, 0.5f);
+        const float span = eNorm - sNorm;
+        const auto amber = theme::isDark ? juce::Colour(0xffffb74d) : juce::Colour(0xffb45309);
+        const float yTop = r.getY() + kRailH;
+        const float yBot = r.getBottom();
+        const float yH = yBot - yTop;
+        auto drawFadeSlope = [&](float x0, float x1, bool fadeIn)
+        {
+            if (x1 - x0 < 2.0f || x1 < r.getX() || x0 > r.getRight()) return;
+            juce::Path shade, stroke;
+            constexpr int steps = 40;
+            shade.startNewSubPath(x0, yTop);
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float t = (float) i / (float) steps;
+                const float x = x0 + t * (x1 - x0);
+                const float gain = fadeIn ? std::sin(t * kHalfPi) : std::sin((1.0f - t) * kHalfPi);
+                const float y = yBot - gain * yH;
+                shade.lineTo(x, y);
+                if (i == 0) stroke.startNewSubPath(x, y);
+                else stroke.lineTo(x, y);
+            }
+            shade.lineTo(x1, yTop);
+            shade.closeSubPath();
+            g.setColour(theme::table.withAlpha(theme::isDark ? 0.42f : 0.34f));
+            g.fillPath(shade);
+            g.setColour(amber.withAlpha(0.82f));
+            g.strokePath(stroke, juce::PathStrokeType(1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        };
+        if (fIn > 0.002f)
+            drawFadeSlope(normToX(sNorm, r), normToX(sNorm + span * fIn, r), true);
+        if (fOut > 0.002f)
+            drawFadeSlope(normToX(eNorm - span * fOut, r), normToX(eNorm, r), false);
+    }
 
     // Marker flags on top rail
     auto drawFlag = [&](float x, const char* txt, juce::Colour col, bool alignRight, bool hot)
@@ -802,7 +1023,7 @@ void PlayWaveformStage::paint(juce::Graphics& g)
     }
     else if (mode == PlayMode::Oneshot || mode == PlayMode::Instrument)
     {
-        paintAdsrCurve(g, waveBody.reduced(12.0f, 10.0f));
+        paintAdsrCurve(g, adsrCurveRect(r));
     }
 
     // Floating marker readout pill during drag
@@ -810,6 +1031,78 @@ void PlayWaveformStage::paint(juce::Graphics& g)
         && readoutText.isNotEmpty() && readoutX >= 0.0f)
     {
         paintMarkerReadout(g, r, readoutX, readoutText);
+    }
+
+    // Right-click custom region or multi-slice selection highlight (draggable to DAW)
+    if (hasCustomRegionSelection())
+    {
+        const float sx = normToX(customSelStart, r);
+        const float ex = normToX(customSelEnd, r);
+        const float selW = std::max(2.0f, ex - sx);
+        const auto band = juce::Rectangle<float>(sx, r.getY() + kRailH, selW, r.getHeight() - kRailH);
+        g.setColour(cyan.withAlpha(0.18f));
+        g.fillRect(band);
+        g.setColour(cyan.withAlpha(0.92f));
+        g.drawLine(sx, band.getY(), sx, band.getBottom(), 1.6f);
+        g.drawLine(ex, band.getY(), ex, band.getBottom(), 1.6f);
+        g.drawHorizontalLine(juce::roundToInt(band.getY()), sx, ex);
+        g.drawHorizontalLine(juce::roundToInt(band.getBottom() - 1.0f), sx, ex);
+
+        double sr = 44100.0;
+        double frames = 0.0;
+        if (asset != nullptr && asset->primaryAudio != nullptr)
+        {
+            sr = std::max(1.0, (double) asset->primaryAudio->sampleRate);
+            frames = (double) asset->primaryAudio->frames;
+        }
+        const double durSec = (customSelEnd - customSelStart) * frames / sr;
+        const juce::String durText = durSec > 0.0
+            ? (durSec < 1.0 ? juce::String(juce::roundToInt(durSec * 1000.0)) + " ms" : juce::String(durSec, 2) + " s")
+            : juce::String(juce::roundToInt((customSelEnd - customSelStart) * 100.0)) + "%";
+        const juce::String badgeText = durText + juce::String::fromUTF8(" \xc2\xb7 Drag to DAW");
+        const auto bFont = fonts::font(9.5f, fonts::Weight::semiBold);
+        const float bW = juce::GlyphArrangement::getStringWidth(bFont, badgeText) + 14.0f;
+        const float bx = std::clamp(sx + (selW - bW) * 0.5f, r.getX() + 4.0f, r.getRight() - bW - 4.0f);
+        const auto pill = juce::Rectangle<float>(bx, band.getY() + 6.0f, bW, 18.0f);
+        g.setColour(theme::panel.withAlpha(0.94f));
+        g.fillRoundedRectangle(pill, 4.5f);
+        g.setColour(cyan);
+        g.drawRoundedRectangle(pill.reduced(0.5f), 4.5f, 1.0f);
+        g.setFont(bFont);
+        g.setColour(theme::text);
+        g.drawText(badgeText, pill, juce::Justification::centred, false);
+    }
+    else if (hasMultiSliceSelection() && asset != nullptr && asset->primaryAudio != nullptr && ! slices.empty())
+    {
+        const double total = std::max(1.0, (double) asset->primaryAudio->frames);
+        const int lo = juce::jlimit(0, (int) slices.size() - 1, selSliceFirst);
+        const int hi = juce::jlimit(lo, (int) slices.size() - 1, selSliceLast);
+        const float sx = normToX((double) slices[(size_t) lo].startFrame / total, r);
+        const float ex = normToX((double) slices[(size_t) hi].endFrame / total, r);
+        const float selW = std::max(2.0f, ex - sx);
+        const auto band = juce::Rectangle<float>(sx, r.getY() + kRailH, selW, r.getHeight() - kRailH);
+        g.setColour(cyan.withAlpha(0.18f));
+        g.fillRect(band);
+        g.setColour(cyan.withAlpha(0.92f));
+        g.drawLine(sx, band.getY(), sx, band.getBottom(), 1.8f);
+        g.drawLine(ex, band.getY(), ex, band.getBottom(), 1.8f);
+        g.drawHorizontalLine(juce::roundToInt(band.getY()), sx, ex);
+        g.drawHorizontalLine(juce::roundToInt(band.getBottom() - 1.0f), sx, ex);
+
+        const int cnt = hi - lo + 1;
+        const juce::String badgeText = juce::String(cnt) + (cnt == 1 ? " slice" : " slices")
+            + juce::String::fromUTF8(" \xc2\xb7 Drag to DAW");
+        const auto bFont = fonts::font(9.5f, fonts::Weight::semiBold);
+        const float bW = juce::GlyphArrangement::getStringWidth(bFont, badgeText) + 14.0f;
+        const float bx = std::clamp(sx + (selW - bW) * 0.5f, r.getX() + 4.0f, r.getRight() - bW - 4.0f);
+        const auto pill = juce::Rectangle<float>(bx, band.getY() + 6.0f, bW, 18.0f);
+        g.setColour(theme::panel.withAlpha(0.94f));
+        g.fillRoundedRectangle(pill, 4.5f);
+        g.setColour(cyan);
+        g.drawRoundedRectangle(pill.reduced(0.5f), 4.5f, 1.0f);
+        g.setFont(bFont);
+        g.setColour(theme::text);
+        g.drawText(badgeText, pill, juce::Justification::centred, false);
     }
 
     // Zoom viewport overview bar along bottom when zoomed in
@@ -835,6 +1128,7 @@ void PlayWaveformStage::paintWaveform(juce::Graphics& g, const juce::Rectangle<f
     if (asset == nullptr) return;
     const float cy = r.getCentreY();
     const float halfH = r.getHeight() * 0.45f;
+    const float gain = visualGainScale();
     // Signature Sonicator orange waveform palette matching PreviewPanel / WaveformDisplay.
     const auto orange = theme::accent;
     const auto waveEdge = orange.withAlpha(theme::isDark ? 0.94f : 0.88f);
@@ -867,8 +1161,8 @@ void PlayWaveformStage::paintWaveform(juce::Graphics& g, const juce::Rectangle<f
                 if (s > mx) mx = s;
             }
             if (mn > mx) mn = mx = 0.0f;
-            mins[(size_t) px] = std::clamp(mn, -1.0f, 1.0f);
-            maxs[(size_t) px] = std::clamp(mx, -1.0f, 1.0f);
+            mins[(size_t) px] = std::clamp(mn * gain, -1.0f, 1.0f);
+            maxs[(size_t) px] = std::clamp(mx * gain, -1.0f, 1.0f);
         }
 
         silhouette.startNewSubPath(r.getX(), cy - maxs[0] * halfH);
@@ -884,16 +1178,16 @@ void PlayWaveformStage::paintWaveform(juce::Graphics& g, const juce::Rectangle<f
         const auto& mins = asset->primaryPeaks.minPeaks;
         const auto& maxs = asset->primaryPeaks.maxPeaks;
         const size_t n = mins.size();
-        silhouette.startNewSubPath(r.getX(), cy - maxs[0] * halfH);
+        silhouette.startNewSubPath(r.getX(), cy - std::clamp(maxs[0] * gain, -1.0f, 1.0f) * halfH);
         for (size_t i = 1; i < n; ++i)
         {
             const float x = r.getX() + r.getWidth() * (float) i / (float) (n - 1);
-            silhouette.lineTo(x, cy - maxs[i] * halfH);
+            silhouette.lineTo(x, cy - std::clamp(maxs[i] * gain, -1.0f, 1.0f) * halfH);
         }
         for (int i = (int) n - 1; i >= 0; --i)
         {
             const float x = r.getX() + r.getWidth() * (float) i / (float) (n - 1);
-            silhouette.lineTo(x, cy - mins[(size_t) i] * halfH);
+            silhouette.lineTo(x, cy - std::clamp(mins[(size_t) i] * gain, -1.0f, 1.0f) * halfH);
         }
         silhouette.closeSubPath();
     }
@@ -933,6 +1227,7 @@ void PlayWaveformStage::paintCrossfadeRegion(juce::Graphics& g, const juce::Rect
     const int steps = std::clamp((int) xfw, 12, 96);
     const float cy = r.getCentreY();
     const float halfH = r.getHeight() * 0.45f;
+    const float gain = visualGainScale();
     juce::Path blended;
     for (int i = 0; i <= steps; ++i)
     {
@@ -944,8 +1239,8 @@ void PlayWaveformStage::paintCrossfadeRegion(juce::Graphics& g, const juce::Rect
             : (double) (ls - xfFrac) + (double) t * (double) xfFrac;
         const float wOut = std::cos(t * kHalfPi);
         const float wIn = std::sin(t * kHalfPi);
-        const float mx = peakAtNorm(asset->primaryPeaks, tailNorm, true) * wOut
-                       + peakAtNorm(asset->primaryPeaks, headNorm, true) * wIn;
+        const float mx = std::clamp((peakAtNorm(asset->primaryPeaks, tailNorm, true) * wOut
+                       + peakAtNorm(asset->primaryPeaks, headNorm, true) * wIn) * gain, -1.0f, 1.0f);
         const float y = cy - mx * halfH;
         if (i == 0) blended.startNewSubPath(x, y);
         else blended.lineTo(x, y);
@@ -960,8 +1255,8 @@ void PlayWaveformStage::paintCrossfadeRegion(juce::Graphics& g, const juce::Rect
             : (double) (ls - xfFrac) + (double) t * (double) xfFrac;
         const float wOut = std::cos(t * kHalfPi);
         const float wIn = std::sin(t * kHalfPi);
-        const float mn = peakAtNorm(asset->primaryPeaks, tailNorm, false) * wOut
-                       + peakAtNorm(asset->primaryPeaks, headNorm, false) * wIn;
+        const float mn = std::clamp((peakAtNorm(asset->primaryPeaks, tailNorm, false) * wOut
+                       + peakAtNorm(asset->primaryPeaks, headNorm, false) * wIn) * gain, -1.0f, 1.0f);
         blended.lineTo(x, cy - mn * halfH);
     }
     blended.closeSubPath();
@@ -1221,7 +1516,8 @@ void PlayWaveformStage::paintAdsrCurve(juce::Graphics& g, const juce::Rectangle<
         + "  S " + juce::String(juce::roundToInt(v.sustain * 100.0f)) + "%"
         + "  R " + formatAdsrMs(v.releaseSec);
     const float capW = juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), cap) + 12.0f;
-    const auto capPill = juce::Rectangle<float>(r.getRight() - capW, r.getY() - 8.0f, capW, 16.0f);
+    const auto capRight = waveRect().reduced(12.0f, 0.0f).getRight();
+    const auto capPill = juce::Rectangle<float>(capRight - capW, r.getY() - 8.0f, capW, 16.0f);
     g.setColour(theme::table.withAlpha(0.84f));
     g.fillRoundedRectangle(capPill, 4.0f);
     g.setColour(theme::line.withAlpha(0.55f));
@@ -1373,7 +1669,7 @@ void PlayWaveformStage::updateHoverCursor(const juce::MouseEvent& e)
         }
         else if (mode == PlayMode::Oneshot || mode == PlayMode::Instrument)
         {
-            const auto adsrR = r.withTrimmedTop(kRailH + 6.0f).withTrimmedBottom(6.0f).reduced(12.0f, 10.0f);
+            const auto adsrR = adsrCurveRect(r);
             nextTarget = findAdsrHandleAt(e.position, adsrR);
         }
 
@@ -1412,11 +1708,35 @@ void PlayWaveformStage::updateHoverCursor(const juce::MouseEvent& e)
         }
     }
 
-    if (nextTarget != hoverTarget || nextNode != hoveredNodeIndex || nextSlice != hoveredSliceIndex)
+    bool nextOverCustom = false;
+    if (asset != nullptr && r.contains(e.position))
+    {
+        if (hasCustomRegionSelection())
+        {
+            const float sx = normToX(customSelStart, r);
+            const float ex = normToX(customSelEnd, r);
+            if (e.position.x >= sx && e.position.x <= ex)
+                nextOverCustom = true;
+        }
+        else if (hasMultiSliceSelection() && asset->primaryAudio != nullptr && ! slices.empty())
+        {
+            const double total = std::max(1.0, (double) asset->primaryAudio->frames);
+            const int lo = juce::jlimit(0, (int) slices.size() - 1, selSliceFirst);
+            const int hi = juce::jlimit(lo, (int) slices.size() - 1, selSliceLast);
+            const float sx = normToX((double) slices[(size_t) lo].startFrame / total, r);
+            const float ex = normToX((double) slices[(size_t) hi].endFrame / total, r);
+            if (e.position.x >= sx && e.position.x <= ex)
+                nextOverCustom = true;
+        }
+    }
+
+    if (nextTarget != hoverTarget || nextNode != hoveredNodeIndex || nextSlice != hoveredSliceIndex
+        || nextOverCustom != hoverOverCustomSel)
     {
         hoverTarget = nextTarget;
         hoveredNodeIndex = nextNode;
         hoveredSliceIndex = nextSlice;
+        hoverOverCustomSel = nextOverCustom;
         if (hoveredNodeIndex >= 0 || hoverTarget == DragTarget::AdsrDecaySustain)
             setMouseCursor(juce::MouseCursor::CrosshairCursor);
         else if (hoverTarget == DragTarget::AdsrSustainHold)
@@ -1426,7 +1746,7 @@ void PlayWaveformStage::updateHoverCursor(const juce::MouseEvent& e)
                  || hoverTarget == DragTarget::LoopStart || hoverTarget == DragTarget::LoopEnd
                  || hoverTarget == DragTarget::LoopXfade || hoverTarget == DragTarget::SliceMarker)
             setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-        else if (hoverTarget == DragTarget::OneshotRange || hoverTarget == DragTarget::LoopRange)
+        else if (hoverTarget == DragTarget::OneshotRange || hoverTarget == DragTarget::LoopRange || hoverOverCustomSel)
             setMouseCursor(juce::MouseCursor::DraggingHandCursor);
         else
             setMouseCursor(juce::MouseCursor::NormalCursor);
@@ -1436,24 +1756,70 @@ void PlayWaveformStage::updateHoverCursor(const juce::MouseEvent& e)
 
 void PlayWaveformStage::mouseDown(const juce::MouseEvent& e)
 {
-    if (e.eventComponent == &dragExportBtn)
-    {
-        dragPressPos = e.getEventRelativeTo(this).getPosition();
-        externalDragLaunched = false;
-        return;
-    }
     const auto r = waveRect();
     if (! r.contains(e.position) || asset == nullptr) return;
     pendingSliceDrag = false;
     pendingSelectionDrag = false;
+    draggingRightSelection = false;
     externalDragLaunched = false;
     dragPressPos = e.getPosition();
+
+    // Right mouse button: drag to select a region (Oneshot/Loop/Instrument) or multiple slices (Slice)
+    if (e.mods.isRightButtonDown())
+    {
+        draggingRightSelection = true;
+        if (mode == PlayMode::Slice && asset->primaryAudio != nullptr && ! slices.empty())
+        {
+            const double total = std::max(1.0, (double) asset->primaryAudio->frames);
+            const int64_t clickedFrame = (int64_t) (xToNorm(e.position.x, r) * total);
+            int hit = -1;
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                if (clickedFrame >= slices[i].startFrame && clickedFrame < slices[i].endFrame)
+                {
+                    hit = (int) i;
+                    break;
+                }
+            }
+            if (hit < 0) hit = (int) slices.size() - 1;
+            selSliceAnchor = hit;
+            selSliceFirst = hit;
+            selSliceLast = hit;
+            selectedSlice = hit;
+            hasCustomRegion = false;
+        }
+        else
+        {
+            rightSelAnchorNorm = snapNorm((float) xToNorm(e.position.x, r), e.mods.isShiftDown());
+            customSelStart = rightSelAnchorNorm;
+            customSelEnd = rightSelAnchorNorm;
+            hasCustomRegion = false;
+        }
+        repaint();
+        return;
+    }
 
     // Ctrl/Cmd + Drag starts external DAW export of active selection
     if (e.mods.isCommandDown() && asset->primaryAudio != nullptr)
     {
         pendingSelectionDrag = true;
         return;
+    }
+
+    // Left-click inside highlighted RMB selection prepares external DAW drag immediately
+    if (hasCustomRegionSelection() && asset->primaryAudio != nullptr)
+    {
+        const float sx = normToX(customSelStart, r);
+        const float ex = normToX(customSelEnd, r);
+        if (e.position.x >= sx + 3.0f && e.position.x <= ex - 3.0f)
+        {
+            pendingSelectionDrag = true;
+            return;
+        }
+        // Clicked outside the custom selection -> clear it and proceed normally
+        hasCustomRegion = false;
+        customSelStart = customSelEnd = 0.0;
+        repaint();
     }
 
     // Middle mouse button always pans when zoomed in.
@@ -1486,7 +1852,7 @@ void PlayWaveformStage::mouseDown(const juce::MouseEvent& e)
     }
     else if (mode == PlayMode::Oneshot || mode == PlayMode::Instrument)
     {
-        const auto adsrR = r.withTrimmedTop(kRailH + 6.0f).withTrimmedBottom(6.0f).reduced(12.0f, 10.0f);
+        const auto adsrR = adsrCurveRect(r);
         const auto adsrHit = findAdsrHandleAt(e.position, adsrR);
         if (adsrHit != DragTarget::None)
         {
@@ -1627,6 +1993,12 @@ void PlayWaveformStage::mouseDown(const juce::MouseEvent& e)
         {
             if (clickedFrame >= slices[i].startFrame && clickedFrame < slices[i].endFrame)
             {
+                const bool inMulti = hasMultiSliceSelection()
+                                  && (int) i >= selSliceFirst && (int) i <= selSliceLast;
+                if (! inMulti)
+                {
+                    selSliceAnchor = selSliceFirst = selSliceLast = -1;
+                }
                 selectedSlice = (int) i;
                 pendingSliceDrag = true;
                 if (onSliceSelected != nullptr) onSliceSelected(selectedSlice);
@@ -1645,18 +2017,41 @@ void PlayWaveformStage::mouseDown(const juce::MouseEvent& e)
 
 void PlayWaveformStage::mouseDrag(const juce::MouseEvent& e)
 {
-    if (e.eventComponent == &dragExportBtn)
+    const auto r = waveRect();
+    if (draggingRightSelection)
     {
-        if (! externalDragLaunched && e.getEventRelativeTo(this).getPosition().getDistanceFrom(dragPressPos) >= 5)
+        if (mode == PlayMode::Slice && asset != nullptr && asset->primaryAudio != nullptr && ! slices.empty())
         {
-            externalDragLaunched = true;
-            triggerExternalDragFrom(&dragExportBtn);
+            const double total = std::max(1.0, (double) asset->primaryAudio->frames);
+            const int64_t f = (int64_t) (xToNorm(e.position.x, r) * total);
+            int cur = selSliceAnchor;
+            for (size_t i = 0; i < slices.size(); ++i)
+            {
+                if (f >= slices[i].startFrame && f < slices[i].endFrame)
+                {
+                    cur = (int) i;
+                    break;
+                }
+            }
+            if (cur >= 0 && selSliceAnchor >= 0)
+            {
+                selSliceFirst = std::min(selSliceAnchor, cur);
+                selSliceLast = std::max(selSliceAnchor, cur);
+            }
         }
+        else if (e.getPosition().getDistanceFrom(dragPressPos) >= 4)
+        {
+            const double curNorm = snapNorm((float) xToNorm(e.position.x, r), e.mods.isShiftDown());
+            customSelStart = std::min(rightSelAnchorNorm, curNorm);
+            customSelEnd = std::max(rightSelAnchorNorm, curNorm);
+            hasCustomRegion = (customSelEnd - customSelStart) > 0.002;
+        }
+        repaint();
         return;
     }
     if ((pendingSliceDrag || pendingSelectionDrag) && ! externalDragLaunched)
     {
-        if (e.getPosition().getDistanceFrom(dragPressPos) >= 8)
+        if (e.getPosition().getDistanceFrom(dragPressPos) >= 6)
         {
             externalDragLaunched = true;
             pendingSliceDrag = false;
@@ -1666,7 +2061,6 @@ void PlayWaveformStage::mouseDrag(const juce::MouseEvent& e)
         return;
     }
     if (dragTarget == DragTarget::None) return;
-    const auto r = waveRect();
 
     if (dragTarget == DragTarget::Pan)
     {
@@ -1684,7 +2078,7 @@ void PlayWaveformStage::mouseDrag(const juce::MouseEvent& e)
     if (dragTarget == DragTarget::AdsrAttack || dragTarget == DragTarget::AdsrDecaySustain
         || dragTarget == DragTarget::AdsrSustainHold || dragTarget == DragTarget::AdsrRelease)
     {
-        const auto adsrR = r.withTrimmedTop(kRailH + 6.0f).withTrimmedBottom(6.0f).reduced(12.0f, 10.0f);
+        const auto adsrR = adsrCurveRect(r);
         const float w = std::max(40.0f, adsrR.getWidth());
         auto v = readEffectiveAdsr();
         const auto pts = computeAdsrPoints(adsrR, v);
@@ -1860,6 +2254,21 @@ void PlayWaveformStage::mouseUp(const juce::MouseEvent& e)
         default: break;
     }
 
+    if (draggingRightSelection)
+    {
+        draggingRightSelection = false;
+        if (e.getPosition().getDistanceFrom(dragPressPos) < 4)
+        {
+            if (mode == PlayMode::Slice)
+                selSliceAnchor = selSliceFirst = selSliceLast = -1;
+            else
+                hasCustomRegion = false;
+        }
+        updateHoverCursor(e);
+        repaint();
+        return;
+    }
+
     dragTarget = DragTarget::None;
     dragNodeIndex = -1;
     dragSliceIndex = -1;
@@ -1896,7 +2305,6 @@ void PlayWaveformStage::mouseExit(const juce::MouseEvent&)
 
 void PlayWaveformStage::mouseDoubleClick(const juce::MouseEvent& e)
 {
-    if (e.eventComponent == &dragExportBtn) return;
     if (asset == nullptr) return;
     const auto r = waveRect();
     if (! r.contains(e.position)) return;

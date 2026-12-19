@@ -96,7 +96,7 @@ void PlaySegmentedBar::paint(juce::Graphics& g)
             g.setColour(theme::hover.withAlpha(0.45f));
             g.fillRoundedRectangle(seg.reduced(1.0f, 0.0f), 6.5f);
         }
-        g.setFont(fonts::font(12.5f, isActive ? fonts::Weight::semiBold : fonts::Weight::medium));
+        g.setFont(fonts::font(segW < 55.0f ? 11.2f : 12.5f, isActive ? fonts::Weight::semiBold : fonts::Weight::medium));
         g.setColour(isActive ? theme::text : (isHover ? theme::text.withAlpha(0.9f) : theme::muted));
         g.drawText(items[i], seg, juce::Justification::centred, false);
     }

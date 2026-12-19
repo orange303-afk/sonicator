@@ -1,5 +1,7 @@
 #include "play/PlayEditor.h"
 #include "play/ui/PlayEqPopover.h"
+#include "play/ui/PlayLfoPopover.h"
+#include "play/ui/PlayModPopover.h"
 #include "BinaryData.h"
 #include "core/settings/AppSettings.h"
 #include "core/smart/KeyNames.h"
@@ -24,6 +26,7 @@ public:
     {
         nameEditor.setTextToShowWhenEmpty("New preset name...", theme::muted);
         nameEditor.setFont(fonts::font(12.0f));
+        nameEditor.setJustification(juce::Justification::centredLeft);
         nameEditor.setIndents(10, 0);
         nameEditor.onReturnKey = [this] { saveCurrent(); };
         addAndMakeVisible(nameEditor);
@@ -193,38 +196,117 @@ public:
             addAndMakeVisible(scaleBtns[(size_t) i]);
         }
 
-        polyBtn.getProperties().set(studio::properties::chip, 2);
-        auto syncPoly = [this]
-        {
-            const bool mono = processor.parameters().getRawParameterValue(params::polyMode)->load() >= 0.5f;
-            polyBtn.setButtonText(mono ? "Mono" : "Poly (64)");
-            polyBtn.setToggleState(mono, juce::dontSendNotification);
-        };
-        syncPoly();
-        polyBtn.onClick = [this, syncPoly]
-        {
-            auto* p = processor.parameters().getParameter(params::polyMode);
-            if (p != nullptr)
-                p->setValueNotifyingHost(p->getValue() >= 0.5f ? 0.0f : 1.0f);
-            syncPoly();
-        };
-        addAndMakeVisible(polyBtn);
+        polyBtn.setVisible(false);
+        juce::ignoreUnused(polyBtn);
 
-        glideKnob.bindParameter(processor.parameters(), params::glideMs, "Glide", false,
-                                [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
-        sliceNoteKnob.bindParameter(processor.parameters(), params::sliceStartNote, "Slice C", false,
-                                    [](float v) { return midiNoteName(juce::roundToInt(v)); });
-        bendKnob.bindParameter(processor.parameters(), params::pitchBendRange, "Bend", false,
-                               [](float v) { return juce::String(juce::roundToInt(v)) + " st"; });
-        atKnob.bindParameter(processor.parameters(), params::aftertouchDepth, "Aftertouch", false,
-                             [](float v) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; });
-        velSensKnob.bindParameter(processor.parameters(), params::velSens, "Vel Sens", false,
-                                  [](float v) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; });
-        addAndMakeVisible(glideKnob);
-        addAndMakeVisible(sliceNoteKnob);
-        addAndMakeVisible(bendKnob);
-        addAndMakeVisible(atKnob);
-        addAndMakeVisible(velSensKnob);
+        const int quickBends[] = { 2, 12, 24 };
+        auto setBend = [this](int st)
+        {
+            const int clamped = juce::jlimit(1, 24, st);
+            if (auto* p = processor.parameters().getParameter(params::pitchBendRange))
+                p->setValueNotifyingHost(p->getNormalisableRange().convertTo0to1((float) clamped));
+            syncBendButtons();
+            repaint();
+        };
+        bendMinusBtn.setButtonText(juce::String::fromUTF8("\xe2\x88\x92"));
+        bendMinusBtn.getProperties().set(studio::properties::chip, 2);
+        studio::setCompactChip(bendMinusBtn, true);
+        bendMinusBtn.setWantsKeyboardFocus(false);
+        bendMinusBtn.onClick = [this, setBend]
+        {
+            const int cur = currentBendRange();
+            setBend(cur - 1);
+        };
+        addAndMakeVisible(bendMinusBtn);
+
+        bendPlusBtn.setButtonText("+");
+        bendPlusBtn.getProperties().set(studio::properties::chip, 2);
+        studio::setCompactChip(bendPlusBtn, true);
+        bendPlusBtn.setWantsKeyboardFocus(false);
+        bendPlusBtn.onClick = [this, setBend]
+        {
+            const int cur = currentBendRange();
+            setBend(cur + 1);
+        };
+        addAndMakeVisible(bendPlusBtn);
+
+        for (int i = 0; i < 3; ++i)
+        {
+            bendQuickBtns[(size_t) i].setButtonText(juce::String(quickBends[i]));
+            bendQuickBtns[(size_t) i].getProperties().set(studio::properties::chip, 2);
+            studio::setCompactChip(bendQuickBtns[(size_t) i], true);
+            bendQuickBtns[(size_t) i].setWantsKeyboardFocus(false);
+            bendQuickBtns[(size_t) i].onClick = [setBend, st = quickBends[i]] { setBend(st); };
+            addAndMakeVisible(bendQuickBtns[(size_t) i]);
+        }
+        syncBendButtons();
+
+        softClipToggle.setClickingTogglesState(true);
+        softClipToggle.setWantsKeyboardFocus(false);
+        softClipToggle.setMouseClickGrabsKeyboardFocus(false);
+        if (auto* p = processor.parameters().getRawParameterValue(params::softClip))
+            softClipToggle.setToggleState(p->load() >= 0.5f, juce::dontSendNotification);
+        softClipToggle.onClick = [this]
+        {
+            if (auto* p = processor.parameters().getParameter(params::softClip))
+                p->setValueNotifyingHost(softClipToggle.getToggleState() ? 1.0f : 0.0f);
+            repaint();
+        };
+        addAndMakeVisible(softClipToggle);
+    }
+
+    class SoftClipCheckbox final : public juce::Button
+    {
+    public:
+        SoftClipCheckbox() : juce::Button("Soft clip")
+        {
+            setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        }
+
+        void paintButton(juce::Graphics& g, bool highlighted, bool) override
+        {
+            const auto bounds = getLocalBounds().toFloat();
+            const bool on = getToggleState();
+            if (highlighted)
+            {
+                g.setColour(theme::hover.withAlpha(0.65f));
+                g.fillRoundedRectangle(bounds, 6.0f);
+            }
+            const auto box = juce::Rectangle<float>(bounds.getX() + 4.0f, bounds.getCentreY() - 7.0f, 14.0f, 14.0f);
+            g.setColour(on ? theme::accent : theme::table);
+            g.fillRoundedRectangle(box, 3.5f);
+            g.setColour(on ? theme::accent : theme::line.brighter(theme::isDark ? 0.25f : -0.10f));
+            g.drawRoundedRectangle(box.reduced(0.5f), 3.5f, 1.0f);
+            if (on)
+            {
+                juce::Path tick;
+                tick.startNewSubPath(box.getX() + 3.2f, box.getCentreY() + 0.2f);
+                tick.lineTo(box.getX() + 6.0f, box.getBottom() - 3.6f);
+                tick.lineTo(box.getRight() - 3.0f, box.getY() + 3.8f);
+                g.setColour(theme::isDark ? juce::Colour(0xff111318) : juce::Colours::white);
+                g.strokePath(tick, juce::PathStrokeType(1.75f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+            g.setFont(fonts::font(12.0f, on ? fonts::Weight::semiBold : fonts::Weight::medium));
+            g.setColour(on ? theme::text : theme::text.withAlpha(0.84f));
+            g.drawText("Soft clip",
+                       juce::Rectangle<float>(box.getRight() + 8.0f, bounds.getY(), 76.0f, bounds.getHeight()),
+                       juce::Justification::centredLeft, false);
+        }
+    };
+
+    int currentBendRange() const
+    {
+        if (auto* p = processor.parameters().getRawParameterValue(params::pitchBendRange))
+            return juce::jlimit(1, 24, juce::roundToInt(p->load()));
+        return 2;
+    }
+
+    void syncBendButtons()
+    {
+        const int cur = currentBendRange();
+        const int quickBends[] = { 2, 12, 24 };
+        for (int i = 0; i < 3; ++i)
+            bendQuickBtns[(size_t) i].setToggleState(cur == quickBends[i], juce::dontSendNotification);
     }
 
     void paint(juce::Graphics& g) override
@@ -235,37 +317,49 @@ public:
 
         g.setFont(fonts::font(12.0f, fonts::Weight::medium));
         g.setColour(theme::text);
-        g.drawText("Theme", 16, 44, 90, 26, juce::Justification::centredLeft);
-        g.drawText("Scale", 16, 78, 90, 26, juce::Justification::centredLeft);
-        g.drawText("Voicing", 16, 112, 90, 26, juce::Justification::centredLeft);
+        g.drawText("Theme", 16, 44, 86, 26, juce::Justification::centredLeft);
+        g.drawText("Scale", 16, 78, 86, 26, juce::Justification::centredLeft);
+        g.drawText("Bend", 16, 112, 86, 26, juce::Justification::centredLeft);
+        g.drawText("Output", 16, 148, 86, 26, juce::Justification::centredLeft);
+
+        const auto bendValRect = juce::Rectangle<float>(138.0f, 112.0f, 46.0f, 26.0f);
+        g.setColour(theme::table);
+        g.fillRoundedRectangle(bendValRect, 6.0f);
+        g.setColour(theme::line);
+        g.drawRoundedRectangle(bendValRect.reduced(0.5f), 6.0f, 1.0f);
+        g.setFont(fonts::font(11.5f, fonts::Weight::semiBold));
+        g.setColour(theme::text);
+        g.drawText(juce::String::fromUTF8("\xc2\xb1") + juce::String(currentBendRange()) + " st",
+                   bendValRect, juce::Justification::centred, false);
+
+        g.setFont(fonts::font(10.0f));
+        g.setColour(theme::muted);
+        g.drawText("Unobtrusive limiter preventing output clipping", 110, 174, getWidth() - 124, 16, juce::Justification::centredLeft);
 
         g.setColour(theme::line);
-        g.drawHorizontalLine(152, 14.0f, (float) getWidth() - 14.0f);
+        g.drawHorizontalLine(198, 14.0f, (float) getWidth() - 14.0f);
 
         g.setFont(fonts::font(10.5f));
         g.setColour(theme::muted);
         g.drawFittedText("Catalog (read-only): " + processor.databaseFile().getFullPathName(),
-                         16, getHeight() - 36, getWidth() - 32, 26, juce::Justification::centredLeft, 2);
+                         16, getHeight() - 38, getWidth() - 32, 28, juce::Justification::centredLeft, 2);
     }
 
     void resized() override
     {
-        int x = 114;
+        int x = 108;
         for (int i = 0; i < 3; ++i)
         {
             themeBtns[(size_t) i].setBounds(x, 44, 68, 26);
             scaleBtns[(size_t) i].setBounds(x, 78, 68, 26);
             x += 74;
         }
-        polyBtn.setBounds(114, 112, 92, 26);
-
-        auto knobRow = juce::Rectangle<int>(14, 162, getWidth() - 28, 78);
-        const int kw = knobRow.getWidth() / 5;
-        glideKnob.setBounds(knobRow.removeFromLeft(kw));
-        sliceNoteKnob.setBounds(knobRow.removeFromLeft(kw));
-        bendKnob.setBounds(knobRow.removeFromLeft(kw));
-        atKnob.setBounds(knobRow.removeFromLeft(kw));
-        velSensKnob.setBounds(knobRow);
+        bendMinusBtn.setBounds(108, 112, 26, 26);
+        bendPlusBtn.setBounds(188, 112, 26, 26);
+        bendQuickBtns[0].setBounds(224, 112, 34, 26);
+        bendQuickBtns[1].setBounds(262, 112, 36, 26);
+        bendQuickBtns[2].setBounds(302, 112, 36, 26);
+        softClipToggle.setBounds(104, 148, 118, 26);
     }
 
 private:
@@ -274,72 +368,9 @@ private:
     std::array<juce::TextButton, 3> themeBtns { juce::TextButton("Dark"), juce::TextButton("Light"), juce::TextButton("System") };
     std::array<juce::TextButton, 3> scaleBtns;
     juce::TextButton polyBtn;
-    PlayKnob glideKnob, sliceNoteKnob, bendKnob, atKnob, velSensKnob;
-};
-
-class StartModPopoverContent final : public juce::Component
-{
-public:
-    StartModPopoverContent(juce::AudioProcessorValueTreeState& apvts, std::function<void()> onChanged)
-        : state(apvts), changedCallback(std::move(onChanged))
-    {
-        const char* labels[] = { "LFO", "Velocity", "Mod Wheel", "Aftertouch" };
-        const int cur = (int) std::lround(state.getRawParameterValue(params::startModSource)->load());
-        for (int i = 0; i < 4; ++i)
-        {
-            auto& b = srcBtns[(size_t) i];
-            b.setButtonText(labels[i]);
-            b.getProperties().set(studio::properties::chip, 2);
-            b.setToggleState(i == cur, juce::dontSendNotification);
-            b.onClick = [this, i]
-            {
-                if (auto* p = state.getParameter(params::startModSource))
-                    p->setValueNotifyingHost(p->getNormalisableRange().convertTo0to1((float) i));
-                for (int j = 0; j < 4; ++j)
-                    srcBtns[(size_t) j].setToggleState(j == i, juce::dontSendNotification);
-                rateKnob.setEnabled(i == 0);
-                if (changedCallback != nullptr) changedCallback();
-            };
-            addAndMakeVisible(b);
-        }
-
-        rateKnob.bindParameter(state, params::startModRate, "LFO Rate", false,
-                               [](float v) { return juce::String(v, 2) + " Hz"; });
-        rateKnob.setEnabled(cur == 0);
-        addAndMakeVisible(rateKnob);
-
-        depthKnob.bindParameter(state, params::startModDepth, "Depth", true,
-                                [](float v) { return (v > 0.01f ? "+" : "") + juce::String(juce::roundToInt(v * 100.0f)) + "%"; });
-        addAndMakeVisible(depthKnob);
-    }
-
-    void paint(juce::Graphics& g) override
-    {
-        g.setFont(fonts::font(10.0f, fonts::Weight::semiBold).withExtraKerningFactor(0.10f));
-        g.setColour(theme::muted);
-        g.drawText("START POINT MODULATION", 14, 10, getWidth() - 28, 20, juce::Justification::centredLeft);
-
-        g.setColour(theme::line);
-        g.drawHorizontalLine(36, 12.0f, (float) getWidth() - 12.0f);
-    }
-
-    void resized() override
-    {
-        int y = 46;
-        for (int i = 0; i < 4; ++i)
-        {
-            srcBtns[(size_t) i].setBounds(14, y, 118, 26);
-            y += 32;
-        }
-        depthKnob.setBounds(144, 56, 78, 92);
-        rateKnob.setBounds(226, 56, 78, 92);
-    }
-
-private:
-    juce::AudioProcessorValueTreeState& state;
-    std::function<void()> changedCallback;
-    std::array<juce::TextButton, 4> srcBtns;
-    PlayKnob depthKnob, rateKnob;
+    juce::TextButton bendMinusBtn, bendPlusBtn;
+    std::array<juce::TextButton, 3> bendQuickBtns;
+    SoftClipCheckbox softClipToggle;
 };
 
 class HelpPopoverContent final : public juce::Component
@@ -383,24 +414,25 @@ public:
             { "Sample stepping", "Up / Down arrows always switch samples" },
             { "Loop & crossfade", "Drag inside loop to move | Snap chip | XF line" },
             { "Slice editing", "Dbl-click wave adds slice | Dbl-click line removes" },
-            { "Export to DAW", "Drag chip, slice body, or Ctrl+Drag wave as WAV" },
+            { "Export to DAW", "Right-drag region or slices, then drag highlight to DAW" },
             { "Zoom & pan", "Mouse wheel zooms at cursor | Middle-drag pans" },
             { "ADSR & Voicing", "Drag A/D/S/R on wave | Poly/Mono, Legato, Glide" },
+            { "Mod Matrix & LFO", "Mod / LFO chips | 8 slots, LFO1/2 & S&H sync" },
             { "Fine knob control", "Hold Shift while dragging | Double-click to reset" }
         };
-        int y = 72;
+        int y = 70;
         for (const auto& [k, v] : rows)
         {
             g.setFont(fonts::font(11.0f, fonts::Weight::semiBold));
             g.setColour(theme::text);
-            g.drawText(k, 18, y, 134, 21, juce::Justification::centredLeft);
+            g.drawText(k, 18, y, 134, 19, juce::Justification::centredLeft);
             g.setFont(fonts::font(11.0f));
             g.setColour(theme::muted);
-            g.drawText(v, 156, y, getWidth() - 174, 21, juce::Justification::centredLeft);
-            y += 22;
+            g.drawText(v, 156, y, getWidth() - 174, 19, juce::Justification::centredLeft);
+            y += 20;
         }
 
-        const int sepY = 234;
+        const int sepY = 236;
         g.setColour(theme::line);
         g.drawHorizontalLine(sepY, 16.0f, (float) getWidth() - 16.0f);
 
@@ -461,7 +493,7 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
     presetPrevBtn.setTooltip("Previous preset");
     presetNameBtn.setTooltip("Open preset browser (save, load or reset to Init)");
     presetNextBtn.setTooltip("Next preset");
-    settingsBtn.setTooltip("Open theme, scale, MIDI bend and expression settings");
+    settingsBtn.setTooltip("Open theme, scale and output soft-clip settings");
     helpBtn.setTooltip("About Sonicator Play, shortcuts and links");
 
     presetNameBtn.onClick = [this] { openPresetsPopover(); };
@@ -494,7 +526,7 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
 
     browser.onSampleSelected = [this](const juce::File& file)
     {
-        processor.requestLoadFile(file);
+        processor.requestLoadFile(file, 0, 0, false, false, browser.filterOptions().mergeStereoPairs);
     };
     browser.onFilterChanged = [this]
     {
@@ -503,13 +535,25 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
                                        browser.activeType(), browser.activeCategories(),
                                        browser.activeCategoryLabel());
     };
-    browser.onLayoutChanged = [this](float libFrac, float favFrac)
+    browser.onFilterOptionsChanged = [this](const PlayBrowserPanel::FilterOptions& opts)
     {
-        processor.updateBrowserSplitters(libFrac, favFrac);
+        processor.updateBrowserFilterFlags(opts.hideEmpty, opts.hideDuplicates,
+                                           opts.mergeStereoPairs, opts.showLoops, opts.showOneShots);
     };
+    browser.onFileLimitChanged = [this](int limit)
+    {
+        processor.updateBrowserFileLimit(limit);
+    };
+    browser.onLayoutChanged = [this](float libFrac, float favFrac, bool libCol, bool favCol)
+    {
+        processor.updateBrowserSplitters(libFrac, favFrac, libCol, favCol);
+    };
+    browser.onShowSearchSyntaxHelp = [this] { showSearchSyntaxHelp(); };
+    browser.onHideSearchSyntaxHelp = [this] { hideSearchSyntaxHelp(); };
     browser.onShowPopover = [this](std::unique_ptr<juce::Component> content,
                                    juce::Rectangle<int> screenAnchor, int w, int h)
     {
+        hideSearchSyntaxHelp();
         const auto local = getLocalArea(nullptr, screenAnchor);
         popover.show(std::move(content), local, w, h, false);
     };
@@ -545,6 +589,11 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
         const int note = a != nullptr ? a->effectiveRootMidi(ovr) : 60;
         if (down) processor.engine().queueUiNoteOn(note, 0.92f);
         else processor.engine().queueUiNoteOff(note);
+    };
+    waveform.setRefToneEnabled(processor.engine().isRefToneEnabled());
+    waveform.onRefToneToggled = [this](bool on)
+    {
+        processor.engine().setRefToneEnabled(on);
     };
     addAndMakeVisible(waveform);
 
@@ -591,7 +640,7 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
 
     for (auto& k : knobs) addAndMakeVisible(k);
 
-    for (auto* b : { &sliceToggleA, &sliceToggleB, &sliceContBtn, &startModBtn, &loopDirBtn, &loopSnapBtn, &filterBtn, &eqBtn })
+    for (auto* b : { &sliceToggleA, &sliceToggleB, &sliceContBtn, &loopDirBtn, &loopSnapBtn, &filterBtn, &eqBtn, &modBtn, &lfoBtn })
     {
         b->getProperties().set(studio::properties::chip, 2);
         studio::setCompactChip(*b, true);
@@ -613,14 +662,17 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
 
     filterBtn.setVisible(true);
     eqBtn.setVisible(true);
+    modBtn.setVisible(true);
+    lfoBtn.setVisible(true);
     sliceToggleA.setTooltip("Gate / Choke toggle for note-off or mutually exclusive slice playback");
     sliceToggleB.setTooltip("Slice Gate: stop slice cleanly on MIDI note-off");
     sliceContBtn.setTooltip("Continuous Play: plays from the triggered slice through the rest of the sample");
-    startModBtn.setTooltip("Select start point modulation source (LFO, Velocity, Mod Wheel, Aftertouch)");
     loopDirBtn.setTooltip("Select loop playback mode (Forward crossfade, Ping-Pong, Sustain)");
     loopSnapBtn.setTooltip("Snap loop boundaries to nearest zero crossing (hold Shift while dragging to bypass)");
     filterBtn.setTooltip("Select master TPT resonant filter mode");
     eqBtn.setTooltip("Open 3-band master EQ with high-resolution FFT analyzer");
+    modBtn.setTooltip("Open 8-slot Modulation Matrix (Velocity, MW, AT, Random, LFO1/2, S&H)");
+    lfoBtn.setTooltip("Open dual LFO and Sample & Hold modulator settings");
 
     sliceToggleA.setClickingTogglesState(true);
     sliceToggleB.setClickingTogglesState(true);
@@ -628,8 +680,16 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
     loopSnapBtn.setClickingTogglesState(true);
     sliceToggleA.onClick = [this]
     {
+        const bool on = sliceToggleA.getToggleState();
         if (auto* p = processor.parameters().getParameter(shownMode == PlayMode::Slice ? params::sliceChoke : params::oneshotGate))
-            p->setValueNotifyingHost(sliceToggleA.getToggleState() ? 1.0f : 0.0f);
+            p->setValueNotifyingHost(on ? 1.0f : 0.0f);
+        // Enabling Choke in Slice mode switches voicing to Mono.
+        if (shownMode == PlayMode::Slice && on)
+        {
+            if (auto* mp = processor.parameters().getParameter(params::polyMode))
+                mp->setValueNotifyingHost(1.0f);
+            voicingMode.setSelectedIndex(1, false);
+        }
     };
     sliceToggleB.onClick = [this]
     {
@@ -646,22 +706,31 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
         if (auto* p = processor.parameters().getParameter(params::loopSnapZero))
             p->setValueNotifyingHost(loopSnapBtn.getToggleState() ? 1.0f : 0.0f);
     };
-    startModBtn.onClick = [this] { openStartModPopover(); };
     loopDirBtn.onClick = [this] { showLoopDirPicker(loopDirBtn.getScreenBounds()); };
     filterBtn.onClick = [this] { showFilterPicker(filterBtn.getScreenBounds()); };
     eqBtn.onClick = [this] { openEqPopover(); };
+    modBtn.onClick = [this] { openModPopover(); };
+    lfoBtn.onClick = [this] { openLfoPopover(); };
 
     contextPanel.onSelectProgram = [this](int idx) { processor.selectProgram(idx); };
     contextPanel.onSelectInstrumentSample = [this](int idx) { processor.selectInstrumentSample(idx); };
     contextPanel.onSelectTrackerSlot = [this](int idx) { processor.selectTrackerSlot(idx); };
+    contextPanel.onTagClicked = [this](int64_t tagId) { browser.filterByTag(tagId); };
     addAndMakeVisible(contextPanel);
 
     addChildComponent(popover);
+    searchSyntaxCard = std::make_unique<SearchSyntaxCard>();
+    addChildComponent(*searchSyntaxCard);
 
     applyThemeAndScale();
     const auto extra = processor.extraState();
     sidebarWidth = extra.sidebarWidth;
     browser.setSplitterFractions(extra.browserLibFrac, extra.browserFavFrac);
+    browser.setSectionCollapsed(extra.browserLibCollapsed, extra.browserFavCollapsed);
+    browser.setFilterOptions({ extra.browserHideEmpty, extra.browserHideDuplicates,
+                               extra.browserMergeStereoPairs, extra.browserShowLoops,
+                               extra.browserShowOneShots });
+    browser.setFileLimit(extra.browserFileLimit);
     browser.setFilters(extra.browserFolder, extra.browserSearch, extra.browserStarredOnly,
                        extra.browserTags, extra.browserType, extra.browserCategories,
                        extra.browserCategoryLabel);
@@ -719,21 +788,24 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
         return juce::String(v * 1000.0f, 1) + "ms";
     };
 
-    // Knobs 0..5 = Row 1 (mode/tone parameters), Knobs 6..9 = Row 2 ADSR, Knobs 10..12 = Row 2 Glide/Pan/Level.
-    knobs[10].bindParameter(apvts, params::glideMs, "Glide", false, msFmt);
-    knobs[10].setTooltip("Portamento glide time between notes in Mono / Legato mode");
-    knobs[11].bindParameter(apvts, params::pan, "Pan", true, panFmt);
-    knobs[11].setTooltip("Stereo pan offset (Shift-drag for fine control, double-click to center)");
-    knobs[12].bindParameter(apvts, params::volumeDb, "Level", false, dbFmt);
-    knobs[12].setTooltip("Master output gain in dB");
-    knobs[10].setVisible(true);
+    // Knobs 0..6 = Row 1 (mode/tone parameters), Knobs 7..10 = Row 2 ADSR, Knobs 11..14 = Row 2 Glide/Wide/Pan/Level.
+    knobs[11].bindParameter(apvts, params::glideMs, "Glide", false, msFmt);
+    knobs[11].setTooltip("Portamento glide time between notes in Mono / Legato mode");
+    knobs[12].bindParameter(apvts, params::stereoWidth, "Wide", false, pctFmt);
+    knobs[12].setTooltip("Stereo widener — widens stereo samples and creates mono-compatible stereo from mono");
+    knobs[13].bindParameter(apvts, params::pan, "Pan", true, panFmt);
+    knobs[13].setTooltip("Stereo pan offset (Shift-drag for fine control, double-click to center)");
+    knobs[14].bindParameter(apvts, params::volumeDb, "Level", false, dbFmt);
+    knobs[14].setTooltip("Master output gain in dB");
     knobs[11].setVisible(true);
     knobs[12].setVisible(true);
+    knobs[13].setVisible(true);
+    knobs[14].setVisible(true);
 
     if (mode == PlayMode::Instrument)
     {
         segmentedMode.setReadOnlyBadge("Instrument");
-        // Row 1 (4 knobs centered evenly)
+        // Row 1 (4 knobs)
         knobs[0].bindParameter(apvts, params::tuneSemitones, "Pitch", true, semiFmt);
         knobs[0].setTooltip("Instrument transpose in semitones");
         knobs[1].bindParameter(apvts, params::instCutoff, "Cutoff", true, biPctFmt);
@@ -743,24 +815,23 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
         knobs[3].bindParameter(apvts, params::velSens, "Vel Sens", false, pctFmt);
         knobs[3].setTooltip("Velocity-to-amplitude sensitivity");
         for (int i = 0; i < 4; ++i) knobs[(size_t) i].setVisible(true);
-        for (int i = 4; i < 6; ++i) { knobs[(size_t) i].clearBinding(); knobs[(size_t) i].setVisible(false); }
+        for (int i = 4; i < 7; ++i) { knobs[(size_t) i].clearBinding(); knobs[(size_t) i].setVisible(false); }
 
         // Row 2 ADSR (synced bidirectionally with waveform curve)
-        knobs[6].bindParameter(apvts, params::instAttack, "Attack", true, biPctFmt);
-        knobs[6].setTooltip("Instrument amp envelope Attack offset (synced with curve on waveform)");
-        knobs[7].bindParameter(apvts, params::instDecay, "Decay", true, biPctFmt);
-        knobs[7].setTooltip("Instrument amp envelope Decay offset (synced with curve on waveform)");
-        knobs[8].bindParameter(apvts, params::instSustain, "Sustain", true, biPctFmt);
-        knobs[8].setTooltip("Instrument amp envelope Sustain offset (synced with curve on waveform)");
-        knobs[9].bindParameter(apvts, params::instRelease, "Release", true, biPctFmt);
-        knobs[9].setTooltip("Instrument amp envelope Release offset (synced with curve on waveform)");
-        for (int i = 6; i < 10; ++i) knobs[(size_t) i].setVisible(true);
+        knobs[7].bindParameter(apvts, params::instAttack, "Attack", true, biPctFmt);
+        knobs[7].setTooltip("Instrument amp envelope Attack offset (synced with curve on waveform)");
+        knobs[8].bindParameter(apvts, params::instDecay, "Decay", true, biPctFmt);
+        knobs[8].setTooltip("Instrument amp envelope Decay offset (synced with curve on waveform)");
+        knobs[9].bindParameter(apvts, params::instSustain, "Sustain", true, biPctFmt);
+        knobs[9].setTooltip("Instrument amp envelope Sustain offset (synced with curve on waveform)");
+        knobs[10].bindParameter(apvts, params::instRelease, "Release", true, biPctFmt);
+        knobs[10].setTooltip("Instrument amp envelope Release offset (synced with curve on waveform)");
+        for (int i = 7; i < 11; ++i) knobs[(size_t) i].setVisible(true);
 
         sliceToggleA.setVisible(false);
         sliceToggleB.setVisible(false);
         sliceContBtn.setVisible(false);
         showSliceEnvBtn.setVisible(false);
-        startModBtn.setVisible(false);
         loopDirBtn.setVisible(false);
         loopSnapBtn.setVisible(false);
     }
@@ -769,7 +840,7 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
         segmentedMode.clearReadOnlyBadge();
         segmentedMode.setSelectedIndex((int) mode, false);
 
-        for (int i = 0; i < 6; ++i) knobs[(size_t) i].setVisible(true);
+        for (int i = 0; i < 7; ++i) knobs[(size_t) i].setVisible(true);
 
         if (mode == PlayMode::Oneshot)
         {
@@ -777,24 +848,26 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
             knobs[0].setTooltip("Playback start point (auto-skips leading silence on fresh load)");
             knobs[1].bindParameter(apvts, params::startRand, "Rand", false, pctFmt);
             knobs[1].setTooltip("Random start point offset range per triggered note");
-            knobs[2].bindParameter(apvts, params::tuneSemitones, "Pitch", true, semiFmt);
-            knobs[2].setTooltip("Coarse pitch transpose in semitones");
-            knobs[3].bindParameter(apvts, params::filterCutoff, "Cutoff", false, hzFmt);
-            knobs[3].setTooltip("Master filter cutoff frequency");
-            knobs[4].bindParameter(apvts, params::filterResonance, "Reso", false, pctFmt);
-            knobs[4].setTooltip("Master filter resonance");
-            knobs[5].clearBinding();
-            knobs[5].setVisible(false);
+            knobs[2].bindParameter(apvts, params::oneshotFadeIn, "Fade In", false, pctFmt);
+            knobs[2].setTooltip("Smooth raised-sine fade-in from sample start (% of active range)");
+            knobs[3].bindParameter(apvts, params::oneshotFadeOut, "Fade Out", false, pctFmt);
+            knobs[3].setTooltip("Smooth raised-sine fade-out into sample end (% of active range)");
+            knobs[4].bindParameter(apvts, params::tuneSemitones, "Pitch", true, semiFmt);
+            knobs[4].setTooltip("Coarse pitch transpose in semitones");
+            knobs[5].bindParameter(apvts, params::filterCutoff, "Cutoff", false, hzFmt);
+            knobs[5].setTooltip("Master filter cutoff frequency");
+            knobs[6].bindParameter(apvts, params::filterResonance, "Reso", false, pctFmt);
+            knobs[6].setTooltip("Master filter resonance");
 
-            knobs[6].bindParameter(apvts, params::ampAttack, "Attack", false, adsrTimeFmt);
-            knobs[6].setTooltip("Key-gated Attack ramp time (synced with curve on waveform)");
-            knobs[7].bindParameter(apvts, params::ampDecay, "Decay", false, adsrTimeFmt);
-            knobs[7].setTooltip("Key-gated Decay time to Sustain level (synced with curve on waveform)");
-            knobs[8].bindParameter(apvts, params::ampSustain, "Sustain", false, pctFmt);
-            knobs[8].setTooltip("Key-hold Sustain level (synced with curve on waveform)");
-            knobs[9].bindParameter(apvts, params::ampRelease, "Release", false, adsrTimeFmt);
-            knobs[9].setTooltip("Post key-off Release tail time (synced with curve on waveform)");
-            for (int i = 6; i < 10; ++i) knobs[(size_t) i].setVisible(true);
+            knobs[7].bindParameter(apvts, params::ampAttack, "Attack", false, adsrTimeFmt);
+            knobs[7].setTooltip("Key-gated Attack ramp time (synced with curve on waveform)");
+            knobs[8].bindParameter(apvts, params::ampDecay, "Decay", false, adsrTimeFmt);
+            knobs[8].setTooltip("Key-gated Decay time to Sustain level (synced with curve on waveform)");
+            knobs[9].bindParameter(apvts, params::ampSustain, "Sustain", false, pctFmt);
+            knobs[9].setTooltip("Key-hold Sustain level (synced with curve on waveform)");
+            knobs[10].bindParameter(apvts, params::ampRelease, "Release", false, adsrTimeFmt);
+            knobs[10].setTooltip("Post key-off Release tail time (synced with curve on waveform)");
+            for (int i = 7; i < 11; ++i) knobs[(size_t) i].setVisible(true);
 
             sliceToggleA.setButtonText("Gate");
             sliceToggleA.setTooltip("Gate: ON stops on note-off via ADSR Release; OFF plays to sample end");
@@ -803,7 +876,6 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
             sliceToggleB.setVisible(false);
             sliceContBtn.setVisible(false);
             showSliceEnvBtn.setVisible(false);
-            startModBtn.setVisible(true);
             loopDirBtn.setVisible(false);
             loopSnapBtn.setVisible(false);
         }
@@ -815,28 +887,29 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
             knobs[1].setTooltip("Loop end boundary");
             knobs[2].bindParameter(apvts, params::loopCrossfade, "Xfade", false, pctFmt);
             knobs[2].setTooltip("FL-style equal-power crossfade length as % of loop");
-            knobs[3].bindParameter(apvts, params::tuneSemitones, "Pitch", true, semiFmt);
-            knobs[3].setTooltip("Coarse pitch transpose in semitones");
-            knobs[4].bindParameter(apvts, params::filterCutoff, "Cutoff", false, hzFmt);
-            knobs[4].setTooltip("Master filter cutoff frequency");
-            knobs[5].bindParameter(apvts, params::filterResonance, "Reso", false, pctFmt);
-            knobs[5].setTooltip("Master filter resonance");
+            knobs[3].bindParameter(apvts, params::startRand, "Rand", false, pctFmt);
+            knobs[3].setTooltip("Random start position offset per triggered note");
+            knobs[4].bindParameter(apvts, params::tuneSemitones, "Pitch", true, semiFmt);
+            knobs[4].setTooltip("Coarse pitch transpose in semitones");
+            knobs[5].bindParameter(apvts, params::filterCutoff, "Cutoff", false, hzFmt);
+            knobs[5].setTooltip("Master filter cutoff frequency");
+            knobs[6].bindParameter(apvts, params::filterResonance, "Reso", false, pctFmt);
+            knobs[6].setTooltip("Master filter resonance");
 
-            knobs[6].bindParameter(apvts, params::ampAttack, "Attack", false, adsrTimeFmt);
-            knobs[6].setTooltip("Key-gated Attack ramp time (synced with curve on waveform)");
-            knobs[7].bindParameter(apvts, params::ampDecay, "Decay", false, adsrTimeFmt);
-            knobs[7].setTooltip("Key-gated Decay time to Sustain level (synced with curve on waveform)");
-            knobs[8].bindParameter(apvts, params::ampSustain, "Sustain", false, pctFmt);
-            knobs[8].setTooltip("Key-hold Sustain level (synced with curve on waveform)");
-            knobs[9].bindParameter(apvts, params::ampRelease, "Release", false, adsrTimeFmt);
-            knobs[9].setTooltip("Post key-off Release tail time (synced with curve on waveform)");
-            for (int i = 6; i < 10; ++i) knobs[(size_t) i].setVisible(true);
+            knobs[7].bindParameter(apvts, params::ampAttack, "Attack", false, adsrTimeFmt);
+            knobs[7].setTooltip("Key-gated Attack ramp time (synced with curve on waveform)");
+            knobs[8].bindParameter(apvts, params::ampDecay, "Decay", false, adsrTimeFmt);
+            knobs[8].setTooltip("Key-gated Decay time to Sustain level (synced with curve on waveform)");
+            knobs[9].bindParameter(apvts, params::ampSustain, "Sustain", false, pctFmt);
+            knobs[9].setTooltip("Key-hold Sustain level (synced with curve on waveform)");
+            knobs[10].bindParameter(apvts, params::ampRelease, "Release", false, adsrTimeFmt);
+            knobs[10].setTooltip("Post key-off Release tail time (synced with curve on waveform)");
+            for (int i = 7; i < 11; ++i) knobs[(size_t) i].setVisible(true);
 
             sliceToggleA.setVisible(false);
             sliceToggleB.setVisible(false);
             sliceContBtn.setVisible(false);
             showSliceEnvBtn.setVisible(false);
-            startModBtn.setVisible(false);
             loopDirBtn.setVisible(true);
             loopSnapBtn.setToggleState(apvts.getRawParameterValue(params::loopSnapZero)->load() >= 0.5f, juce::dontSendNotification);
             loopSnapBtn.setVisible(true);
@@ -857,10 +930,12 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
             knobs[4].setTooltip("Master filter resonance");
             knobs[5].bindParameter(apvts, params::velSens, "Vel Sens", false, pctFmt);
             knobs[5].setTooltip("Velocity-to-amplitude sensitivity");
+            knobs[6].clearBinding();
+            knobs[6].setVisible(false);
 
-            for (int i = 6; i < 10; ++i) { knobs[(size_t) i].clearBinding(); knobs[(size_t) i].setVisible(false); }
-            knobs[10].clearBinding();
-            knobs[10].setVisible(false);
+            for (int i = 7; i < 11; ++i) { knobs[(size_t) i].clearBinding(); knobs[(size_t) i].setVisible(false); }
+            knobs[11].clearBinding();
+            knobs[11].setVisible(false);
 
             sliceToggleA.setButtonText("Choke");
             sliceToggleA.setTooltip("Choke: triggering a new slice cuts off any ringing slice");
@@ -874,7 +949,6 @@ void PlayEditor::configureKnobsForMode(PlayMode mode)
             sliceContBtn.setVisible(true);
             showSliceEnvBtn.setToggleState(waveform.isShowingSliceEnvelope(), juce::dontSendNotification);
             showSliceEnvBtn.setVisible(true);
-            startModBtn.setVisible(false);
             loopDirBtn.setVisible(false);
             loopSnapBtn.setVisible(false);
         }
@@ -899,19 +973,32 @@ void PlayEditor::updateStatusChips()
     const bool eqOn = apvts.getRawParameterValue(params::eqEnabled)->load() >= 0.5f;
     static const char* lNames[] = { "Forward", "Ping-Pong", "Sustain" };
     const int ld = juce::jlimit(0, 2, (int) std::lround(apvts.getRawParameterValue(params::loopDirection)->load()));
-    static const char* mNames[] = { "LFO", "Vel", "MW", "AT" };
-    const int ms = juce::jlimit(0, 3, (int) std::lround(apvts.getRawParameterValue(params::startModSource)->load()));
-    const bool modOn = std::abs(apvts.getRawParameterValue(params::startModDepth)->load()) > 0.01f;
+
+    bool anyModActive = false;
+    bool anyLfoShActive = false;
+    for (int i = 0; i < maxModSlots; ++i)
+    {
+        const auto ms = (ModSource) juce::jlimit(0, 7, (int) std::lround(apvts.getRawParameterValue(params::modSlotSrc[(size_t) i])->load()));
+        const auto md = (ModTarget) juce::jlimit(0, modTargetCount - 1, (int) std::lround(apvts.getRawParameterValue(params::modSlotDst[(size_t) i])->load()));
+        const float ma = apvts.getRawParameterValue(params::modSlotAmt[(size_t) i])->load();
+        if (ms != ModSource::Off && md != ModTarget::Off && std::abs(ma) > 0.005f
+            && isModTargetAvailableInMode(md, shownMode))
+        {
+            anyModActive = true;
+            if (ms == ModSource::Lfo1 || ms == ModSource::Lfo2 || ms == ModSource::SampleAndHold)
+                anyLfoShActive = true;
+        }
+    }
 
     filterBtn.setButtonText(fNames[fm]);
     filterBtn.setToggleState(fm > 0, juce::dontSendNotification);
     eqBtn.setToggleState(eqOn, juce::dontSendNotification);
+    modBtn.setToggleState(anyModActive, juce::dontSendNotification);
+    lfoBtn.setToggleState(anyLfoShActive, juce::dontSendNotification);
     loopDirBtn.setButtonText(lNames[ld]);
     loopSnapBtn.setToggleState(apvts.getRawParameterValue(params::loopSnapZero)->load() >= 0.5f, juce::dontSendNotification);
     sliceContBtn.setToggleState(apvts.getRawParameterValue(params::sliceContinuous)->load() >= 0.5f, juce::dontSendNotification);
     showSliceEnvBtn.setToggleState(waveform.isShowingSliceEnvelope(), juce::dontSendNotification);
-    startModBtn.setButtonText(juce::String(mNames[ms]));
-    startModBtn.setToggleState(modOn, juce::dontSendNotification);
 
     const bool mono = apvts.getRawParameterValue(params::polyMode)->load() >= 0.5f;
     voicingMode.setSelectedIndex(mono ? 1 : 0, false);
@@ -925,6 +1012,7 @@ void PlayEditor::syncFromProcessor()
     const auto extra = processor.extraState();
     presetNameBtn.setButtonText(extra.presetName.isNotEmpty() ? extra.presetName : "Init");
     waveform.setAsset(asset);
+    waveform.setRefToneEnabled(processor.engine().isRefToneEnabled());
     waveform.setSingleEnvelope(extra.singleEnvelope);
     waveform.setSlices(processor.sliceRegions(), extra.selectedSlice);
     contextPanel.setAsset(asset);
@@ -1017,37 +1105,79 @@ void PlayEditor::updateHoverHintFromEvent(const juce::MouseEvent& ev)
     setHoverHint({});
 }
 
+void PlayEditor::showSearchSyntaxHelp()
+{
+    if (searchSyntaxCard == nullptr || popover.isShowingContent()) return;
+    const int cardW = juce::jlimit(320, 480, getWidth() - 32);
+    const int cardH = searchSyntaxCard->preferredHeight(cardW);
+    const int x = juce::jlimit(12, juce::jmax(12, getWidth() - cardW - 12), browser.getX());
+    const int y = juce::jlimit(12, juce::jmax(12, getHeight() - cardH - 12), browser.getY() + 34);
+    searchSyntaxCard->setBounds(x, y, cardW, cardH);
+    searchSyntaxCard->setVisible(true);
+    searchSyntaxCard->toFront(false);
+    popover.toFront(false);
+    browser.setSearchSyntaxHelpVisible(true);
+}
+
+void PlayEditor::hideSearchSyntaxHelp()
+{
+    if (searchSyntaxCard != nullptr && searchSyntaxCard->isVisible())
+        searchSyntaxCard->setVisible(false);
+    browser.setSearchSyntaxHelpVisible(false);
+}
+
 void PlayEditor::openPresetsPopover()
 {
+    hideSearchSyntaxHelp();
     auto content = std::make_unique<PresetPopoverContent>(processor, [this] { dismissPopover(); });
     popover.show(std::move(content), presetNameBtn.getBoundsInParent(), 360, 300, false);
 }
 
 void PlayEditor::openEqPopover()
 {
+    hideSearchSyntaxHelp();
     auto content = std::make_unique<PlayEqPopover>(processor.parameters(), processor.engine());
     popover.show(std::move(content), eqBtn.getBoundsInParent(), 520, 308, false);
 }
 
-void PlayEditor::openStartModPopover()
+void PlayEditor::openModPopover()
 {
-    auto content = std::make_unique<StartModPopoverContent>(processor.parameters(), [this] { updateStatusChips(); });
-    popover.show(std::move(content), startModBtn.getBoundsInParent(), 320, 180, false);
+    hideSearchSyntaxHelp();
+    auto content = std::make_unique<PlayModPopover>(
+        processor.parameters(),
+        processor.engine(),
+        [this] { openLfoPopover(0); });
+    popover.show(std::move(content), modBtn.getBoundsInParent(),
+                 PlayModPopover::preferredWidth, PlayModPopover::preferredHeight, false);
+}
+
+void PlayEditor::openLfoPopover(int initialTab)
+{
+    hideSearchSyntaxHelp();
+    auto content = std::make_unique<PlayLfoPopover>(
+        processor.parameters(),
+        processor.engine(),
+        [this] { openModPopover(); },
+        initialTab);
+    popover.show(std::move(content), lfoBtn.getBoundsInParent(),
+                 PlayLfoPopover::preferredWidth, PlayLfoPopover::preferredHeight, false);
 }
 
 void PlayEditor::openSettingsPopover()
 {
+    hideSearchSyntaxHelp();
     auto content = std::make_unique<SettingsPopoverContent>(processor, [this]
     {
         applyThemeAndScale();
         setSize(juce::roundToInt(processor.extraState().windowWidth * editorScale),
                 juce::roundToInt(processor.extraState().windowHeight * editorScale));
     });
-    popover.show(std::move(content), settingsBtn.getBoundsInParent(), 360, 290, false);
+    popover.show(std::move(content), settingsBtn.getBoundsInParent(), 360, 252, false);
 }
 
 void PlayEditor::openHelpPopover()
 {
+    hideSearchSyntaxHelp();
     popover.show(std::make_unique<HelpPopoverContent>(), {}, 500, 360, true);
 }
 
@@ -1283,7 +1413,7 @@ void PlayEditor::resized()
     body.removeFromBottom(10);
     waveform.setBounds(body);
 
-    const int contextW = juce::jlimit(204, 284, deck.getWidth() / 3);
+    const int contextW = juce::jlimit(196, 284, deck.getWidth() / 3);
     auto rightCol = deck.removeFromRight(contextW);
     deck.removeFromRight(12);
 
@@ -1300,30 +1430,32 @@ void PlayEditor::resized()
 
     auto topRow = deck.removeFromTop(32);
     // Compute exact chip row width so segmentedMode + all chips always fit even at 940px min width.
-    const bool compact = topRow.getWidth() < 490;
-    const int chipGap = compact ? 4 : 5;
+    const bool compact = topRow.getWidth() < 510;
+    const int chipGap = compact ? 3 : 5;
     int chipsW = 0;
     auto addChipW = [&](juce::TextButton& b, int cw) { if (b.isVisible()) chipsW += cw + chipGap; };
-    const int wLoopDir = compact ? 64 : 74;
-    const int wLoopSnap = compact ? 40 : 46;
-    const int wToggleA = shownMode == PlayMode::Slice ? (compact ? 44 : 52) : (compact ? 42 : 46);
-    const int wToggleB = compact ? 38 : 44;
-    const int wSliceCont = compact ? 38 : 44;
-    const int wStartMod = compact ? 40 : 48;
-    const int wFilter = compact ? 44 : 52;
-    const int wEq = compact ? 32 : 38;
+    const int wLoopDir = compact ? 60 : 72;
+    const int wLoopSnap = compact ? 36 : 44;
+    const int wToggleA = shownMode == PlayMode::Slice ? (compact ? 42 : 50) : (compact ? 38 : 44);
+    const int wToggleB = compact ? 35 : 42;
+    const int wSliceCont = compact ? 35 : 42;
+    const int wFilter = compact ? 40 : 48;
+    const int wEq = compact ? 28 : 34;
+    const int wMod = compact ? 34 : 40;
+    const int wLfo = compact ? 32 : 38;
     addChipW(loopDirBtn, wLoopDir);
     addChipW(loopSnapBtn, wLoopSnap);
     addChipW(sliceToggleA, wToggleA);
     addChipW(sliceToggleB, wToggleB);
     addChipW(sliceContBtn, wSliceCont);
-    addChipW(startModBtn, wStartMod);
     addChipW(filterBtn, wFilter);
     addChipW(eqBtn, wEq);
+    addChipW(modBtn, wMod);
+    addChipW(lfoBtn, wLfo);
 
-    const int modeW = juce::jlimit(160, 224, topRow.getWidth() - chipsW - 8);
+    const int modeW = juce::jlimit(142, 210, topRow.getWidth() - chipsW - 6);
     segmentedMode.setBounds(topRow.removeFromLeft(modeW).withSizeKeepingCentre(modeW, 26));
-    topRow.removeFromLeft(compact ? 6 : 8);
+    topRow.removeFromLeft(compact ? 5 : 7);
 
     auto placeChip = [&](juce::TextButton& btn, int width)
     {
@@ -1337,24 +1469,26 @@ void PlayEditor::resized()
     if (sliceToggleA.isVisible()) placeChip(sliceToggleA, wToggleA);
     if (sliceToggleB.isVisible()) placeChip(sliceToggleB, wToggleB);
     if (sliceContBtn.isVisible()) placeChip(sliceContBtn, wSliceCont);
-    if (startModBtn.isVisible()) placeChip(startModBtn, wStartMod);
     placeChip(filterBtn, wFilter);
     placeChip(eqBtn, wEq);
+    placeChip(modBtn, wMod);
+    placeChip(lfoBtn, wLfo);
 
     deck.removeFromTop(6);
     auto row1 = deck.removeFromTop(74);
     deck.removeFromTop(6);
     auto row2 = deck;
 
-    // Row 1: lay out visible knobs (5 in Oneshot, 6 in Loop/Slice, 4 in Instrument)
-    const int row1Count = (shownMode == PlayMode::Instrument) ? 4 : (shownMode == PlayMode::Oneshot ? 5 : 6);
+    // Row 1: lay out visible knobs (4 Instrument, 6 Slice, 7 Oneshot & Loop)
+    const int row1Count = (shownMode == PlayMode::Instrument) ? 4
+                        : ((shownMode == PlayMode::Oneshot || shownMode == PlayMode::Loop) ? 7 : 6);
     const int kw1 = row1.getWidth() / row1Count;
     for (int i = 0; i < row1Count; ++i)
         knobs[(size_t) i].setBounds(row1.getX() + i * kw1, row1.getY(), kw1, row1.getHeight());
 
-    // Row 2: 4 ADSR knobs | divider | 3 voicing/output knobs (Glide, Pan, Level)
-    const int sepW = 10;
-    const int kw2 = (row2.getWidth() - sepW) / 7;
+    // Row 2: 4 ADSR knobs | divider | 4 output knobs (Glide, Wide, Pan, Level)
+    const int sepW = 8;
+    const int kw2 = (row2.getWidth() - sepW) / 8;
     const int adsrW = kw2 * 4;
     sliceEnvHintArea = juce::Rectangle<int>(row2.getX(), row2.getY(), adsrW, row2.getHeight());
     if (showSliceEnvBtn.isVisible())
@@ -1363,15 +1497,16 @@ void PlayEditor::resized()
         showSliceEnvBtn.setBounds(sliceEnvHintArea.withSizeKeepingCentre(bw, 30));
     }
     for (int i = 0; i < 4; ++i)
-        knobs[(size_t) (6 + i)].setBounds(row2.getX() + i * kw2, row2.getY(), kw2, row2.getHeight());
+        knobs[(size_t) (7 + i)].setBounds(row2.getX() + i * kw2, row2.getY(), kw2, row2.getHeight());
 
     row2SeparatorArea = juce::Rectangle<int>(row2.getX() + adsrW, row2.getY(), sepW, row2.getHeight());
     const int outX = row2.getX() + adsrW + sepW;
-    const int outW = (row2.getRight() - outX) / 3;
-    for (int i = 0; i < 3; ++i)
-        knobs[(size_t) (10 + i)].setBounds(outX + i * outW, row2.getY(), outW, row2.getHeight());
+    const int outW = (row2.getRight() - outX) / 4;
+    for (int i = 0; i < 4; ++i)
+        knobs[(size_t) (11 + i)].setBounds(outX + i * outW, row2.getY(), outW, row2.getHeight());
 
     popover.setBounds(getLocalBounds());
+    hideSearchSyntaxHelp();
 
     if (! initialising)
         processor.updateWindowSize(juce::roundToInt(w / editorScale), juce::roundToInt(h / editorScale));

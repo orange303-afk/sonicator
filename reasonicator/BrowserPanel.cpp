@@ -676,6 +676,7 @@ void BrowserPanel::showRowContextMenu(const std::vector<SampleRecord>& rows, juc
                                         : "Insert on selected track");
         menu.addItem(2, rows.size() > 1 ? "Insert on separate tracks"
                                         : "Insert on new track");
+        menu.addItem(4, "Load to SONICATOR Play");
     }
     if (catalog.writable() && ! ids.empty())
     {
@@ -686,7 +687,7 @@ void BrowserPanel::showRowContextMenu(const std::vector<SampleRecord>& rows, juc
 
     juce::Component::SafePointer<BrowserPanel> safe(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ screenPos.x, screenPos.y, 1, 1 }),
-                       [safe, paths, ids, allStarred](int result)
+                       [safe, paths, ids, allStarred, screenPos](int result)
                        {
                            if (safe == nullptr || result == 0) return;
                            if (result == 1)
@@ -696,6 +697,44 @@ void BrowserPanel::showRowContextMenu(const std::vector<SampleRecord>& rows, juc
                            else if (result == 2)
                            {
                                safe->insertSamplesWithMode(paths, rea::MultiInsertMode::separateTracks);
+                           }
+                           else if (result == 4 && ! paths.isEmpty())
+                           {
+                               const auto res = rea::loadSampleInSonicatorPlay(paths[0]);
+                               if (res.status == rea::LoadInPlayStatus::pluginNotInstalled)
+                               {
+                                   auto* dlg = new juce::AlertWindow(
+                                       "SONICATOR Play not installed",
+                                       "SONICATOR Play (VST3/AU) was not found in REAPER.\n"
+                                       "Download and install it, then rescan plug-ins in REAPER Preferences.",
+                                       juce::MessageBoxIconType::InfoIcon);
+                                   dlg->setLookAndFeel(&safe->getLookAndFeel());
+                                   dlg->setAlwaysOnTop(true);
+                                   dlg->addButton("Download (GitHub)", 1, juce::KeyPress(juce::KeyPress::returnKey));
+                                   dlg->addButton("Gumroad", 2);
+                                   dlg->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+                                   auto b = dlg->getBounds();
+                                   if (const auto* disp = juce::Desktop::getInstance().getDisplays().getDisplayForPoint(screenPos))
+                                       b = b.withCentre(screenPos).constrainedWithin(disp->userArea.reduced(8));
+                                   else
+                                       b = b.withCentre(screenPos);
+                                   dlg->setBounds(b);
+                                   dlg->enterModalState(true, juce::ModalCallbackFunction::create([](int choice)
+                                   {
+                                       if (choice == 1)
+                                           juce::URL("https://github.com/orange303-afk/sonicator/releases/latest").launchInDefaultBrowser();
+                                       else if (choice == 2)
+                                           juce::URL("https://ilyaorange.gumroad.com").launchInDefaultBrowser();
+                                   }), true);
+                               }
+                               else if (res.status == rea::LoadInPlayStatus::failed && res.message.isNotEmpty())
+                               {
+                                   safe->statusLabel.setText(res.message, juce::dontSendNotification);
+                               }
+                               else
+                               {
+                                   safe->updateStatus();
+                               }
                            }
                            else if (result == 3 && safe->catalog.writable())
                            {

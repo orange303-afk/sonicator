@@ -2,6 +2,7 @@
 #include "core/database/Database.h"
 #include "core/database/SampleRepository.h"
 #include "core/settings/AppSettings.h"
+#include "core/settings/PlayHandoff.h"
 #include "TestHelpers.h"
 using namespace sonicator;
 
@@ -162,4 +163,67 @@ TEST_CASE("An existing-only catalog open never creates a file", "[reasonicator][
     const auto path = t.dir.getChildFile("missing.sqlite");
     REQUIRE_THROWS(Database(path, Database::AccessMode::existing));
     REQUIRE_FALSE(path.existsAsFile());
+}
+
+TEST_CASE("LibraryFilter mergeStereoPairs toggles non-representative partner visibility", "[reasonicator][database]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("reasonicator-stereo.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    auto addMono = [&](const juce::String& name)
+    {
+        SampleRecord record;
+        record.filePath = "/lib/" + name;
+        record.fileName = name;
+        record.format = "WAV";
+        record.fileHash = name;
+        record.numChannels = 1;
+        record.sampleRate = 44100.0;
+        record.duration = 1.0;
+        return repo.upsert(record);
+    };
+    addMono("pad.L.wav");
+    addMono("pad.R.wav");
+    addMono("solo.wav");
+    REQUIRE(repo.refreshDuplicates());
+
+    LibraryFilter merged;
+    merged.mergeStereoPairs = true;
+    CHECK(countMatching(repo, merged) == 2);
+
+    LibraryFilter separate;
+    separate.mergeStereoPairs = false;
+    CHECK(countMatching(repo, separate) == 3);
+}
+
+TEST_CASE("PlayHandoff writes, consumes once, clears and expires pending load files", "[reasonicator][settings]")
+{
+    TestDirectory t;
+    const auto settingsFile = t.dir.getChildFile("settings.json");
+    const auto wav = t.wave("to-play.wav", 440.0, 2, 1000);
+
+    // Write + single consume
+    REQUIRE(playHandoff::writePendingLoad(settingsFile, wav));
+    REQUIRE(playHandoff::pendingLoadFile(settingsFile).existsAsFile());
+    CHECK(playHandoff::consumePendingLoad(settingsFile) == wav);
+    CHECK_FALSE(playHandoff::pendingLoadFile(settingsFile).existsAsFile());
+    CHECK_FALSE(playHandoff::consumePendingLoad(settingsFile).existsAsFile());
+
+    // Clear removes pending handoff
+    REQUIRE(playHandoff::writePendingLoad(settingsFile, wav));
+    playHandoff::clearPendingLoad(settingsFile);
+    CHECK_FALSE(playHandoff::pendingLoadFile(settingsFile).existsAsFile());
+
+    // Non-existent sample is refused
+    CHECK_FALSE(playHandoff::writePendingLoad(settingsFile, t.dir.getChildFile("missing.wav")));
+
+    // Expired timestamp returns empty and cleans up the file
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty("path", wav.getFullPathName());
+    obj->setProperty("timestampMs", (juce::int64) (juce::Time::currentTimeMillis() - 30000));
+    const auto target = playHandoff::pendingLoadFile(settingsFile);
+    REQUIRE(target.replaceWithText(juce::JSON::toString(juce::var(obj), false)));
+    CHECK_FALSE(playHandoff::consumePendingLoad(settingsFile, 15000).existsAsFile());
+    CHECK_FALSE(target.existsAsFile());
 }

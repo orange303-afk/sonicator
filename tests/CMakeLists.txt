@@ -140,6 +140,8 @@ target_sources(SonicatorTests PRIVATE
     ${CMAKE_SOURCE_DIR}/play/ui/PlaySegmentedBar.cpp
     ${CMAKE_SOURCE_DIR}/play/ui/PlayPopover.cpp
     ${CMAKE_SOURCE_DIR}/play/ui/PlayEqPopover.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayModPopover.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayLfoPopover.cpp
     ${CMAKE_SOURCE_DIR}/play/ui/PlayWaveformStage.cpp
     ${CMAKE_SOURCE_DIR}/play/ui/PlayContextPanel.cpp
     ${CMAKE_SOURCE_DIR}/play/ui/PlayBrowserPanel.cpp

@@ -13,12 +13,21 @@
 namespace sonicator::play {
 
 // Left sidebar matching the Studio aesthetic:
-// Search + Star filter, Tags/Type/Category filter chips, movable splitters between
+// Search + Star filter, Tags/Type/Show filter chips, movable splitters between
 // expandable LIBRARIES folder tree, FAVORITES list, and virtualized FILES list.
 // Strictly read-only against Sonicator's live SQLite catalog.
 class PlayBrowserPanel final : public juce::Component
 {
 public:
+    struct FilterOptions
+    {
+        bool hideEmpty = true;
+        bool hideDuplicates = false;
+        bool mergeStereoPairs = true;
+        bool showLoops = true;
+        bool showOneShots = true;
+    };
+
     PlayBrowserPanel(const juce::File& databaseFile, const juce::File& settingsFile);
     ~PlayBrowserPanel() override;
 
@@ -29,7 +38,15 @@ public:
     void setFilters(const juce::String& folder, const juce::String& search, bool starredOnly,
                     const std::vector<int64_t>& tagIds, const juce::String& type,
                     const juce::StringArray& categories, const juce::String& categoryLabel);
+    void filterByTag(int64_t tagId);
+    void setFilterOptions(const FilterOptions& opts);
+    FilterOptions filterOptions() const noexcept { return filterOpts; }
+    void setFileLimit(int limit);
+    int fileLimit() const noexcept { return maxDisplayFiles; }
     void setSplitterFractions(float libFrac, float favFrac);
+    void setSectionCollapsed(bool libCollapsed, bool favCollapsed);
+    bool isLibrariesCollapsed() const noexcept { return librariesList.isCollapsed(); }
+    bool isFavoritesCollapsed() const noexcept { return favoritesList.isCollapsed(); }
 
     juce::String currentFolder() const { return activeFolder; }
     juce::String currentSearch() const { return searchField.getText(); }
@@ -46,22 +63,35 @@ public:
     // Helpers for automated UI testing
     void openTagsPopover();
     void openTypePopover();
-    void openCategoryPopover();
+    void openShowPopover();
+    void openFileLimitPopover();
     bool toggleFolderExpanded(const juce::String& folderPath);
+    bool toggleFavoriteFolderExpanded(const juce::String& folderPath);
     int libraryRowCount() const noexcept { return librariesList.rowCount(); }
+    int favoriteRowCount() const noexcept { return favoritesList.rowCount(); }
+    juce::Rectangle<int> filesCountRectForTest() const noexcept { return filesList.headerCountBounds().translated(filesList.getX(), filesList.getY()); }
     juce::TextButton& tagsButton() noexcept { return tagsFilterBtn; }
     juce::TextButton& typeButton() noexcept { return typeFilterBtn; }
-    juce::TextButton& categoryButton() noexcept { return categoryFilterBtn; }
+    juce::TextButton& showButton() noexcept { return showFilterBtn; }
     juce::TextEditor& searchEditor() noexcept { return searchField; }
     juce::TextButton& searchClearButton() noexcept { return searchClearBtn; }
     void populateFilesForTest(const std::vector<std::pair<juce::String, juce::String>>& items);
     int filesScrollOffset() const noexcept { return filesList.scrollOffset(); }
+    int fileRowCountForTest() const noexcept { return filesList.rowCount(); }
+    juce::String fileBadgeAtForTest(int idx) const { const auto* r = filesList.row(idx); return r != nullptr ? r->badge : juce::String(); }
     juce::Rectangle<int> filesScrollbarBounds() const noexcept { return filesList.scrollbarLaneRect().translated(filesList.getX(), filesList.getY()); }
     juce::Component& filesListComponent() noexcept { return filesList; }
+    juce::Component& librariesListComponent() noexcept { return librariesList; }
+    juce::Component& favoritesListComponent() noexcept { return favoritesList; }
+    void setSearchSyntaxHelpVisible(bool visible);
 
     std::function<void(const juce::File&)> onSampleSelected;
     std::function<void()> onFilterChanged;
-    std::function<void(float libFrac, float favFrac)> onLayoutChanged;
+    std::function<void(const FilterOptions&)> onFilterOptionsChanged;
+    std::function<void(int limit)> onFileLimitChanged;
+    std::function<void(float libFrac, float favFrac, bool libCollapsed, bool favCollapsed)> onLayoutChanged;
+    std::function<void()> onShowSearchSyntaxHelp;
+    std::function<void()> onHideSearchSyntaxHelp;
     std::function<void(std::unique_ptr<juce::Component>, juce::Rectangle<int> screenAnchor, int w, int h)> onShowPopover;
     std::function<void()> onDismissPopover;
 
@@ -86,9 +116,12 @@ private:
         bool expanded = false;
     };
 
-    class SectionList final : public juce::Component
+    class SectionList final : public juce::Component,
+                              public juce::SettableTooltipClient
     {
     public:
+        static constexpr int headerHeightPx = 26;
+
         explicit SectionList(const juce::String& headerTitle);
         void setRows(std::vector<ListRow> nextRows, int selectedIndex, bool preserveScroll = false);
         void setSelectedIndex(int idx);
@@ -98,9 +131,16 @@ private:
         void ensureVisible(int idx);
         int scrollOffset() const noexcept { return scrollY; }
         juce::Rectangle<int> scrollbarLaneRect() const noexcept;
+        void setCollapsible(bool canCollapse) noexcept;
+        void setCollapsed(bool isCollapsed) noexcept;
+        bool isCollapsed() const noexcept { return collapsed; }
+        void setHeaderCountText(const juce::String& text);
+        juce::Rectangle<int> headerCountBounds() const noexcept { return headerCountRect; }
 
         std::function<void(int)> onPick;
         std::function<void(int)> onToggleExpand;
+        std::function<void()> onToggleCollapsed;
+        std::function<void(juce::Rectangle<int> screenAnchor)> onHeaderCountClick;
 
         void paint(juce::Graphics&) override;
         void resized() override;
@@ -124,11 +164,39 @@ private:
         int scrollY = 0;
         bool scrollbarHovered = false;
         bool draggingScrollbar = false;
+        bool collapsible = false;
+        bool collapsed = false;
+        bool chevronHovered = false;
+        juce::String headerCountOverride;
+        juce::Rectangle<int> headerCountRect;
+        bool headerCountHovered = false;
         int scrollDragStartY = 0;
         int scrollDragStartVal = 0;
-        static constexpr int headerH = 26;
+        static constexpr int headerH = headerHeightPx;
         static constexpr int rowH = 25;
         static constexpr int scrollbarLaneW = 12;
+    };
+
+    class PlaySearchField final : public juce::TextEditor, private juce::Timer
+    {
+    public:
+        PlaySearchField();
+        std::function<void()> onSyntaxHelp;
+        std::function<void()> onSyntaxHelpHide;
+        void setSyntaxHelpVisible(bool on) noexcept { syntaxHelpVisible = on; }
+        void hideSyntaxHelp();
+        void paintOverChildren(juce::Graphics&) override;
+        void mouseDown(const juce::MouseEvent&) override;
+        void mouseMove(const juce::MouseEvent&) override;
+        void mouseExit(const juce::MouseEvent&) override;
+        bool keyPressed(const juce::KeyPress&) override;
+
+    private:
+        void timerCallback() override;
+        static constexpr int magnifierWidth = 26;
+        static constexpr int syntaxHelpDelayMs = 420;
+        bool hoverWaiting = false;
+        bool syntaxHelpVisible = false;
     };
 
     class FilterChipButton final : public juce::TextButton
@@ -147,9 +215,14 @@ private:
     };
 
     void runQuery();
+    void openFileLimitPopoverAt(juce::Rectangle<int> screenAnchor);
     void applyFolderIndex(const FolderIndex& idx);
     void rebuildLibraryRows(bool preserveScroll);
-    void appendFolderRows(std::vector<ListRow>& rows, const juce::String& path, int depth, int& sel);
+    void rebuildFavoriteRows(bool preserveScroll);
+    void updateFilesHeaderCount();
+    const std::set<juce::String>* findFolderChildren(const juce::String& path) const;
+    void appendFolderRows(std::vector<ListRow>& rows, const juce::String& path, int depth, int& sel,
+                          const std::set<juce::String>& expandedSet, bool trackSelection);
     void expandAncestorsOf(const juce::String& path);
     void updateFilterChips();
     void updateSearchClearVisibility();
@@ -164,12 +237,12 @@ private:
     std::unique_ptr<FolderIndexRunner> folderRunner;
     std::unique_ptr<LibraryQueryRunner> queryRunner;
 
-    juce::TextEditor searchField;
+    PlaySearchField searchField;
     juce::TextButton searchClearBtn;
     juce::TextButton starFilterBtn;
     FilterChipButton tagsFilterBtn;
     FilterChipButton typeFilterBtn;
-    FilterChipButton categoryFilterBtn;
+    FilterChipButton showFilterBtn;
 
     SectionList librariesList { "Libraries" };
     SectionList favoritesList { "Favorites" };
@@ -177,6 +250,8 @@ private:
 
     FolderIndex cachedFolderIndex;
     std::set<juce::String> expandedFolders;
+    std::set<juce::String> expandedFavoriteFolders;
+    bool activeFromFavorites = false;
     std::vector<Tag> cachedTags;
     juce::StringArray cachedTypes;
     bool hasUcsColumns = false;
@@ -187,6 +262,8 @@ private:
     juce::String selectedType;
     juce::StringArray selectedCategories;
     juce::String selectedCategoryLabel;
+    FilterOptions filterOpts;
+    int maxDisplayFiles = 500;
 
     float libFraction = 0.28f;
     float favFraction = 0.22f;

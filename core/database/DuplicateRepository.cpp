@@ -1,7 +1,10 @@
 #include "DuplicateRepository.h"
 #include "CatalogDbInternal.h"
 #include "SqliteHelpers.h"
+#include "core/audio/StereoPair.h"
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <set>
 
 namespace sonicator {
@@ -127,7 +130,7 @@ bool DuplicateRepository::refreshDuplicates(const std::function<bool()>& cancel)
             bool pairKeysReady = false;
             {
                 detail::Statement marker(handle,
-                    "SELECT value FROM smart_meta WHERE key='pair_keys_v1'");
+                    "SELECT value FROM smart_meta WHERE key='pair_keys_v2'");
                 pairKeysReady = marker.step() && marker.integer(0) != 0;
             }
             if (! pairKeysReady)
@@ -138,7 +141,9 @@ bool DuplicateRepository::refreshDuplicates(const std::function<bool()>& cancel)
                     " lower(name) LIKE '%-l.%' OR lower(name) LIKE '%-r.%'"
                     " OR lower(name) LIKE '%_l.%' OR lower(name) LIKE '%_r.%'"
                     " OR lower(name) LIKE '%.l.%' OR lower(name) LIKE '%.r.%'"
-                    " OR lower(name) LIKE '% l.%' OR lower(name) LIKE '% r.%')");
+                    " OR lower(name) LIKE '% l.%' OR lower(name) LIKE '% r.%'"
+                    " OR lower(name) LIKE '%l.%' OR lower(name) LIKE '%r.%'"
+                    " OR lower(name) LIKE '%left.%' OR lower(name) LIKE '%right.%')");
                 detail::Statement update(handle,
                     "UPDATE samples SET pair_key=?,pair_side=? WHERE id=?");
                 while (select.step())
@@ -154,7 +159,7 @@ bool DuplicateRepository::refreshDuplicates(const std::function<bool()>& cancel)
                     update.integer(3, select.integer(0)); update.step();
                 }
                 detail::exec(handle,
-                    "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('pair_keys_v1',1);");
+                    "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('pair_keys_v2',1);");
             }
         }
         detail::exec(handle, "DELETE FROM stereo_pairs;");
@@ -174,6 +179,76 @@ bool DuplicateRepository::refreshDuplicates(const std::function<bool()>& cancel)
             " AND abs(l.duration-r.duration)<0.001 AND l.ignored=0 AND r.ignored=0"
             " AND l.missing=0 AND r.missing=0;";
         detail::exec(handle, stereoPairSql);
+        // Pair remaining consecutive numbered mono stems such as "80 3312 04L.wav" / "80 3312 05R.wav".
+        {
+            struct SeqCandidate
+            {
+                int64_t id = 0;
+                int side = 0;
+                int seqNumber = -1;
+                double duration = 0.0;
+                bool paired = false;
+            };
+            std::map<juce::String, std::vector<SeqCandidate>> seqGroups;
+            detail::Statement unpaired(handle,
+                "SELECT s.id,s.name,s.path,s.rate,s.duration,s.pair_side FROM samples s"
+                " WHERE s.pair_key<>'' AND s.pair_side IN (-1,1)"
+                " AND s.channels=1 AND s.rate>0 AND s.duration>0"
+                " AND s.ignored=0 AND s.missing=0"
+                " AND NOT EXISTS (SELECT 1 FROM stereo_pairs sp WHERE sp.sample_id=s.id)");
+            while (unpaired.step())
+            {
+                const auto name = unpaired.text(1);
+                const auto path = unpaired.text(2);
+                const auto rate = unpaired.real(3);
+                const auto duration = unpaired.real(4);
+                const auto side = (int) unpaired.integer(5);
+                const auto parsed = parseStereoName(name);
+                if (parsed.seqNumber < 0 || parsed.side != side) continue;
+                const auto folder = detail::nativePath(detail::parentPath(path));
+                const auto ext = name.fromLastOccurrenceOf(".", true, false).toLowerCase();
+                const auto groupKey = folder + "\n" + ext + "\n" + parsed.seqPrefix.toLowerCase()
+                                      + "\n" + juce::String(juce::roundToInt(rate));
+                seqGroups[groupKey].push_back({ unpaired.integer(0), side, parsed.seqNumber, duration, false });
+            }
+            detail::Statement insertPair(handle,
+                "INSERT OR IGNORE INTO stereo_pairs(sample_id,representative_id,partner_id,is_representative)"
+                " VALUES(?,?,?,?)");
+            for (auto& [key, group] : seqGroups)
+            {
+                if (group.size() < 2) continue;
+                std::sort(group.begin(), group.end(), [](const SeqCandidate& a, const SeqCandidate& b) {
+                    if (a.seqNumber != b.seqNumber) return a.seqNumber < b.seqNumber;
+                    return a.id < b.id;
+                });
+                for (size_t i = 0; i < group.size(); ++i)
+                {
+                    if (group[i].paired || group[i].side != -1) continue;
+                    for (size_t j = i + 1; j < group.size(); ++j)
+                    {
+                        if (group[j].seqNumber > group[i].seqNumber + 1) break;
+                        if (group[j].paired || group[j].side != 1) continue;
+                        if (group[j].seqNumber != group[i].seqNumber + 1) continue;
+                        if (std::abs(group[i].duration - group[j].duration) >= 0.001) continue;
+                        group[i].paired = true;
+                        group[j].paired = true;
+                        insertPair.reset();
+                        insertPair.integer(1, group[i].id);
+                        insertPair.integer(2, group[i].id);
+                        insertPair.integer(3, group[j].id);
+                        insertPair.integer(4, 1);
+                        insertPair.step();
+                        insertPair.reset();
+                        insertPair.integer(1, group[j].id);
+                        insertPair.integer(2, group[i].id);
+                        insertPair.integer(3, group[j].id);
+                        insertPair.integer(4, 0);
+                        insertPair.step();
+                        break;
+                    }
+                }
+            }
+        }
         detail::exec(handle, "DELETE FROM duplicates;");
         detail::Statement groups(handle,
             "SELECT hash FROM samples WHERE hash<>'' AND size>0 AND ignored=0"
