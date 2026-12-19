@@ -1,0 +1,43 @@
+#pragma once
+#include "play/dsp/PlayTypes.h"
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_core/juce_core.h>
+#include <juce_data_structures/juce_data_structures.h>
+#include <vector>
+
+namespace sonicator::play {
+
+struct PlayExtraState
+{
+    static constexpr int currentVersion = 1;
+    static constexpr int defaultWidth = 1140;
+    static constexpr int defaultHeight = 740;
+    static constexpr int minimumWidth = 940;
+    static constexpr int minimumHeight = 620;
+    static constexpr int maximumWidth = 1920;
+    static constexpr int maximumHeight = 1200;
+    static constexpr size_t maxSerializedBytes = 256 * 1024;
+
+    juce::String sourcePath;
+    int subIndex = 0;         // program index (SF2/KRZ) or sample slot (tracker)
+    int sampleIndex = 0;      // selected zone/sample inside instrument
+    juce::String presetName = "Init";
+    juce::String browserFolder;
+    juce::String browserSearch;
+    bool browserStarredOnly = false;
+    int selectedSlice = 0;
+    int windowWidth = defaultWidth;
+    int windowHeight = defaultHeight;
+    int sidebarWidth = 252;
+
+    EnvelopeCurve singleEnvelope = EnvelopeCurve::makeDefaultOneshot();
+    std::vector<int64_t> sliceStarts;
+    std::vector<EnvelopeCurve> sliceEnvelopes;
+
+    static juce::MemoryBlock serialize(const PlayExtraState& extra, const juce::ValueTree& apvtsState);
+    static bool deserialize(const void* data, size_t size,
+                            PlayExtraState& outExtra,
+                            juce::ValueTree& outApvtsState);
+};
+
+} // namespace sonicator::play

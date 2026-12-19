@@ -1,0 +1,96 @@
+#pragma once
+#include "play/PlayProcessor.h"
+#include "play/ui/PlayBrowserPanel.h"
+#include "play/ui/PlayContextPanel.h"
+#include "play/ui/PlayKnob.h"
+#include "play/ui/PlayPopover.h"
+#include "play/ui/PlaySegmentedBar.h"
+#include "play/ui/PlayWaveformStage.h"
+#include "ui/shell/Theme.h"
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
+#include <memory>
+
+namespace sonicator::play {
+
+class PlayEditor final : public juce::AudioProcessorEditor,
+                         private juce::Timer
+{
+public:
+    explicit PlayEditor(PlayProcessor& processor);
+    ~PlayEditor() override;
+
+    void paint(juce::Graphics&) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
+    bool keyPressed(const juce::KeyPress&) override;
+
+    // Public helpers for automated UI verification & screenshot inspection.
+    PlayMode activeMode() const noexcept { return shownMode; }
+    PlayWaveformStage& waveformStage() noexcept { return waveform; }
+    PlayContextPanel& contextView() noexcept { return contextPanel; }
+    PlaySegmentedBar& modeBar() noexcept { return segmentedMode; }
+    PlayPopoverOverlay& popoverOverlay() noexcept { return popover; }
+    void openPresetsPopover();
+    void openEqPopover();
+    void openSettingsPopover();
+    void openHelpPopover();
+    void dismissPopover();
+
+private:
+    void timerCallback() override;
+    void applyThemeAndScale();
+    void syncFromProcessor();
+    void configureKnobsForMode(PlayMode mode);
+    void updateStatusChips();
+    void showFilterPicker(juce::Rectangle<int> anchor);
+    void showLoopDirPicker(juce::Rectangle<int> anchor);
+    void showRootNotePicker(juce::Rectangle<int> anchor);
+
+    void paintHeaderBrand(juce::Graphics&, juce::Rectangle<float>);
+    void paintPeakMeter(juce::Graphics&, juce::Rectangle<float>);
+    void paintStatusBar(juce::Graphics&, juce::Rectangle<float>);
+
+    PlayProcessor& processor;
+    SonicatorLookAndFeel lnf;
+    float editorScale = 1.0f;
+    int lastStateGen = -1;
+    int lastAssetGen = -1;
+    PlayMode shownMode = PlayMode::Oneshot;
+    bool initialising = true;
+    int sidebarWidth = 252;
+    bool draggingSplitter = false;
+    int splitterStartWidth = 252;
+    int splitterStartX = 0;
+
+    float meterL = 0.0f, meterR = 0.0f;
+    PlayTelemetrySnapshot lastTel;
+    int activeVoices = 0;
+    int lastMidiNote = -1;
+
+    // Header controls
+    juce::TextButton presetPrevBtn, presetNextBtn, presetNameBtn { "Init" };
+    juce::TextButton settingsBtn { "Settings" };
+    juce::TextButton helpBtn { "?" };
+
+    // Main workspace
+    PlayBrowserPanel browser;
+    PlayWaveformStage waveform;
+    PlaySegmentedBar segmentedMode;
+    std::array<PlayKnob, 8> knobs;
+    juce::TextButton sliceToggleA { "Choke" };
+    juce::TextButton sliceToggleB { "Gate" };
+    juce::TextButton sliceRedetectBtn { "Re-slice" };
+    PlayContextPanel contextPanel;
+    PlayPopoverOverlay popover;
+
+    juce::Rectangle<int> splitterRect;
+    juce::Rectangle<float> meterRect;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PlayEditor)
+};
+
+} // namespace sonicator::play

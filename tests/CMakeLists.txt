@@ -126,3 +126,22 @@ target_sources(SonicatorTests PRIVATE TestCloudBuild.cpp)
 target_sources(SonicatorTests PRIVATE TestHoverAudition.cpp)
 target_sources(SonicatorTests PRIVATE TestCloudView.cpp)
 target_sources(SonicatorTests PRIVATE TestCloudScreenshot.cpp)
+# SONICATOR Play sampler plugin sources (PlayFactory.cpp stays out to avoid createPluginFilter clash).
+target_sources(SonicatorTests PRIVATE
+    TestPlayArticulation.cpp
+    TestPlayEngine.cpp
+    TestPlayStateAndPresets.cpp
+    TestPlayUI.cpp
+    ${CMAKE_SOURCE_DIR}/play/dsp/PlayAssetLoader.cpp
+    ${CMAKE_SOURCE_DIR}/play/dsp/PlayEngine.cpp
+    ${CMAKE_SOURCE_DIR}/play/state/PlayState.cpp
+    ${CMAKE_SOURCE_DIR}/play/state/PlayPresetStore.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayKnob.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlaySegmentedBar.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayPopover.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayEqPopover.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayWaveformStage.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayContextPanel.cpp
+    ${CMAKE_SOURCE_DIR}/play/ui/PlayBrowserPanel.cpp
+    ${CMAKE_SOURCE_DIR}/play/PlayProcessor.cpp
+    ${CMAKE_SOURCE_DIR}/play/PlayEditor.cpp)

@@ -1,4 +1,5 @@
 #pragma once
+#include "core/sampler/InstrumentArticulation.h"
 #include "core/sampler/SamplerTypes.h"
 #include <juce_core/juce_core.h>
 #include <cstdint>
@@ -14,6 +15,7 @@ struct Sf2Zone
     int exclusiveClass = 0;    // choke group; 0 means none
     double attenuationDb = 0;
     double pan = 0;            // -1 left .. +1 right
+    InstrumentArticulation articulation;
 };
 struct Sf2Preset
 {

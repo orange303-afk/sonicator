@@ -1,4 +1,5 @@
 #pragma once
+#include "InstrumentArticulation.h"
 #include "SamplerTypes.h"
 #include <juce_core/juce_core.h>
 #include <vector>
@@ -14,6 +15,7 @@ struct ExternalZone
     int64_t start = 0, end = 0, loopStart = 0, loopEnd = 0;
     bool looping = false;
     bool oneShot = false;
+    InstrumentArticulation articulation;
 };
 // One program of a multi-program bank (a Kurzweil K2000 program). EXS24 and NKI leave this empty.
 struct InstrumentProgram

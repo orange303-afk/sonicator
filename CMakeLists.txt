@@ -347,6 +347,10 @@ endif()
 if(SONICATOR_BUILD_PLUGIN)
     add_subdirectory(plugin)
 endif()
+option(SONICATOR_BUILD_PLAY "Build the SONICATOR Play VST3/AU sampler plugin" OFF)
+if(SONICATOR_BUILD_PLAY)
+    add_subdirectory(play)
+endif()
 # ReaSonicator is a native REAPER extension: a browser docked inside REAPER that reads the
 # application's catalog. It is not a plugin on a track, so it is a separate target.
 option(SONICATOR_BUILD_REASONICATOR "Build the ReaSonicator REAPER extension" OFF)

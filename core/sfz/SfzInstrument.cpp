@@ -530,6 +530,49 @@ bool loadSfzInstrument(const juce::File& file, FileInstrument& instrument, juce:
             zone.looping = zone.loopEnd > zone.loopStart;
         }
         zone.oneShot = oneShot;
+        zone.articulation.loopMode = oneShot ? ZoneLoopMode::None
+            : (loopMode == "loop_sustain" || loopMode == "sustain" ? ZoneLoopMode::Sustain
+               : (zone.looping ? ZoneLoopMode::Continuous : ZoneLoopMode::None));
+        // SFZ articulation opcodes (AHDSR, filter, velocity, LFOs, choke, pitch bend).
+        auto& a = zone.articulation;
+        auto hasOp = [&](const char* k) { return merged.count(k) != 0; };
+        if (hasOp("ampeg_delay"))   { a.ampEnv.delaySec = (float) std::clamp(doubleOpcode(merged, "ampeg_delay", 0.0), 0.0, 60.0); a.ampEnv.specified = true; }
+        if (hasOp("ampeg_attack"))  { a.ampEnv.attackSec = (float) std::clamp(doubleOpcode(merged, "ampeg_attack", 0.002), 0.0, 60.0); a.ampEnv.specified = true; }
+        if (hasOp("ampeg_hold"))    { a.ampEnv.holdSec = (float) std::clamp(doubleOpcode(merged, "ampeg_hold", 0.0), 0.0, 60.0); a.ampEnv.specified = true; }
+        if (hasOp("ampeg_decay"))   { a.ampEnv.decaySec = (float) std::clamp(doubleOpcode(merged, "ampeg_decay", 0.0), 0.0, 60.0); a.ampEnv.specified = true; }
+        if (hasOp("ampeg_sustain")) { a.ampEnv.sustainLevel = (float) std::clamp(doubleOpcode(merged, "ampeg_sustain", 100.0) * 0.01, 0.0, 1.0); a.ampEnv.specified = true; }
+        if (hasOp("ampeg_release")) { a.ampEnv.releaseSec = (float) std::clamp(doubleOpcode(merged, "ampeg_release", 0.04), 0.0, 60.0); a.ampEnv.specified = true; }
+        if (hasOp("amp_veltrack"))  { a.velToAmp = (float) std::clamp(doubleOpcode(merged, "amp_veltrack", 100.0) * 0.01, 0.0, 1.0); }
+        const auto filType = stringOpcode(merged, "fil_type").toLowerCase();
+        if (filType.startsWith("lpf"))      a.filterMode = FilterMode::LowPass;
+        else if (filType.startsWith("hpf")) a.filterMode = FilterMode::HighPass;
+        else if (filType.startsWith("bpf")) a.filterMode = FilterMode::BandPass;
+        else if (hasOp("cutoff"))           a.filterMode = FilterMode::LowPass;
+        if (hasOp("cutoff"))      a.filterCutoffHz = (float) std::clamp(doubleOpcode(merged, "cutoff", 20000.0), 20.0, 20000.0);
+        if (hasOp("resonance"))   a.filterResonance = (float) std::clamp(doubleOpcode(merged, "resonance", 0.0) / 40.0, 0.0, 0.95);
+        if (hasOp("fil_keytrack")) a.filterKeyTrack = (float) std::clamp(doubleOpcode(merged, "fil_keytrack", 0.0) / 100.0, 0.0, 2.0);
+        if (hasOp("fil_veltrack")) a.velToFilterCents = (float) std::clamp(-doubleOpcode(merged, "fil_veltrack", 0.0), -12000.0, 12000.0);
+        if (hasOp("fileg_attack"))  { a.modEnv.attackSec = (float) std::clamp(doubleOpcode(merged, "fileg_attack", 0.002), 0.0, 60.0); a.modEnv.specified = true; }
+        if (hasOp("fileg_decay"))   { a.modEnv.decaySec = (float) std::clamp(doubleOpcode(merged, "fileg_decay", 0.0), 0.0, 60.0); a.modEnv.specified = true; }
+        if (hasOp("fileg_sustain")) { a.modEnv.sustainLevel = (float) std::clamp(doubleOpcode(merged, "fileg_sustain", 0.0) * 0.01, 0.0, 1.0); a.modEnv.specified = true; }
+        if (hasOp("fileg_release")) { a.modEnv.releaseSec = (float) std::clamp(doubleOpcode(merged, "fileg_release", 0.04), 0.0, 60.0); a.modEnv.specified = true; }
+        if (hasOp("fileg_depth"))   a.modEnvToFilterCents = (float) std::clamp(doubleOpcode(merged, "fileg_depth", 0.0), -12000.0, 12000.0);
+        if (hasOp("pitcheg_depth")) a.modEnvToPitchCents = (float) std::clamp(doubleOpcode(merged, "pitcheg_depth", 0.0), -4800.0, 4800.0);
+        if (hasOp("pitchlfo_freq"))  a.vibLfoFreqHz = (float) std::clamp(doubleOpcode(merged, "pitchlfo_freq", 5.0), 0.05, 50.0);
+        if (hasOp("pitchlfo_depth")) a.vibLfoToPitchCents = (float) std::clamp(doubleOpcode(merged, "pitchlfo_depth", 0.0), -1200.0, 1200.0);
+        if (hasOp("pitchlfo_depthcc1")) a.modWheelToVibCents = (float) std::clamp(doubleOpcode(merged, "pitchlfo_depthcc1", 50.0), -1200.0, 1200.0);
+        if (hasOp("pitchlfo_depthchanaft")) a.aftertouchToVibCents = (float) std::clamp(doubleOpcode(merged, "pitchlfo_depthchanaft", 35.0), -1200.0, 1200.0);
+        if (hasOp("pitchlfo_depthpolyaft")) a.aftertouchToVibCents = (float) std::clamp(doubleOpcode(merged, "pitchlfo_depthpolyaft", a.aftertouchToVibCents), -1200.0, 1200.0);
+        if (hasOp("fillfo_freq"))    a.modLfoFreqHz = (float) std::clamp(doubleOpcode(merged, "fillfo_freq", 5.0), 0.05, 50.0);
+        if (hasOp("fillfo_depth"))   a.modLfoToFilterCents = (float) std::clamp(doubleOpcode(merged, "fillfo_depth", 0.0), -12000.0, 12000.0);
+        if (hasOp("fillfo_depthcc1")) a.modWheelToFilterCents = (float) std::clamp(doubleOpcode(merged, "fillfo_depthcc1", 0.0), -12000.0, 12000.0);
+        if (hasOp("fillfo_depthchanaft")) a.aftertouchToFilterCents = (float) std::clamp(doubleOpcode(merged, "fillfo_depthchanaft", 0.0), -12000.0, 12000.0);
+        if (hasOp("amplfo_freq") && ! hasOp("fillfo_freq")) a.modLfoFreqHz = (float) std::clamp(doubleOpcode(merged, "amplfo_freq", 5.0), 0.05, 50.0);
+        if (hasOp("amplfo_depth"))   a.modLfoToVolumeDb = (float) std::clamp(doubleOpcode(merged, "amplfo_depth", 0.0), -24.0, 24.0);
+        if (hasOp("off_by"))         a.exclusiveClass = juce::jmax(0, intOpcode(merged, "off_by", 0));
+        else if (hasOp("group"))     a.exclusiveClass = juce::jmax(0, intOpcode(merged, "group", 0));
+        if (hasOp("bend_up"))        a.pitchBendRangeSemitones = (float) std::clamp(doubleOpcode(merged, "bend_up", 200.0) / 100.0, 1.0, 24.0);
+        if (hasOp("bend_down") && ! hasOp("bend_up")) a.pitchBendRangeSemitones = (float) std::clamp(std::abs(doubleOpcode(merged, "bend_down", -200.0)) / 100.0, 1.0, 24.0);
         instrument.zones.push_back(zone);
         auto& descriptor = instrument.sources[(size_t) sourceIndex];
         descriptor.zones.push_back({ zone.keyLow, zone.keyHigh, zone.velocityLow, zone.velocityHigh });
