@@ -21,7 +21,9 @@ def identifier(prefix, value):
 
 required = ["app/SONICATOR.exe",
             "vst3/Contents/x86_64-win/SONICATOR.vst3",
-            "vst3/Contents/Resources/moduleinfo.json"]
+            "vst3/Contents/Resources/moduleinfo.json",
+            "play/Contents/x86_64-win/SONICATOR Play.vst3",
+            "play/Contents/Resources/moduleinfo.json"]
 for path in stage.rglob("*"):
     if path.is_symlink():
         sys.exit(f"Symlink in MSI payload: {path}")
@@ -33,6 +35,7 @@ if (stage / "app/onnxruntime.dll").is_file() != (stage / "vst3/Contents/x86_64-w
 root = ET.Element(f"{{{namespace}}}Wix")
 for folder, directory_id, group_id in [("app", "INSTALLFOLDER", "AppPayload"),
                                         ("vst3", "VST3BUNDLE", "Vst3Payload"),
+                                        ("play", "PLAYVST3BUNDLE", "PlayPayload"),
                                         ("reaper", "REAPERFOLDER", "ReaperPayload")]:
     # ReaSonicator is optional twice over: the extension is only built on request, and even then the
     # user may not have REAPER. Without the folder there is no group, and the package's feature is

@@ -11,14 +11,19 @@ if ($VersionOverride) { $Version = $VersionOverride }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid MSI version' }
 $Exe = "$BuildDir/Sonicator_artefacts/Release/SONICATOR.exe"
 $Plugin = "$BuildDir/plugin/SonicatorPlugin_artefacts/Release/VST3/SONICATOR.vst3"
+$Play = "$BuildDir/play/SonicatorPlay_artefacts/Release/VST3/SONICATOR Play.vst3"
 $AppOnnx = "$BuildDir/Sonicator_artefacts/Release/onnxruntime.dll"
 $PluginOnnx = "$Plugin/Contents/x86_64-win/onnxruntime.dll"
+$PlayOnnx = "$Play/Contents/x86_64-win/onnxruntime.dll"
 $HasAppOnnx = Test-Path $AppOnnx -PathType Leaf
 $HasPluginOnnx = Test-Path $PluginOnnx -PathType Leaf
-if ($HasAppOnnx -ne $HasPluginOnnx) {
-    throw "Asymmetric ONNX runtime artifacts: app=$HasAppOnnx plugin=$HasPluginOnnx"
+$HasPlayOnnx = Test-Path $PlayOnnx -PathType Leaf
+if (($HasAppOnnx -ne $HasPluginOnnx) -or ($HasAppOnnx -ne $HasPlayOnnx)) {
+    throw "Asymmetric ONNX runtime artifacts: app=$HasAppOnnx plugin=$HasPluginOnnx play=$HasPlayOnnx"
 }
 foreach ($Path in @($Exe,
+                    "$Play/Contents/x86_64-win/SONICATOR Play.vst3",
+                    "$Play/Contents/Resources/moduleinfo.json",
                     "$Plugin/Contents/x86_64-win/SONICATOR.vst3",
                     "$Plugin/Contents/Resources/moduleinfo.json")) {
     if (!(Test-Path $Path -PathType Leaf)) { throw "Missing Release artifact: $Path" }
@@ -27,7 +32,7 @@ function Check-NativeExit([string]$Operation) {
     if ($LASTEXITCODE -ne 0) { throw "$Operation failed: exit $LASTEXITCODE" }
 }
 $Stage = Join-Path ([IO.Path]::GetTempPath()) ('sonicator-msi-' + [guid]::NewGuid())
-New-Item -ItemType Directory -Path "$Stage/app", "$Stage/vst3" | Out-Null
+New-Item -ItemType Directory -Path "$Stage/app", "$Stage/vst3", "$Stage/play" | Out-Null
 try {
     Copy-Item $Exe "$Stage/app/"
     if ($HasAppOnnx) { Copy-Item $AppOnnx "$Stage/app/" }
@@ -53,10 +58,16 @@ try {
         Write-Warning 'ReaSonicator was not built; the MSI will not carry it. Configure with -DSONICATOR_BUILD_REASONICATOR=ON.'
     }
     Copy-Item "$Plugin/*" "$Stage/vst3/" -Recurse
+    Copy-Item "$Play/*" "$Stage/play/" -Recurse
     # A bundle from an earlier packaging run can still carry a Licenses folder; the notice set must
     # be generated from this build's pinned sources, so the staged copy starts without one.
-    $StagedLicenses = "$Stage/vst3/Contents/Resources/Licenses"
-    if (Test-Path $StagedLicenses) { Remove-Item $StagedLicenses -Recurse -Force }
+    foreach ($Bundle in @('vst3', 'play')) {
+        $StagedLicenses = Join-Path $Stage "$Bundle/Contents/Resources/Licenses"
+        $StagedLicenses = [IO.Path]::GetFullPath($StagedLicenses)
+        if ((Test-Path -LiteralPath $StagedLicenses) -and $StagedLicenses.StartsWith($Stage + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $StagedLicenses -Recurse -Force
+        }
+    }
     # juceaide builds this .ico from the branding PNG for the exe; the MSI embeds the same file
     # for the Apps & features entry.
     $AppIcon = "$BuildDir/Sonicator_artefacts/JuceLibraryCode/icon.ico"
@@ -82,13 +93,15 @@ try {
         Check-NativeExit 'vswhere'
     }
     $Crt = & "$PSScriptRoot/find-crt.ps1" -VisualStudioRoot $Vs
-    foreach ($Destination in @("$Stage/app", "$Stage/vst3/Contents/x86_64-win")) {
+    foreach ($Destination in @("$Stage/app", "$Stage/vst3/Contents/x86_64-win", "$Stage/play/Contents/x86_64-win")) {
         Copy-Item "$($Crt.FullName)/*.dll" $Destination
     }
     python "$Repo/packaging/collect-licenses.py" $BuildDir "$Stage/app/Licenses"
     Check-NativeExit 'app licences'
     python "$Repo/packaging/collect-licenses.py" $BuildDir "$Stage/vst3/Contents/Resources/Licenses"
     Check-NativeExit 'plugin licences'
+    python "$Repo/packaging/collect-licenses.py" $BuildDir "$Stage/play/Contents/Resources/Licenses"
+    Check-NativeExit 'Play licences'
     python "$PSScriptRoot/generate-payload.py" $Stage "$Stage/Payload.wxs"
     Check-NativeExit 'payload generation'
     $License = Get-Content "$Repo/LICENSE" -Raw

@@ -23,6 +23,8 @@ case "$component" in
     app) relative='Applications/SONICATOR.app'; identity='com.sonicator.browser' ;;
     vst3) relative='Library/Audio/Plug-Ins/VST3/SONICATOR.vst3'; identity='com.sonicator.plugin' ;;
     au) relative='Library/Audio/Plug-Ins/Components/SONICATOR.component'; identity='com.sonicator.plugin' ;;
+    play-vst3) relative='Library/Audio/Plug-Ins/VST3/SONICATOR Play.vst3'; identity='com.sonicator.play' ;;
+    play-au) relative='Library/Audio/Plug-Ins/Components/SONICATOR Play.component'; identity='com.sonicator.play' ;;
     *) fail 'Invalid component' ;;
 esac
 volume="${3%/}"

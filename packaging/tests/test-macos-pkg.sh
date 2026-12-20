@@ -34,10 +34,11 @@ min_os = sys.argv[2]
 host_archs = sys.argv[3]
 distribution = ET.parse(root / "Distribution")
 choices = {c.attrib["id"]: c for c in distribution.findall("choice")}
-assert set(choices) == {"app", "vst3", "au", "reaper", "reaper-startup"}
+assert set(choices) == {"app", "vst3", "au", "play-vst3", "play-au", "reaper", "reaper-startup"}
 for cid in ("app", "vst3", "au", "reaper"):
     assert choices[cid].attrib["start_selected"] == "true"
-assert choices["reaper-startup"].attrib["start_selected"] == "false"
+for cid in ("play-vst3", "play-au", "reaper-startup"):
+    assert choices[cid].attrib["start_selected"] == "false"
 # Keep reaper-startup a sibling of reaper: nesting it makes Apple Installer abort with an infinite
 # loop between start_* attributes and mixed state, skipping reaper.pkg during CLI installs.
 for line in distribution.findall("choices-outline/line"):
@@ -46,7 +47,7 @@ allowed = distribution.find("allowed-os-versions/os-version")
 assert allowed is not None and allowed.attrib["min"] == min_os, allowed
 options = distribution.find("options")
 assert options is not None and options.attrib["hostArchitectures"] == host_archs, options
-for component in ("app", "vst3", "au"):
+for component in ("app", "vst3", "au", "play-vst3", "play-au"):
     info = ET.parse(root / (component + ".pkg") / "PackageInfo")
     assert info.getroot().attrib["relocatable"] == "false"
     assert info.getroot().attrib["install-location"] == "/"
@@ -68,13 +69,15 @@ if test "$variant" = universal; then
         require_runtime=1
     fi
 fi
-for component in app vst3 au; do
+for component in app vst3 au play-vst3 play-au; do
     root="$temporary/expanded/$component.pkg/Payload"
     scripts="$temporary/expanded/$component.pkg/Scripts"
     case "$component" in
         app) bundle="$root/Applications/SONICATOR.app" ;;
         vst3) bundle="$root/Library/Audio/Plug-Ins/VST3/SONICATOR.vst3" ;;
         au) bundle="$root/Library/Audio/Plug-Ins/Components/SONICATOR.component" ;;
+        play-vst3) bundle="$root/Library/Audio/Plug-Ins/VST3/SONICATOR Play.vst3" ;;
+        play-au) bundle="$root/Library/Audio/Plug-Ins/Components/SONICATOR Play.component" ;;
     esac
     # macOS /var is a symlink: pass the canonical volume path, as Installer does for /.
     root="$(CDPATH='' cd -- "$root" && pwd -P)"

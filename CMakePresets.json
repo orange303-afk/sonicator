@@ -48,7 +48,11 @@
     {
       "name": "release-macos-installer",
       "displayName": "Installer macOS universal (reuse plugin-universal cache)",
-      "inherits": "plugin-universal"
+      "inherits": "plugin-universal",
+      "cacheVariables": {
+        "SONICATOR_BUILD_PLAY": "ON",
+        "SONICATOR_BUILD_REASONICATOR": "ON"
+      }
     },
     {
       "name": "release-windows-installer",
@@ -56,6 +60,7 @@
       "inherits": "ci-windows",
       "cacheVariables": {
         "SONICATOR_BUILD_PLUGIN": "ON",
+        "SONICATOR_BUILD_PLAY": "ON",
         "SONICATOR_BUILD_REASONICATOR": "ON",
         "BUILD_TESTING": "OFF",
         "SONICATOR_MSVC_COMPILER_JOBS": "2",
@@ -95,8 +100,8 @@
     }
   ],
   "buildPresets": [
-    { "name": "release-macos-installer", "configurePreset": "release-macos-installer", "jobs": 4, "targets": ["Sonicator", "SonicatorPlugin_VST3", "SonicatorPlugin_AU"] },
-    { "name": "release-windows-installer", "configurePreset": "release-windows-installer", "configuration": "Release", "jobs": 1, "targets": ["Sonicator", "SonicatorPlugin_VST3", "Reasonicator"] },
+    { "name": "release-macos-installer", "configurePreset": "release-macos-installer", "jobs": 4, "targets": ["Sonicator", "SonicatorPlugin_VST3", "SonicatorPlugin_AU", "SonicatorPlay_VST3", "SonicatorPlay_AU", "Reasonicator"] },
+    { "name": "release-windows-installer", "configurePreset": "release-windows-installer", "configuration": "Release", "jobs": 1, "targets": ["Sonicator", "SonicatorPlugin_VST3", "SonicatorPlay_VST3", "Reasonicator"] },
     { "name": "debug", "configurePreset": "debug", "jobs": 6 },
     { "name": "release", "configurePreset": "release", "jobs": 6 },
     { "name": "universal", "configurePreset": "universal", "jobs": 6 },

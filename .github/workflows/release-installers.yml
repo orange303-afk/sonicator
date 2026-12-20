@@ -44,8 +44,8 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DBUILD_TESTING=OFF \
-            -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_REASONICATOR=ON
-          cmake --build build --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU Reasonicator -j 4
+            -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_PLAY=ON -DSONICATOR_BUILD_REASONICATOR=ON
+          cmake --build build --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU SonicatorPlay_VST3 SonicatorPlay_AU Reasonicator -j 4
       - name: Package and collect matching sources
         run: |
           sh packaging/macos/build-pkg.sh build dist
@@ -75,11 +75,26 @@ jobs:
           APP=/Applications/SONICATOR.app
           VST3=/Library/Audio/Plug-Ins/VST3/SONICATOR.vst3
           AU=/Library/Audio/Plug-Ins/Components/SONICATOR.component
+          PLAY_VST3='/Library/Audio/Plug-Ins/VST3/SONICATOR Play.vst3'
+          PLAY_AU='/Library/Audio/Plug-Ins/Components/SONICATOR Play.component'
+          test ! -e "$PLAY_VST3"
+          test ! -e "$PLAY_AU"
+          python3 - "$RUNNER_TEMP/play-choices.plist" <<'PY'
+          import plistlib
+          import sys
+
+          with open(sys.argv[1], "wb") as file:
+              plistlib.dump([
+                  {"choiceIdentifier": choice, "choiceAttribute": "selected", "attributeSetting": 1}
+                  for choice in ("play-vst3", "play-au")
+              ], file)
+          PY
+          sudo installer -pkg "$PKG" -target / -applyChoiceChangesXML "$RUNNER_TEMP/play-choices.plist" -dumplog
           REQUIRE_RUNTIME=0
           if otool -L "$APP/Contents/MacOS/SONICATOR" | grep -qi onnxruntime; then
             REQUIRE_RUNTIME=1
           fi
-          for bundle in "$APP" "$VST3" "$AU"; do
+          for bundle in "$APP" "$VST3" "$AU" "$PLAY_VST3" "$PLAY_AU"; do
             sh packaging/macos/verify-bundle.sh "$bundle" "arm64,x86_64" "$REQUIRE_RUNTIME"
             if xattr -r "$bundle" | grep -q com.apple.quarantine; then exit 1; fi
           done
@@ -124,10 +139,14 @@ jobs:
           PV="$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval"
           "$PV" --strictness-level 10 --skip-gui-tests --output-dir validation --validate "$VST3"
           "$PV" --strictness-level 10 --skip-gui-tests --output-dir validation --validate "$AU"
+          "$PV" --strictness-level 10 --skip-gui-tests --output-dir validation --validate "$PLAY_VST3"
+          "$PV" --strictness-level 10 --skip-gui-tests --output-dir validation --validate "$PLAY_AU"
           NATIVE_ARCH="$(uname -m)"
           auval -v aumu Sncr Orng -strict > "validation/auval-$NATIVE_ARCH.log" 2>&1
+          auval -v aumu Snpl Orng -strict > "validation/auval-play-$NATIVE_ARCH.log" 2>&1
           if test "$NATIVE_ARCH" = arm64; then
             arch -x86_64 auval -v aumu Sncr Orng -strict > validation/auval-x86_64.log 2>&1
+            arch -x86_64 auval -v aumu Snpl Orng -strict > validation/auval-play-x86_64.log 2>&1
           else
             echo 'arm64 AU execution is pending on an Apple Silicon machine; not proven by this Intel runner.' > validation/arm64-au-pending.txt
           fi
@@ -232,8 +251,8 @@ jobs:
         run: |
           cmake -S . -B build-legacy -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 -DBUILD_TESTING=OFF \
-            -DSONICATOR_ENABLE_ONNX=OFF -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_REASONICATOR=ON
-          cmake --build build-legacy --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU Reasonicator -j 4
+            -DSONICATOR_ENABLE_ONNX=OFF -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_PLAY=ON -DSONICATOR_BUILD_REASONICATOR=ON
+          cmake --build build-legacy --target Sonicator SonicatorPlugin_VST3 SonicatorPlugin_AU SonicatorPlay_VST3 SonicatorPlay_AU Reasonicator -j 4
       - name: Package and collect matching sources
         run: |
           sh packaging/macos/build-pkg.sh build-legacy dist legacy-x86_64

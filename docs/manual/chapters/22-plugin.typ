@@ -158,6 +158,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\SONICATOR\
 
 The REAPER tab is Windows and macOS only in this edition; Linux packages carry the application alone.
 
+#section("SONICATOR Play")
+
+SONICATOR Play is a separate sampler instrument that reads the shared catalog. In the installer,
+select *SONICATOR Play (VST3)* on Windows or *SONICATOR Play (VST3)* or *SONICATOR Play (Audio Unit)*
+on macOS, then rescan your DAW's plug-ins. Open Play on an instrument track, find a sample in its
+browser and play it from MIDI in *Oneshot*, *Loop*, *Slice* or *Instrument* mode.
+
+Use the waveform to adjust start and end points, the loop range or individual slices. *Mod* opens
+the modulation matrix, and *LFO* opens the two LFOs and sample-and-hold controls. Right-drag a
+waveform range or slices to place the resulting audio in the DAW. See the
+#link("https://github.com/orange303-afk/sonicator/blob/v0.8.0/docs/PLAY.md")[SONICATOR Play guide]
+for the controls and supported instruments.
+
+With Play installed and scanned by REAPER, *Load to SONICATOR Play* in a ReaSonicator row menu
+creates and arms an instrument track, enables all MIDI inputs and loads the selected sample.
+
 #section("Limits")
 
 - Sampler banks, tracker songs and disc entries (and split L/R stereo pairs) do not use Match in v1;
@@ -165,7 +181,6 @@ The REAPER tab is Windows and macOS only in this edition; Linux packages carry t
 - Real-time warp, tempo ramps, DAW key autodetection and major↔minor conversion are not implemented.
 - Host acceptance in Live 12, REAPER, Cubase 15 and Bitwig is still manual work. The AU acceptance
   command is `auval -v aumu Sncr Orng`.
-- Windows plug-in builds are not part of this edition's verified set.
 
 
 ]

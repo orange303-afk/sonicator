@@ -9,6 +9,8 @@
     <line choice="app"/>
     <line choice="vst3"/>
     <line choice="au"/>
+    <line choice="play-vst3"/>
+    <line choice="play-au"/>
     <line choice="reaper"/>
     <line choice="reaper-startup"/>
   </choices-outline>
@@ -21,6 +23,12 @@
   <choice id="au" title="Audio Unit plugin" start_selected="true" description="SONICATOR for Logic and other Audio Unit hosts.">
     <pkg-ref id="com.sonicator.installer.au"/>
   </choice>
+  <choice id="play-vst3" title="SONICATOR Play (VST3)" start_selected="false" description="Sampler instrument for VST3-compatible DAWs using the SONICATOR library.">
+    <pkg-ref id="com.sonicator.installer.play-vst3"/>
+  </choice>
+  <choice id="play-au" title="SONICATOR Play (Audio Unit)" start_selected="false" description="Sampler instrument for Logic and other Audio Unit hosts using the SONICATOR library.">
+    <pkg-ref id="com.sonicator.installer.play-au"/>
+  </choice>
   <choice id="reaper" title="ReaSonicator for REAPER" start_selected="true" description="The SONICATOR browser docked into REAPER. Connects to the REAPER of the logged-in user (open from the Action List).">
     <pkg-ref id="com.sonicator.installer.reaper"/>
   </choice>
@@ -30,6 +38,8 @@
   <pkg-ref id="com.sonicator.installer.app" version="@VERSION@" onConclusion="none">app.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.vst3" version="@VERSION@" onConclusion="none">vst3.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.au" version="@VERSION@" onConclusion="none">au.pkg</pkg-ref>
+  <pkg-ref id="com.sonicator.installer.play-vst3" version="@VERSION@" onConclusion="none">play-vst3.pkg</pkg-ref>
+  <pkg-ref id="com.sonicator.installer.play-au" version="@VERSION@" onConclusion="none">play-au.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.reaper" version="@VERSION@" onConclusion="none">reaper.pkg</pkg-ref>
   <pkg-ref id="com.sonicator.installer.reaper-startup" version="@VERSION@" onConclusion="none">reaper-startup.pkg</pkg-ref>
 </installer-gui-script>

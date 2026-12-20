@@ -50,14 +50,36 @@ target_link_libraries(${play_target}
 target_compile_definitions(${play_target} PUBLIC JUCE_VST3_CAN_REPLACE_VST2=0)
 
 if(WIN32)
+    if(SONICATOR_ENABLE_ONNX)
+        add_custom_command(TARGET ${play_target}_VST3 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${ONNXRUNTIME_SOURCE}/runtimes/win-x64/native/onnxruntime.dll"
+                "$<TARGET_FILE_DIR:${play_target}_VST3>"
+            VERBATIM)
+    endif()
     juce_enable_vst3_manifest_step(${play_target})
 elseif(APPLE)
     set(play_wrapper_targets ${play_target}_VST3 ${play_target}_AU)
+    set(plugin_scripts "${CMAKE_CURRENT_SOURCE_DIR}/../plugin/cmake")
+    foreach(wrapper_target IN LISTS play_wrapper_targets)
+        set_target_properties(${wrapper_target} PROPERTIES
+            BUILD_WITH_INSTALL_RPATH TRUE
+            INSTALL_RPATH "@loader_path/../Frameworks")
+        if(SONICATOR_ENABLE_ONNX)
+            add_custom_command(TARGET ${wrapper_target} POST_BUILD
+                COMMAND /bin/sh "${plugin_scripts}/EmbedDylib.sh"
+                    "$<TARGET_BUNDLE_DIR:${wrapper_target}>"
+                    "${ONNXRUNTIME_SOURCE}/lib/libonnxruntime.dylib"
+                    "$<TARGET_FILE_NAME:${wrapper_target}>"
+                VERBATIM)
+        endif()
+    endforeach()
     juce_enable_vst3_manifest_step(${play_target})
     foreach(wrapper_target IN LISTS play_wrapper_targets)
         add_custom_command(TARGET ${wrapper_target} POST_BUILD
-            COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:${wrapper_target}>"
-            COMMAND /usr/bin/codesign --verify --deep --strict "$<TARGET_BUNDLE_DIR:${wrapper_target}>"
+            COMMAND /bin/sh "${plugin_scripts}/SignMacPluginBundle.sh"
+                "$<TARGET_BUNDLE_DIR:${wrapper_target}>"
+                "$<TARGET_BUNDLE_CONTENT_DIR:${wrapper_target}>/Frameworks/libonnxruntime.dylib"
             VERBATIM)
     endforeach()
 endif()

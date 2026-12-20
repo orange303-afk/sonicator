@@ -167,6 +167,8 @@ class WindowsPayloadTests(unittest.TestCase):
         for relative in ["app/SONICATOR.exe",
                          "vst3/Contents/x86_64-win/SONICATOR.vst3",
                          "vst3/Contents/Resources/moduleinfo.json",
+                         "play/Contents/x86_64-win/SONICATOR Play.vst3",
+                         "play/Contents/Resources/moduleinfo.json",
                          "reaper/reaper_reasonicator.dll",
                          "reaper/reaper-integration.ps1"]:
             target = self.stage / relative
@@ -185,9 +187,12 @@ class WindowsPayloadTests(unittest.TestCase):
         tree = ET.parse(self.root / "Payload.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
         groups = tree.findall(".//w:ComponentGroup", ns)
-        self.assertEqual({g.attrib["Id"] for g in groups}, {"AppPayload", "Vst3Payload", "ReaperPayload"})
+        self.assertEqual({g.attrib["Id"] for g in groups}, {"AppPayload", "Vst3Payload", "PlayPayload", "ReaperPayload"})
         files = tree.findall(".//w:File", ns)
-        self.assertEqual(len(files), 5)
+        self.assertEqual(len(files), 7)
+        play_files = tree.findall(".//w:DirectoryRef[@Id='PLAYVST3BUNDLE']//w:File", ns)
+        self.assertEqual({pathlib.Path(file.attrib["Source"]).name for file in play_files},
+                         {"SONICATOR Play.vst3", "moduleinfo.json"})
         self.assertEqual(len(tree.findall(".//w:Shortcut", ns)), 1)
         before = [(c.attrib["Id"], c.attrib["Guid"]) for c in tree.findall(".//w:Component", ns)]
         # A new file sorts first: existing components must not get renumbered.
@@ -246,7 +251,7 @@ class WindowsPayloadTests(unittest.TestCase):
         tree = ET.parse(self.root / "Payload.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
         groups = {g.attrib["Id"] for g in tree.findall(".//w:ComponentGroup", ns)}
-        self.assertEqual(groups, {"AppPayload", "Vst3Payload"})
+        self.assertEqual(groups, {"AppPayload", "Vst3Payload", "PlayPayload"})
 
     def test_extension_files_keep_their_own_component_group(self):
         result = self.generate()

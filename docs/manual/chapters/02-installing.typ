@@ -1,7 +1,7 @@
 #import "../style.typ": *
 
 #chapter(2, "Installing and first launch",
-  lead: [Three installers, all unsigned. Here is what macOS and Windows will say about that, where the application keeps its data, and how to get the first folder indexed.],
+  lead: [Choose a package for your operating system, then open SONICATOR and index your first folder.],
   inthis: (
     [What the macOS and Windows installers contain],
     [Getting past Gatekeeper and SmartScreen without disabling them],
@@ -12,20 +12,18 @@
 
 #section("What is in the package")
 
-The release ships installers for macOS, Windows and Linux, and a source archive for each build.
-They are built from the same commit; keep each installer with the source archive for its build.
+The release page contains five packages and this manual. Each package is built from the source
+at the release tag. The GitHub Actions installer run also records the source commit and checksums.
 
 #data-table(
   header: ("Artifact", "Platform", "Contents"),
   widths: (2.2fr, 1fr, 2.2fr),
   rows: (
-    ("`SONICATOR-0.8.0-macOS-universal.pkg`", "macOS 11 or newer", "Application, VST3 and AU, arm64 and x86_64"),
-    ("`SONICATOR-0.8.0-macOS-x86_64-10.15.pkg`", "macOS 10.15, Intel only", "Application, VST3 and AU for Macs that cannot install the universal package; no ONNX runtime"),
-    ("`SONICATOR-0.8.0-Windows-x64.msi`", "Windows 10 or newer, 64-bit", "Application and VST3 (AU is macOS-only)"),
+    ("`SONICATOR-0.8.0-macOS-universal.pkg`", "macOS 11 or newer", "Application, browser VST3/AU, optional Play VST3/AU and ReaSonicator"),
+    ("`SONICATOR-0.8.0-macOS-x86_64-10.15.pkg`", "macOS 10.15, Intel only", "Application, browser VST3/AU, optional Play VST3/AU and ReaSonicator, without ONNX Runtime"),
+    ("`SONICATOR-0.8.0-Windows-x64.msi`", "Windows 10 or newer, 64-bit", "Application, browser VST3, optional Play VST3 and ReaSonicator"),
     ("`SONICATOR-0.8.0-Linux-amd64.deb`", "Ubuntu 22.04+, Debian 12+", "Application only; in development"),
     ("`SONICATOR-0.8.0-Linux-x86_64.AppImage`", "Other 64-bit Linux", "Application only; in development"),
-    ("`SONICATOR-0.8.0-sources.tar.gz`", "Universal and Windows builds", "Project and pinned dependency sources"),
-    ("`SONICATOR-0.8.0-sources-x86_64-10.15.tar.gz`", "Catalina build", "Project and pinned dependency sources for the Intel-only package"),
   ),
 )
 
@@ -33,8 +31,8 @@ The Catalina package leaves out ONNX Runtime, whose bundled dylib needs macOS 13
 and plug-ins work normally; the optional neural classifier falls back to the built-in acoustic rules
 on that machine.
 
-Every artifact has a `.sha256` file. If you downloaded the files by hand, compare the checksum
-before installing:
+To check a download, compare its checksum with the matching `.sha256` file in the installer
+workflow artifacts:
 
 ```sh
 shasum -a 256 SONICATOR-0.8.0-macOS-universal.pkg     # macOS 11+
@@ -42,14 +40,14 @@ shasum -a 256 SONICATOR-0.8.0-macOS-x86_64-10.15.pkg  # macOS 10.15, Intel
 certutil -hashfile SONICATOR-0.8.0-Windows-x64.msi SHA256   # Windows
 ```
 
-Both installers are *unsigned and not notarised*. That is a fact about this build, not a mistake in
-your download. macOS and Windows will warn you; the next two sections get past the warning without
-turning protection off.
+The packages are unsigned. The macOS packages are also not notarised. macOS and Windows may show
+the warnings described below.
 
 #section("macOS: the package and Gatekeeper")
 
 Open the `.pkg` and follow Installer. The package lets you choose the application, the VST3 and the
-AU separately. The default installs all three:
+AU separately. Enable *SONICATOR Play (VST3)* or *SONICATOR Play (Audio Unit)* in Customize to
+install the sampler. The default application and browser plug-in locations are:
 
 - `/Applications/SONICATOR.app`
 - `/Library/Audio/Plug-Ins/VST3/SONICATOR.vst3`
@@ -76,8 +74,9 @@ remove the one you no longer use.
 
 #section("Windows: the MSI and SmartScreen")
 
-Run the `.msi`. The installer is per-machine and lets you select the application and the VST3. The
-default locations are:
+Run the `.msi`. The installer is per-machine and lets you select the application, the browser VST3
+and ReaSonicator. Enable *SONICATOR Play (VST3)* in the feature tree to install the sampler. The
+default application and browser plug-in locations are:
 
 - `C:\Program Files\SONICATOR\`
 - `C:\Program Files\Common Files\VST3\SONICATOR.vst3`
@@ -89,6 +88,14 @@ for the whole system.
 The MSI supports repair, reinstall of the same version, major upgrade and uninstall. It refuses a
 downgrade. The application carries its own ONNX runtime and Visual C++ runtime next to the
 executable; it does not install a system-wide redistributable.
+
+#section("Linux: Debian package or AppImage")
+
+On Ubuntu 22.04 or Debian 12 and newer, install the Debian package with
+`sudo apt install ./SONICATOR-0.8.0-Linux-amd64.deb`. On other compatible x86_64 distributions,
+mark the AppImage executable and run it from your file manager or terminal. The Linux packages
+contain the standalone browser and are offered as a preview. The catalog, settings and exports
+default to `~/.config/Sonicator/`.
 
 #section("Where SONICATOR keeps its files")
 

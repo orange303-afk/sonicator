@@ -61,6 +61,11 @@
 
 ## Build & Install (Windows x64 Release)
 
+The 0.8.0 Windows MSI and both macOS PKGs carry Play as an opt-in feature. Choose the VST3 on
+Windows or the VST3 and/or Audio Unit on macOS, then rescan the host's plug-ins.
+
+To build from source on Windows:
+
 ```powershell
 cmake -B build -DSONICATOR_BUILD_PLAY=ON -DSONICATOR_BUILD_PLUGIN=ON -DSONICATOR_BUILD_REASONICATOR=ON -DBUILD_TESTING=ON
 cmake --build build --config Release --target SonicatorTests SonicatorPlay_VST3 Reasonicator

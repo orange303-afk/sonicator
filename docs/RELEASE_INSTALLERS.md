@@ -6,17 +6,21 @@ remaining limits are in [RELEASE_INSTALLERS_ACCEPTANCE.md](RELEASE_INSTALLERS_AC
 
 ## Deliverables
 
-- `SONICATOR-0.2.0-macOS-universal.pkg`: independently selectable application, VST3, AU and
-  ReaSonicator for REAPER; arm64 + x86_64, macOS 11 or newer. The ReaSonicator component copies the
+- `SONICATOR-0.8.0-macOS-universal.pkg`: independently selectable application, browser VST3/AU,
+  SONICATOR Play VST3/AU and ReaSonicator for REAPER. Play is off by default. This package is
+  arm64 + x86_64 for macOS 11 or newer. The ReaSonicator component copies the
   extension into the logged-in user's `~/Library/Application Support/REAPER/UserPlugins` and adds one
-  marked block to their `Scripts/__startup.lua`.
-- `SONICATOR-0.2.0-macOS-x86_64-10.15.pkg`: the same components for the Intel Macs that
+  marked block to their `Scripts/__startup.lua` when automatic opening is selected.
+- `SONICATOR-0.8.0-macOS-x86_64-10.15.pkg`: the same components for the Intel Macs that
   cannot install the universal package; x86_64 only, macOS 10.15 or newer, no ONNX Runtime.
-- `SONICATOR-0.2.0-Windows-x64.msi`: independently selectable application, VST3 and — when the
-  build carried the extension — ReaSonicator for REAPER; 64-bit Windows 10 or newer. AU is
-  macOS-only. The extension ships unpacked under `SONICATOR\REAPER`, and the installer copies it
+- `SONICATOR-0.8.0-Windows-x64.msi`: independently selectable application, browser VST3,
+  SONICATOR Play VST3 and ReaSonicator for REAPER on Windows 10 or newer, 64-bit. Play is off by
+  default and can be selected in the UI or with `ADDLOCAL=PlayFeature` for a Play-only installation.
+  The extension ships unpacked under `SONICATOR\REAPER`, and the installer copies it
   into the installing user's own `%APPDATA%\REAPER\UserPlugins` and adds one marked block to
-  `Scripts\__startup.lua`; see `docs/REASONICATOR.md`.
+  `Scripts\__startup.lua` when automatic opening is selected. See `docs/REASONICATOR.md`.
+- `SONICATOR-0.8.0-Linux-amd64.deb` and `SONICATOR-0.8.0-Linux-x86_64.AppImage`: standalone browser
+  for Linux x86_64.
 - `sonicator-manual.pdf`: the user manual.
 
 **A GitHub release publishes the installers and the manual, and nothing else.** Users download
@@ -336,7 +340,12 @@ Dispatch `.github/workflows/release-installers.yml` on the release commit
 (`SONICATOR-macOS-universal`, `SONICATOR-macOS-x86_64-10.15`, `SONICATOR-Windows-x64`,
 `SONICATOR-Linux-x86_64`), verify every SHA-256 file and assemble the six release assets.
 
-**Gumroad.** The store product is `Sonicator - Intelligent Sample Explorer`
+**Gumroad.** Publishing the GitHub release triggers `release-gumroad.yml` using the repository
+secret `GUMROAD_ACCESS_TOKEN`. Publish after all six assets are attached, then check the workflow
+result. If needed, dispatch the workflow manually for the same tag. It checks which version is
+already on Gumroad before uploading.
+
+The manual fallback uses the store product `Sonicator - Intelligent Sample Explorer`
 (`QuzwhvY61TR63Hgia8YyZg==`, content page `xNwfoHa_KK4PEPoYxP6juQ==`) on
 `https://ilyaorange.gumroad.com/l/sonicator`. The `gumroad` CLI lives on the Mac
 (`/opt/homebrew/bin/gumroad`, logged in with its stored config); reach the Mac over SSH with

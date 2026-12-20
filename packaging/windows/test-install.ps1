@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Force $LogDir | Out-Null
 $LogDir = (Resolve-Path $LogDir).Path
 $App = "$env:ProgramFiles/SONICATOR/SONICATOR.exe"
 $Plugin = "$env:CommonProgramFiles/VST3/SONICATOR.vst3"
+$Play = "$env:CommonProgramFiles/VST3/SONICATOR Play.vst3"
 $Library = "$env:APPDATA/Sonicator"
 $Counter = 0
 function Invoke-Msi([string[]]$Arguments) {
@@ -23,9 +24,10 @@ function Invoke-Msi([string[]]$Arguments) {
         throw "msiexec failed $($Process.ExitCode); see $Log"
     }
 }
-function Assert-Features([bool]$Application, [bool]$Vst3, [bool]$Reaper) {
+function Assert-Features([bool]$Application, [bool]$Vst3, [bool]$Reaper, [bool]$PlaySelected = $false) {
     if ((Test-Path $App) -ne $Application) { throw "Application selection mismatch ($Application)" }
     if ((Test-Path "$Plugin/Contents/x86_64-win/SONICATOR.vst3") -ne $Vst3) { throw "VST3 selection mismatch ($Vst3)" }
+    if ((Test-Path "$Play/Contents/x86_64-win/SONICATOR Play.vst3") -ne $PlaySelected) { throw "Play selection mismatch ($PlaySelected)" }
     if ($RequireOnnx -and $Application -and !(Test-Path "$(Split-Path $App)/onnxruntime.dll")) { throw 'Missing installed app runtime' }
     if ($RequireOnnx -and $Vst3 -and !(Test-Path "$Plugin/Contents/x86_64-win/onnxruntime.dll")) { throw 'Missing installed plugin runtime' }
     if ((Test-Path "$(Split-Path $App)/REAPER/reaper_reasonicator.dll") -ne $Reaper) { throw "REAPER extension selection mismatch ($Reaper)" }
@@ -209,11 +211,14 @@ public static class SonicatorIconProbe {
     Assert-Features $false $false $false
     Assert-ReaperDisconnected
     Assert-UserData
-    foreach ($Feature in @('AppFeature', 'Vst3Feature', 'ReaperFeature')) {
+    foreach ($Feature in @('AppFeature', 'Vst3Feature', 'PlayFeature', 'ReaperFeature')) {
         $ActiveMsi = $Msi
         Invoke-Msi -Arguments @('/i', "`"$Msi`"", "ADDLOCAL=$Feature")
-        Assert-Features ($Feature -eq 'AppFeature') ($Feature -eq 'Vst3Feature') ($Feature -eq 'ReaperFeature')
-        # Only the extension feature carries the connection; the other two must leave REAPER alone.
+        Assert-Features ($Feature -eq 'AppFeature') ($Feature -eq 'Vst3Feature') ($Feature -eq 'ReaperFeature') ($Feature -eq 'PlayFeature')
+        if ($Feature -eq 'PlayFeature' -and (Invoke-Pluginval $Play 'installed Play VST3') -ne 0) {
+            throw 'Installed SONICATOR Play VST3 failed validation'
+        }
+        # Only the extension feature carries the REAPER connection.
         if ($Feature -eq 'ReaperFeature') { Assert-ReaperConnected $false } else { Assert-ReaperDisconnected }
         Assert-UserData
         Invoke-Msi -Arguments @('/x', "`"$Msi`"")

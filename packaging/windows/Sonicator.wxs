@@ -38,6 +38,7 @@
     <StandardDirectory Id="CommonFiles64Folder">
       <Directory Id="VST3ROOT" Name="VST3">
         <Directory Id="VST3BUNDLE" Name="SONICATOR.vst3"/>
+        <Directory Id="PLAYVST3BUNDLE" Name="SONICATOR Play.vst3"/>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder"/>
@@ -48,6 +49,11 @@
     <Feature Id="Vst3Feature" Title="VST3 plugin" Description="SONICATOR for VST3-compatible DAWs."
              Level="1" AllowAdvertise="no">
       <ComponentGroupRef Id="Vst3Payload"/>
+    </Feature>
+    <Feature Id="PlayFeature" Title="SONICATOR Play (VST3)"
+             Description="Sampler instrument for VST3-compatible DAWs using the SONICATOR library."
+             Level="1000" AllowAdvertise="no">
+      <ComponentGroupRef Id="PlayPayload"/>
     </Feature>
 <?if $(var.ReaperPayload) = 1 ?>
     <Feature Id="ReaperFeature" Title="ReaSonicator for REAPER"

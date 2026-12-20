@@ -35,6 +35,8 @@ test -n "$version"
 app="$build/Sonicator_artefacts/Release/SONICATOR.app"
 vst3="$build/plugin/SonicatorPlugin_artefacts/Release/VST3/SONICATOR.vst3"
 au="$build/plugin/SonicatorPlugin_artefacts/Release/AU/SONICATOR.component"
+play_vst3="$build/play/SonicatorPlay_artefacts/Release/VST3/SONICATOR Play.vst3"
+play_au="$build/play/SonicatorPlay_artefacts/Release/AU/SONICATOR Play.component"
 if test "$variant" = universal; then
     if /usr/bin/otool -L "$app/Contents/MacOS/SONICATOR" | /usr/bin/grep -qi onnxruntime; then
         require_runtime=1
@@ -42,12 +44,13 @@ if test "$variant" = universal; then
         require_runtime=0
     fi
 fi
-for bundle in "$app" "$vst3" "$au"; do
+for bundle in "$app" "$vst3" "$au" "$play_vst3" "$play_au"; do
     /bin/sh "$here/verify-bundle.sh" "$bundle" "$expected_archs" "$require_runtime" "$max_minos"
     actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")"
     test "$actual" = "$version" || { echo "Version mismatch: $bundle ($actual != $version)" >&2; exit 1; }
 done
 test -f "$vst3/Contents/Resources/moduleinfo.json"
+test -f "$play_vst3/Contents/Resources/moduleinfo.json"
 # ReaSonicator: the release always carries it, and the packaging run says so plainly when the build
 # did not produce it, instead of shipping a package with a missing component.
 reaper_dylib="$build/reasonicator/Release/reaper_reasonicator.dylib"
@@ -83,20 +86,23 @@ stage="$(mktemp -d "${TMPDIR:-/tmp}/sonicator-pkg.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 mkdir -p "$stage/packages" "$stage/resources"
 cp "$here/README.txt" "$stage/resources/README.txt"
-for component in app vst3 au; do
+for component in app vst3 au play-vst3 play-au; do
     root="$stage/$component/root"
     scripts="$stage/$component/scripts"
     case "$component" in
         app) source="$app"; relative='Applications/SONICATOR.app' ;;
         vst3) source="$vst3"; relative='Library/Audio/Plug-Ins/VST3/SONICATOR.vst3' ;;
         au) source="$au"; relative='Library/Audio/Plug-Ins/Components/SONICATOR.component' ;;
+        play-vst3) source="$play_vst3"; relative='Library/Audio/Plug-Ins/VST3/SONICATOR Play.vst3' ;;
+        play-au) source="$play_au"; relative='Library/Audio/Plug-Ins/Components/SONICATOR Play.component' ;;
     esac
     target="$root/$relative"
     mkdir -p "$(dirname "$target")" "$scripts"
     /usr/bin/ditto --norsrc --noextattr "$source" "$target"
     # Each component is independently valid and carries its notices inside its own bundle.
     python3 "$repo/packaging/collect-licenses.py" "$build" "$target/Contents/Resources/Licenses"
-    chmod 755 "$target/Contents/MacOS/SONICATOR"
+    executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$target/Contents/Info.plist")"
+    chmod 755 "$target/Contents/MacOS/$executable"
     # A build without ONNX Runtime carries no nested dylib; nothing to sign before the bundle.
     if test -f "$target/Contents/Frameworks/libonnxruntime.dylib"; then
         /usr/bin/codesign --force --sign - "$target/Contents/Frameworks/libonnxruntime.dylib"

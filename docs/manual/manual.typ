@@ -19,7 +19,7 @@
   #text(size: 20pt, weight: "bold")[SONICATOR User Manual]
   #v(10pt)
   #text(fill: muted)[
-    Version #version. Written for the standalone application on macOS and Windows
+    Version #version. Written for the standalone application on macOS, Windows and Linux
     and for the SONICATOR VST3/AU plug-in.
   ]
   #v(20pt)
@@ -161,7 +161,7 @@ application does not know something, the manual says so too.
   #text(size: 10pt, fill: accent, weight: "bold", tracking: 2pt)[SONICATOR]
   #v(16pt)
   #text(size: 15pt, weight: "bold")[
-    A local sample browser for macOS and Windows.
+    A local sample browser for macOS, Windows and Linux.
   ]
   #v(10pt)
   #text(size: 11pt, fill: rgb("#c9cbcf"))[
