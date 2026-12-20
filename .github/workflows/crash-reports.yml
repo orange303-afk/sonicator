@@ -1,0 +1,69 @@
+name: Process Sonicator crash reports
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: sonicator-crash-reports
+  cancel-in-progress: false
+
+jobs:
+  process:
+    if: github.repository == 'orange303-afk/sonicator' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Group anonymous reports by crash fingerprint
+        env:
+          QUEUE_KEY: ${{ secrets.CRASH_QUEUE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          const queue = "https://sonicator-crashes.orange303.workers.dev/v1/crash/queue";
+          const api = "https://api.github.com/repos/orange303-afk/sonicator/issues";
+          async function call(url, token, method = "GET", data) {
+            const response = await fetch(url, {
+              method, redirect: "error", signal: AbortSignal.timeout(20000),
+              headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+              body: data && JSON.stringify(data)
+            });
+            if (!response.ok) throw Error("HTTP " + response.status + " from " + new URL(url).hostname);
+            return response.status === 204 ? null : response.json();
+          }
+          const jobs = await call(queue, process.env.QUEUE_KEY);
+          if (!Array.isArray(jobs) || jobs.length > 20) throw Error("Invalid batch");
+          const github = (path, data) => call(api + path, process.env.GH_TOKEN, data ? "POST" : "GET", data);
+          let recent;
+          for (const {key, number, day} of jobs) {
+            if (typeof key !== "string" || !/^\d{1,4}\.\d{1,4}\.\d{1,4}\/(Windows|macOS|Linux)\/\d{1,10}\/[0-9a-f]{16}$/.test(key)
+                || typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)
+                || (number !== null && !/^[1-9]\d{0,9}$/.test(number))) throw Error("Invalid crash key");
+            const [version, os, code, fingerprint] = key.split("/");
+            const title = ["Crash", version, os, code, fingerprint].join(" · ");
+            let id = number;
+            if (id) {
+              const issue = await github("/" + id);
+              if (issue.pull_request || issue.user.login !== "github-actions[bot]" || !issue.body?.includes("<!-- crash " + key + " -->"))
+                throw Error("Issue ownership check failed");
+              const body = "Another matching crash was reported on " + day + " UTC.";
+              const comments = await github("/" + id + "/comments?per_page=100&since=" + day + "T00:00:00Z");
+              if (!comments.some(c => c.user.login === "github-actions[bot]" && c.body === body))
+                await github("/" + id + "/comments", {body});
+            } else {
+              recent ??= await github("?state=all&per_page=100&sort=created&direction=desc");
+              const marker = "<!-- crash " + key + " -->";
+              const existing = recent.find(i => !i.pull_request && i.user.login === "github-actions[bot]" && i.body?.includes(marker));
+              const body = ["Automatic standalone crash report", "", "- Version " + version,
+                "- Platform " + os, "- Exception or signal " + code, "- Fingerprint " + fingerprint,
+                "", "No raw logs or user files were uploaded.", marker].join("\n");
+              id = existing?.number ?? (await github("", {title, body})).number;
+            }
+            await call(queue + "?" + new URLSearchParams({key, number:String(id)}), process.env.QUEUE_KEY, "POST");
+          }
+          console.log("Processed " + jobs.length + " crash groups.");
+          JS
