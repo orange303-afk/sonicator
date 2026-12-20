@@ -303,6 +303,8 @@ TEST_CASE("Play parameters default to LP12 open and pass DAW automation audit", 
         if (id == params::startModDepth || id == params::startModSource || id == params::startModRate)
             continue;
         const juce::String name = wp->getName(128);
+        const bool updatesOtherParameters = id == params::velSens || id == params::startRand || id.startsWith("modSlot");
+        CHECK(wp->isMetaParameter() == updatesOtherParameters);
         CHECK(wp->isAutomatable());
         CHECK(name.isNotEmpty());
         CHECK(names.insert(name).second);

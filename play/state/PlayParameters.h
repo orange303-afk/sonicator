@@ -216,9 +216,10 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         P { filterResonance, 1 }, "Filter Resonance", juce::NormalisableRange<float>(0.0f, 0.95f, 0.005f), 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(percentString)));
 
+    // The host must know that these controls and the modulation matrix update each other.
     list.push_back(std::make_unique<juce::AudioParameterFloat>(
         P { velSens, 1 }, "Velocity Sensitivity", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(percentString)));
+        juce::AudioParameterFloatAttributes().withMeta(true).withStringFromValueFunction(percentString)));
     list.push_back(std::make_unique<juce::AudioParameterFloat>(
         P { aftertouchDepth, 1 }, "Aftertouch Depth", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(percentString)));
@@ -239,7 +240,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(percentString)));
     list.push_back(std::make_unique<juce::AudioParameterFloat>(
         P { startRand, 1 }, "Start Random", juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(percentString)));
+        juce::AudioParameterFloatAttributes().withMeta(true).withStringFromValueFunction(percentString)));
     list.push_back(std::make_unique<juce::AudioParameterFloat>(
         P { oneshotFadeIn, 1 }, "Oneshot Fade In", juce::NormalisableRange<float>(0.0f, 0.5f, 0.005f), 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(percentString)));
@@ -357,13 +358,15 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         const float defAmt = (i == 0) ? 1.0f : 0.0f;
         const juce::String idxLabel = juce::String(i + 1);
         list.push_back(std::make_unique<juce::AudioParameterChoice>(
-            P { modSlotSrc[(size_t) i], 1 }, "Mod " + idxLabel + " Source", srcChoices, defSrc));
+            P { modSlotSrc[(size_t) i], 1 }, "Mod " + idxLabel + " Source", srcChoices, defSrc,
+            juce::AudioParameterChoiceAttributes().withMeta(true)));
         list.push_back(std::make_unique<juce::AudioParameterChoice>(
-            P { modSlotDst[(size_t) i], 1 }, "Mod " + idxLabel + " Target", dstChoices, defDst));
+            P { modSlotDst[(size_t) i], 1 }, "Mod " + idxLabel + " Target", dstChoices, defDst,
+            juce::AudioParameterChoiceAttributes().withMeta(true)));
         list.push_back(std::make_unique<juce::AudioParameterFloat>(
             P { modSlotAmt[(size_t) i], 1 }, "Mod " + idxLabel + " Amount",
             juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), defAmt,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(signedPercentString)));
+            juce::AudioParameterFloatAttributes().withMeta(true).withStringFromValueFunction(signedPercentString)));
     }
 
     const auto shapeChoices = lfoShapeChoices();
