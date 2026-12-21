@@ -29,7 +29,7 @@ TEST_CASE("The update dialog shows the notes of the new version", "[updates][ui]
 
     auto* notes = dynamic_cast<juce::TextEditor*>(content.findChildWithID("updateDialogNotes"));
     REQUIRE(notes != nullptr);
-    CHECK(notes->getText() == release.notes);
+    CHECK(notes->getText() == juce::String::fromUTF8("•  The Cloud map follows the tag and type filter.\n•  The type model answers on its own."));
     CHECK(notes->isMultiLine());
     CHECK(notes->isReadOnly());
 
@@ -120,18 +120,18 @@ TEST_CASE("A refused embedded update dialog still opens with its content", "[upd
     // 0.6.0 handed the dialog to the refusing host, which deleted it, and then gave the window a
     // null content component: a full-size window with an empty body.
     CHECK(window->getWidth() == 560);
-    CHECK(window->getHeight() == 560);
+    CHECK(window->getHeight() == 460);
 
     auto* content = window->getContentComponent();
     REQUIRE(content != nullptr);
     CHECK(content->getWidth() > 500);
-    CHECK(content->getHeight() > 500);
+    CHECK(content->getHeight() > 400);
 
     auto* notes = content->findChildWithID("updateDialogNotes");
     auto* download = content->findChildWithID("updateDialogDownload");
     REQUIRE(notes != nullptr);
     REQUIRE(download != nullptr);
-    CHECK(dynamic_cast<juce::TextEditor*>(notes)->getText() == release.notes.trimEnd());
+    CHECK(dynamic_cast<juce::TextEditor*>(notes)->getText() == juce::String::charToString(0x2022) + "  " + release.notes.trimEnd().substring(2));
     CHECK(notes->getWidth() > 400);
     CHECK(notes->getHeight() > 200);
     CHECK(download->getBounds().getY() < content->getHeight());
@@ -158,7 +158,7 @@ TEST_CASE("An accepted embedded update dialog takes over and opens no window", "
     CHECK(findUpdateWindow() == nullptr);
     auto* notes = host.taken->findChildWithID("updateDialogNotes");
     REQUIRE(notes != nullptr);
-    CHECK(dynamic_cast<juce::TextEditor*>(notes)->getText() == release.notes.trimEnd());
+    CHECK(dynamic_cast<juce::TextEditor*>(notes)->getText() == juce::String::charToString(0x2022) + "  " + release.notes.trimEnd().substring(2));
     CHECK(host.taken->getWidth() > 0);
 }
 
@@ -196,4 +196,41 @@ TEST_CASE("Long notes keep the buttons and the support links on screen", "[updat
     juce::Graphics g(image);
     content.paint(g);
     CHECK(image.getWidth() == 560);
+}
+
+TEST_CASE("Update highlights exclude packaging and implementation details", "[updates][ui]")
+{
+    const auto previous = theme::isDark;
+    theme::apply(ThemeMode::Dark);
+    SonicatorLookAndFeel look;
+    auto release = releaseWithNotes(
+        "# SONICATOR 0.8.0\n\nPlay samples and instruments over MIDI. AutoTag learns from your choices.\n"
+        "## Download\n| System | File |\nInstaller details\n## What changed since 0.7.0\n"
+        "- **SONICATOR Play.** internal details\n- **Match BPM / Match Scale for REX2.** internal details\n"
+        "- **AutoTag learns from approvals and rejections.** internal details\n"
+        "- **ReaSonicator for REAPER.** internal details\n## Verified\nCI run");
+    release.tag = "v0.8.1";
+    UpdateDialogContent content(release);
+
+    content.setLookAndFeel(&look);
+    content.setSize(560, 460);
+    auto* notes = dynamic_cast<juce::TextEditor*>(content.findChildWithID("updateDialogNotes"));
+    REQUIRE(notes);
+    CHECK(notes->getText().contains("SONICATOR Play"));
+    for (auto unwanted : { "**", "##", "|", "Installer", "internal", "CI run" })
+        CHECK_FALSE(notes->getText().contains(unwanted));
+    if (auto path = juce::SystemStats::getEnvironmentVariable("SONICATOR_UPDATE_SHOT", {}); path.isNotEmpty())
+    {
+        auto sample = release;
+        if (auto file = juce::SystemStats::getEnvironmentVariable("SONICATOR_UPDATE_INPUT", {}); file.isNotEmpty())
+            sample.notes = juce::File(file).loadFileAsString();
+        UpdateDialogContent shot(sample);
+        shot.setLookAndFeel(&look);
+        shot.setSize(560, 460);
+        juce::FileOutputStream stream{juce::File(path)};
+        stream.setPosition(0);
+        stream.truncate();
+        CHECK(juce::PNGImageFormat().writeImageToStream(shot.createComponentSnapshot(shot.getLocalBounds()), stream));
+    }
+    theme::apply(previous ? ThemeMode::Dark : ThemeMode::Light);
 }

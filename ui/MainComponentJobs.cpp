@@ -1483,16 +1483,49 @@ bool MainComponent::isProtectedExportPath(const juce::File& file) const
     const auto testDirectory = AppSettings::testSettingsDirectory();
     return testDirectory != juce::File() && file.isAChildOf(testDirectory.getChildFile("exports"));
 }
-void MainComponent::deleteFilesFromDisk(std::vector<SampleRecord> records)
+std::vector<SampleRecord> MainComponent::diskDeletionCandidates(const std::vector<SampleRecord>& records) const
 {
-    if (records.empty() || writeRepo == nullptr || readRepo == nullptr || embeddedUi) return;
-    if (isSplitRunning() || isExtractRunning() || isBatchRunning() || isNormalizeRunning()
+    std::vector<SampleRecord> candidates;
+    if (diskDeletionLock == nullptr) return candidates;
+    juce::StringArray paths;
+    for (const auto& record : records)
+    {
+        const juce::File file(record.filePath);
+        if (record.isDiscEntry() || record.containerPath.isNotEmpty() || !file.existsAsFile()
+            || file.isSymbolicLink() || isProtectedExportPath(file)
+            || file.getParentDirectory().getFileName().startsWith(files::pendingDeletePrefix))
+            continue;
+        if (!files::hasLinkedParent(file) && paths.addIfNotAlreadyThere(file.getFullPathName()))
+            candidates.push_back(record);
+    }
+    return candidates;
+}
+
+bool MainComponent::diskDeletionBlocked() const
+{
+    return isSplitRunning() || isExtractRunning() || isBatchRunning() || isNormalizeRunning()
+        || fullScanRunning() || (spectralAnalysis && spectralAnalysis->progress().running)
+        || (vectorPass && vectorPass->isRunning())
         || cleanupCatalogWork.valid()
         || (indexer && indexer->progress().running) || (smart && smart->progress().running)
-        || (tagging && tagging->progress().running) || (autoTag && autoTag->progress().running))
+        || (tagging && tagging->progress().running) || (autoTag && autoTag->progress().running);
+}
+
+void MainComponent::explainDiskDeletionBlocked(bool restoring)
+{
+    dialogs::showAlert(*this, restoring ? "Cannot restore files yet" : "Cannot delete files yet",
+                       "Wait for the current scan, analysis or file operation to finish, or cancel it and try again.",
+                       { { "OK", 0 } }, [](int) {}, juce::MessageBoxIconType::InfoIcon);
+}
+
+void MainComponent::deleteFilesFromDisk(std::vector<SampleRecord> records, bool confirm)
+{
+    const auto requested = records.size();
+    records = diskDeletionCandidates(records);
+    if (records.empty() || writeRepo == nullptr || readRepo == nullptr || embeddedUi) return;
+    if (diskDeletionBlocked())
     {
-        status.setText("Wait for the running job to finish before deleting files.",
-                       juce::dontSendNotification);
+        explainDiskDeletionBlocked(false);
         return;
     }
     for (const auto& record : records)
@@ -1502,6 +1535,11 @@ void MainComponent::deleteFilesFromDisk(std::vector<SampleRecord> records)
                            juce::dontSendNotification);
             return;
         }
+    if (!confirm)
+    {
+        performDeleteFromDisk(std::move(records));
+        return;
+    }
     juce::int64 bytes = 0;
     juce::StringArray lines;
     for (const auto& record : records)
@@ -1515,62 +1553,345 @@ void MainComponent::deleteFilesFromDisk(std::vector<SampleRecord> records)
         + lines.joinIntoString("\n");
     if ((int) records.size() > lines.size())
         message += "\nand " + juce::String((int) records.size() - lines.size()) + " more";
-    message += "\n\nThey will be moved to Trash / Recycle Bin, not just removed from the library. "
-               "Their catalog rows, tags and analysis are removed. DAW projects and other "
-               "applications that reference these files will lose them.";
+    if (requested > records.size())
+        message << "\n\n" << (int)(requested - records.size()) << " protected or unavailable item(s) will be skipped.";
+    message += "\n\nFiles move out of their current locations. Undo restores them before Sonicator closes. "
+               "On exit, Sonicator moves pending files from this catalog to Trash / Recycle Bin. Projects using these paths will lose access until restored.";
     const auto title = "Delete " + juce::String((int) records.size())
         + (records.size() == 1 ? " file" : " files") + " from disk?";
     dialogs::showAlert(*this, title, message,
-        { { "Move to Trash", 1 }, { "Cancel", 0 } },
-        [safe = juce::Component::SafePointer<MainComponent>(this), records](int id)
+        { { "Delete", 1 }, { "Cancel", 0 } },
+        [safe = juce::Component::SafePointer<MainComponent>(this), records, catalog = dbPath](int id)
         {
-            if (safe != nullptr && id == 1) safe->performDeleteFromDisk(records);
+            if (safe != nullptr && id == 1 && safe->dbPath == catalog) safe->performDeleteFromDisk(records);
         }, juce::MessageBoxIconType::WarningIcon);
 }
 void MainComponent::performDeleteFromDisk(std::vector<SampleRecord> records)
 {
-    if (writeRepo == nullptr) return;
-    juce::StringArray trashedPaths, failed, hashes;
-    juce::int64 bytes = 0;
-    for (const auto& record : records)
+    if (writeRepo == nullptr || embeddedUi) return;
+    if (diskDeletionBlocked())
     {
-        const juce::File file(record.filePath);
-        if (preview.loadedFilePath() == file) preview.clearSource();
-        const auto outcome = files::disposeFile(file, files::DisposalPolicy::Trash);
-        if (! outcome.ok)
+        explainDiskDeletionBlocked(false);
+        return;
+    }
+    pendingDeletions.push_back({ dbPath, {} });
+    auto& batch = pendingDeletions.back();
+    juce::StringArray errors;
+    for (const auto& record : diskDeletionCandidates(records))
+    {
+        const juce::File original(record.filePath);
+        if (preview.hasUnsavedEditsFor(original))
         {
-            failed.add(outcome.error);
+            errors.add("Unsaved edits: " + original.getFullPathName());
             continue;
         }
-        bytes += file.getSize();
-        trashedPaths.add(record.filePath);
-        if (record.fileHash.isNotEmpty()) hashes.addIfNotAlreadyThere(record.fileHash);
-    }
-    if (! trashedPaths.isEmpty())
-    {
+        if (preview.loadedFilePath() == original) preview.clearSource();
+        PendingDeletion pending { original, files::makeStagedDeletionPath(original),
+                                  original.getSize(), original.getLastModificationTime(), false };
+        try { pending.addedIgnore = !writeRepo->hasExactIgnore(record.filePath); }
+        catch (const std::exception& e) { errors.add(e.what()); continue; }
+        batch.files.push_back(pending);
+        if (!saveDiskDeletions())
+        {
+            batch.files.pop_back();
+            errors.add("Cannot write the undo journal. The file was left in place.");
+            break;
+        }
+        const auto staged = files::stageFileDeletion(original, pending.staged);
+        if (!staged.ok)
+        {
+            batch.files.pop_back();
+            errors.add(staged.error);
+            continue;
+        }
         try
         {
-            writeRepo->removeByPaths(trashedPaths);
-            if (! hashes.isEmpty()) writeRepo->refreshDuplicateHashes(hashes);
+            if (pending.addedIgnore) writeRepo->ignorePath(record.filePath, false);
         }
         catch (const std::exception& e)
         {
-            failed.add(std::string("Catalog update failed: ") + e.what());
+            errors.add(juce::String(e.what()));
+            const auto rollback = files::restoreStagedDeletion(pending.staged, original);
+            if (rollback.ok) batch.files.pop_back();
+            else errors.add(rollback.error);
         }
+    }
+    const auto count = (int)batch.files.size();
+    if (batch.files.empty()) pendingDeletions.pop_back();
+    saveDiskDeletions();
+    if (count != 0)
+    {
         clearSampleSelection();
         reloadLibrary();
         requestFolderTreeRefresh();
         refreshFavorites();
     }
-    juce::String text;
-    if (! trashedPaths.isEmpty())
-        text = "Moved " + juce::String(trashedPaths.size()) + " file(s), "
-            + juce::File::descriptionOfSizeInBytes(bytes) + ", to Trash";
-    else
-        text = "No file was deleted";
-    if (! failed.isEmpty()) text += " \u00b7 " + juce::String(failed.size()) + " failed";
-    status.setText(text, juce::dontSendNotification);
-    status.setTooltip(failed.isEmpty() ? text : failed.joinIntoString("\n"));
+    auto message = count == 0 ? juce::String("No file was deleted")
+                              : "Deleted " + juce::String(count) + " file(s). Undo is available in the file list.";
+    if (!errors.isEmpty()) message << ". " << errors[0];
+    status.setText(message, juce::dontSendNotification);
+    status.setTooltip(errors.isEmpty() ? message : errors.joinIntoString("\n"));
+}
+
+void MainComponent::permanentlyDeleteSelectedFiles()
+{
+    if (embeddedUi || writeRepo == nullptr) return;
+    if (diskDeletionBlocked())
+    {
+        explainDiskDeletionBlocked(false);
+        return;
+    }
+    const auto selected = library.getSelectedSamples();
+    for (const auto& record : selected)
+        if (preview.hasUnsavedEditsFor(juce::File(record.filePath)))
+        {
+            status.setText("A selected file has unsaved edits. Save or discard them first.",
+                           juce::dontSendNotification);
+            return;
+        }
+
+    juce::StringArray removed, hashes, errors;
+    const auto candidates = diskDeletionCandidates(selected);
+    for (const auto& record : candidates)
+    {
+        const juce::File file(record.filePath);
+        if (preview.loadedFilePath() == file) preview.clearSource();
+        if (files::hasLinkedParent(file)
+            || (record.fileSize > 0 && file.getSize() != record.fileSize)
+            || (record.dateModified > 0 && file.getLastModificationTime().toMilliseconds() != record.dateModified))
+        {
+            errors.add("File or folder changed since indexing: " + file.getFullPathName());
+            continue;
+        }
+        const auto result = files::disposeFile(file, files::DisposalPolicy::DeletePermanently);
+        if (!result.ok)
+        {
+            errors.add(result.error);
+            continue;
+        }
+        removed.add(record.filePath);
+        if (record.fileHash.isNotEmpty()) hashes.addIfNotAlreadyThere(record.fileHash);
+    }
+    if (! removed.isEmpty())
+    {
+        try
+        {
+            writeRepo->removeByPaths(removed);
+            if (!hashes.isEmpty()) writeRepo->refreshDuplicateHashes(hashes);
+        }
+        catch (const std::exception& e) { errors.add("Catalog update failed: " + juce::String(e.what())); }
+        clearSampleSelection();
+        reloadLibrary();
+        requestFolderTreeRefresh();
+        refreshFavorites();
+    }
+    auto message = removed.isEmpty() ? juce::String("No file was deleted")
+                                    : "Permanently deleted " + juce::String(removed.size()) + " file(s)";
+    if (selected.size() > candidates.size()) message << ". Protected or unavailable files were skipped.";
+    if (!errors.isEmpty()) message << ". " << errors[0];
+    status.setText(message, juce::dontSendNotification);
+    status.setTooltip(errors.isEmpty() ? message : errors.joinIntoString("\n"));
+}
+
+void MainComponent::undoDiskDeletion()
+{
+    if (writeRepo == nullptr) return;
+    if (diskDeletionBlocked())
+    {
+        explainDiskDeletionBlocked(true);
+        return;
+    }
+    auto batch = std::find_if(pendingDeletions.rbegin(), pendingDeletions.rend(),
+                              [this](const auto& item) { return item.catalog == dbPath; });
+    if (batch == pendingDeletions.rend()) return;
+    juce::StringArray errors;
+    int restored = 0;
+    for (auto file = batch->files.begin(); file != batch->files.end();)
+    {
+        if (file->staged != juce::File())
+        {
+            if (file->staged.getSize() != file->bytes || file->staged.getLastModificationTime() != file->modified)
+            {
+                errors.add("The staged file changed: " + file->staged.getFullPathName());
+                ++file;
+                continue;
+            }
+            const auto result = files::restoreStagedDeletion(file->staged, file->original);
+            if (!result.ok)
+            {
+                errors.add(result.error);
+                ++file;
+                continue;
+            }
+            file->staged = juce::File();
+        }
+        try
+        {
+            if (const auto row = writeRepo->findByPath(file->original.getFullPathName()))
+                writeRepo->setMissing({ row->id }, false);
+            if (file->addedIgnore) writeRepo->unignorePath(file->original.getFullPathName());
+            ++restored;
+            file = batch->files.erase(file);
+        }
+        catch (const std::exception& e)
+        {
+            errors.add("File restored. Catalog update failed: " + juce::String(e.what()));
+            ++file;
+        }
+    }
+    if (batch->files.empty()) pendingDeletions.erase(std::prev(batch.base()));
+    saveDiskDeletions();
+    reloadLibrary();
+    requestFolderTreeRefresh();
+    refreshFavorites();
+    auto message = "Restored " + juce::String(restored) + " file(s)";
+    if (!errors.isEmpty()) message << ". " << errors[0];
+    status.setText(message, juce::dontSendNotification);
+    status.setTooltip(errors.isEmpty() ? message : errors.joinIntoString("\n"));
+}
+
+juce::File MainComponent::diskDeletionJournal() const
+{
+    return dbPath.getSiblingFile(dbPath.getFileName() + ".pending-deletions.json");
+}
+
+bool MainComponent::saveDiskDeletions() const
+{
+    if (diskDeletionLock == nullptr) return false;
+    juce::Array<juce::var> groups;
+    for (const auto& batch : pendingDeletions)
+    {
+        if (batch.catalog != dbPath || batch.files.empty()) continue;
+        juce::Array<juce::var> rows;
+        for (const auto& file : batch.files)
+        {
+            auto* row = new juce::DynamicObject();
+            row->setProperty("original", file.original.getFullPathName());
+            row->setProperty("staged", file.staged.getFullPathName());
+            row->setProperty("bytes", file.bytes);
+            row->setProperty("mtime", file.modified.toMilliseconds());
+            row->setProperty("ignore", file.addedIgnore);
+            rows.add(juce::var(row));
+        }
+        groups.add(juce::var(rows));
+    }
+    const auto journal = diskDeletionJournal();
+    if (groups.isEmpty() && !journal.exists()) return true;
+    return journal.replaceWithText(juce::JSON::toString(juce::var(groups)));
+}
+
+void MainComponent::loadDiskDeletions()
+{
+    diskDeletionLock = std::make_unique<juce::InterProcessLock>(
+        "Sonicator.delete." + juce::String::toHexString(dbPath.getFullPathName().hashCode64()));
+    if (!diskDeletionLock->enter(0))
+    {
+        diskDeletionLock.reset();
+        return;
+    }
+    const auto journal = diskDeletionJournal();
+    if (!journal.existsAsFile()) return;
+    if (writeRepo == nullptr) return;
+    const auto parsed = juce::JSON::parse(journal.loadFileAsString());
+    const auto* groups = parsed.getArray();
+    if (groups == nullptr)
+    {
+        juce::Logger::writeToLog("Cannot read the file deletion journal: " + journal.getFullPathName());
+        diskDeletionLock.reset();
+        return;
+    }
+    for (const auto& group : *groups)
+    {
+        const auto* rows = group.getArray();
+        if (rows == nullptr) continue;
+        DeletionBatch batch{ dbPath, {} };
+        for (const auto& row : *rows)
+        {
+            const auto originalPath = row.getProperty("original", {}).toString();
+            const auto stagedPath = row.getProperty("staged", {}).toString();
+            if (!juce::File::isAbsolutePath(originalPath)) continue;
+            const juce::File original(originalPath);
+            const auto staged = juce::File::isAbsolutePath(stagedPath) ? juce::File(stagedPath) : juce::File();
+            if (staged != juce::File() && !files::isStagedDeletionPath(staged, original)) continue;
+            if (isProtectedExportPath(original)) continue;
+            if (staged != juce::File() && !staged.existsAsFile() && !original.existsAsFile()
+                && original.getParentDirectory().isDirectory())
+            {
+                // A termination between recycling the file and committing the catalog can leave
+                // the row hidden. Keep its metadata and make the missing state explicit.
+                try
+                {
+                    if (const auto record = writeRepo->findByPath(originalPath))
+                        writeRepo->setMissing({ record->id });
+                    if ((bool)row.getProperty("ignore", false)) writeRepo->unignorePath(originalPath);
+                    continue;
+                }
+                catch (const std::exception& e) { juce::Logger::writeToLog(e.what()); }
+            }
+            batch.files.push_back({ original, !staged.existsAsFile() && original.existsAsFile() ? juce::File() : staged,
+                                    (juce::int64)row.getProperty("bytes", 0),
+                                    juce::Time((juce::int64)row.getProperty("mtime", 0)),
+                                    (bool)row.getProperty("ignore", false) });
+        }
+        if (!batch.files.empty()) pendingDeletions.push_back(std::move(batch));
+    }
+}
+
+void MainComponent::finishDiskDeletions() noexcept
+{
+    if (diskDeletionLock == nullptr || writeRepo == nullptr) return;
+    for (auto& batch : pendingDeletions)
+    {
+        if (batch.catalog != dbPath) continue;
+        for (auto file = batch.files.begin(); file != batch.files.end();)
+        {
+            try
+            {
+                if (file->staged == juce::File())
+                {
+                    if (file->addedIgnore && file->original.existsAsFile())
+                        writeRepo->unignorePath(file->original.getFullPathName());
+                    file = batch.files.erase(file);
+                    continue;
+                }
+                if (!files::isStagedDeletionPath(file->staged, file->original)
+                    || file->staged.getSize() != file->bytes || file->staged.getLastModificationTime() != file->modified
+                    || isProtectedExportPath(file->original))
+                {
+                    ++file;
+                    continue;
+                }
+                const auto result = files::recycleStagedDeletion(file->staged);
+                if (!result.ok)
+                {
+                    juce::Logger::writeToLog(result.error);
+                    ++file;
+                    continue;
+                }
+                const auto folder = file->staged.getParentDirectory();
+                if (folder.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 0) folder.deleteFile();
+                const auto path = file->original.getFullPathName();
+                if (file->original.exists())
+                {
+                    if (file->addedIgnore) writeRepo->unignorePath(path);
+                }
+                else
+                {
+                    const auto record = writeRepo->findByPath(path);
+                    writeRepo->removeByPaths({path});
+                    if (record && record->fileHash.isNotEmpty())
+                        writeRepo->refreshDuplicateHashes({record->fileHash});
+                }
+                file = batch.files.erase(file);
+            }
+            catch (const std::exception& e)
+            {
+                juce::Logger::writeToLog(e.what());
+                ++file;
+            }
+        }
+    }
+    saveDiskDeletions();
 }
 void MainComponent::openDuplicateCleanup(const juce::String& folder)
 {
@@ -1853,8 +2174,6 @@ void MainComponent::startSpectralAnalysis(std::vector<juce::File> files)
         status.setText("Spectral analysis is already running.", juce::dontSendNotification);
         return;
     }
-    // Keep the folder bounded before a large run adds thousands of entries.
-    pruneSpectrumCache();
     spectralAnalysis->start(std::move(files));
     spectralStatusMs = 0;
     status.setText("Spectral analysis: starting...", juce::dontSendNotification);

@@ -82,7 +82,11 @@ changed is simply a cache miss.
 the same cache for a selection or a folder: two workers, progress in the status line, cancel, and a
 summary with skipped and failed counts. The plug-in hides it with the other processing jobs.
 Settings → Library has `Cache spectrograms`, the current size/count and `Clear cache`; pruning keeps
-the newest 2000 entries under 512 MB. Linear frequency mode is not cached (the store is a log grid)
+the collection within a selectable limit (10 GB by default, stored in binary gigabytes).
+The standalone checks existing data on launch and after a limit or folder change. Both preview
+and bulk writes enforce the budget. A successful read updates the grid timestamp. Eviction removes
+the least recently viewed grid and its PNG first. Bulk freshness checks do not promote entries.
+New grids use lossless DEFLATE (`SPSZ`) when smaller. Legacy `SPS1` grids remain readable. Linear frequency mode is not cached (the store is a log grid)
 and is analysed on demand.
 
 The cache is bulk data, so its location is a setting: `Settings → Library → Spectra` shows the

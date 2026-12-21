@@ -1219,15 +1219,15 @@ std::vector<juce::String> SampleRepository::errorPathsWithFormats(const juce::St
     while (select.step()) out.push_back(select.text(0));
     return out;
 }
-void SampleRepository::setMissing(const std::vector<int64_t>& ids)
+void SampleRepository::setMissing(const std::vector<int64_t>& ids, bool missing)
 {
     if (ids.empty()) return;
     std::lock_guard lock(db.mutex);
     detail::exec(db.handle,"BEGIN IMMEDIATE;");
     try
     {
-        detail::Statement s(db.handle,"UPDATE samples SET missing=1 WHERE id=?");
-        for (auto id : ids) { s.integer(1,id); s.step(); s.reset(); }
+        detail::Statement s(db.handle, "UPDATE samples SET missing=? WHERE id=?");
+        for (auto id : ids) { s.integer(1, missing ? 1 : 0); s.integer(2, id); s.step(); s.reset(); }
         detail::exec(db.handle,"COMMIT;");
     }
     catch (...)

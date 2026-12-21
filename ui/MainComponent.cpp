@@ -183,6 +183,53 @@ void MainComponent::registerCommands()
         addCommand(std::move(spec), std::move(state), std::move(run));
     }
 
+    if (!embeddedUi)
+    {
+        CommandSpec remove;
+        remove.id = "library.deleteFromDisk";
+        remove.name = "Delete from disk...";
+        remove.description = "Delete selected files with Undo until Sonicator closes";
+        remove.category = "Library";
+        remove.scope = CommandScope::library;
+        remove.defaults = { juce::KeyPress(juce::KeyPress::deleteKey),
+                            juce::KeyPress(juce::KeyPress::backspaceKey) };
+        remove.destructive = true;
+        auto deletionState = [this]
+        {
+            return !library.isVisible() || !library.hasKeyboardFocus(true)
+                    || diskDeletionCandidates(library.getSelectedSamples()).empty()
+                ? CommandState::unavailable("Select one or more files that can be deleted")
+                : CommandState::ready();
+        };
+        addCommand(std::move(remove), deletionState,
+                   [this] { deleteFilesFromDisk(library.getSelectedSamples(), false); });
+
+        CommandSpec permanent;
+        permanent.id = "library.deletePermanently";
+        permanent.name = "Delete selected files permanently";
+        permanent.description = "Delete from disk without confirmation or undo";
+        permanent.category = "Library";
+        permanent.scope = CommandScope::library;
+        permanent.defaults = { juce::KeyPress(juce::KeyPress::deleteKey, juce::ModifierKeys::shiftModifier, 0) };
+        permanent.destructive = true;
+        addCommand(std::move(permanent), std::move(deletionState), [this] { permanentlyDeleteSelectedFiles(); });
+
+        CommandSpec undo;
+        undo.id = "library.undoDeleteFromDisk";
+        undo.name = "Undo file deletion";
+        undo.description = "Restore the last deleted batch to its original location";
+        undo.category = "Library";
+        undo.scope = CommandScope::library;
+        undo.defaults = { juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0) };
+        addCommand(std::move(undo), [this]
+        {
+            return library.isVisible() && library.hasKeyboardFocus(true)
+                && std::any_of(pendingDeletions.begin(), pendingDeletions.end(),
+                               [this](const auto& batch) { return batch.catalog == dbPath; })
+                ? CommandState::ready() : CommandState::unavailable("No file deletion to undo");
+        }, [this] { undoDiskDeletion(); });
+    }
+
     // Transport. These were handled in PreviewPanel::keyPressed before; now the same ids drive
     // the buttons, the keys and the Hotkeys page.
     auto addTransport = [this, &addCommand](juce::String id, juce::String name, std::vector<juce::KeyPress> defaults,
@@ -504,6 +551,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     // Before any preview asks for a cached spectrum: the user may keep the cache off the system
     // disk, and every reader resolves the folder through this one setting.
     configureSpectrumCacheFolder(appSettings.spectraFolder);
+    configureSpectrumCacheLimit(appSettings.spectraLimitGB);
     // A save interrupted between its two renames leaves the previous file beside its path; finish
     // or undo that before anything reads the library.
     if (const auto recovered = edit::recoverInterruptedReplacement(); recovered.isNotEmpty())
@@ -611,6 +659,11 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     selectedTags.setComponentID("selectedTags");
     preview.setComponentID("preview");
     library.setComponentID("library"); status.setComponentID("importStatus"); analysisCard.setComponentID("analysisDetails");
+    addChildComponent(scanProgressBar);
+    scanProgressBar.setComponentID("indexingProgress");
+    scanProgressBar.setTitle("Library scan progress");
+    scanProgressBar.setPercentageDisplay(false);
+    scanProgressBar.setInterceptsMouseClicks(false, false);
     selectionStatus.setComponentID("selectionStatus");
     selectionStatus.setFont(fonts::font(11));
     selectionStatus.setColour(juce::Label::textColourId,theme::muted);
@@ -684,6 +737,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             if (auto selected = readRepo->findById(selectedSampleId))
                 updateSelectionStatus(*selected);
     };
+    library.onCommandKey = [this](const juce::KeyPress& key) { return dispatchCommandKey(key); };
     library.onOpen = [this](const SampleRecord& r) { openDiscImage(r); };
     library.onDragMessage = [this](const juce::String& message) { status.setText(message,juce::dontSendNotification); };
     library.onMatchedDrag = [this](const std::vector<SampleRecord>& records, juce::Component* source)
@@ -1227,6 +1281,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
                 AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(*repo);
         });
     juce::Desktop::getInstance().addDarkModeSettingListener(this);
+    if (!embeddedUi) loadDiskDeletions();
     registerCommands();
     if (persistSessionState && ! embeddedUi)
     {
@@ -1346,6 +1401,7 @@ MainComponent::~MainComponent()
     if (similarSearch != nullptr) { similarSearch->stop(); similarSearch.reset(); }
     smart.reset(); indexer.reset(); tagging.reset(); autoTag.reset(); splitter.reset(); extractor.reset();
     normalizer.reset();
+    finishDiskDeletions();
     setLookAndFeel(nullptr);
 }
 bool MainComponent::contains(const std::vector<int64_t>& values, int64_t id)
@@ -2958,7 +3014,21 @@ void MainComponent::timerCallback()
         embeddedSettingsPanel->setBusyState(indexer && indexer->progress().running);
     if (settingsDialog == nullptr) settingsPanel = nullptr;
     if (! indexer) return;
-    auto p = indexer->progress();
+    const auto p = indexer->progress();
+    if (p.running)
+    {
+        if (p.stage == IndexingStage::Checking && p.total > 0)
+            scanProgressValue = juce::jlimit(0.0, 1.0, (double)p.checked / p.total);
+        else if (p.stage == IndexingStage::Analyzing && p.total > 0)
+            scanProgressValue = juce::jlimit(0.0, 1.0, (double)p.processed / p.total);
+        else
+            scanProgressValue = (p.paused || motion::reduced) ? 0.0 : -1.0;
+    }
+    if (scanProgressBar.isVisible() != p.running)
+    {
+        scanProgressBar.setVisible(p.running);
+        resized();
+    }
     const auto s = smart ? smart->progress() : SmartProgress {};
     const auto tg = tagging ? tagging->progress() : TaggingProgress {};
     const auto at = autoTag ? autoTag->progress() : AutoTagProgress {};
@@ -3073,18 +3143,34 @@ void MainComponent::timerCallback()
     }
     else if (p.running || wasRunning)
     {
-        juce::String text = (p.paused ? "Paused  |  " : juce::String()) + p.message + "  "
-            + juce::String(p.processed) + "/" + juce::String(p.total) + "  |  analyzed " + juce::String(p.analyzed)
-            + "  skipped " + juce::String(p.skipped) + "  errors " + juce::String(p.failed)
-            + "  duplicates " + juce::String(p.duplicates);
+        juce::String text = (p.paused ? "Paused  |  " : juce::String()) + p.message;
+        if (p.running && p.stage == IndexingStage::Discovering)
+        {
+            text << "  |  " << (juce::int64)p.filesFound << " files found, "
+                 << (juce::int64)p.foldersVisited << " folders visited";
+        }
+        else if (p.running && p.stage == IndexingStage::Checking)
+            text << "  |  " << (juce::int64)p.checked << "/" << p.total << " checked";
+        else
+        {
+            if (p.total > 0) text << "  " << p.processed << "/" << p.total;
+            text << "  |  analyzed " << p.analyzed << "  skipped " << p.skipped
+                 << "  errors " << p.failed << "  duplicates " << p.duplicates;
+        }
         if (p.discImages + p.discSkipped + p.discFailed + p.discEntries > 0)
             text += "  |  disc " + juce::String(p.discEntries) + " entries, "
                 + juce::String(p.discImages) + " images"
                 + (p.discSkipped > 0 ? ", cached " + juce::String(p.discSkipped) : juce::String())
                 + (p.discFailed > 0 ? ", failed " + juce::String(p.discFailed) : juce::String());
-        text += p.running ? "  |  " + p.current : juce::String();
+        auto tooltip = text;
+        if (p.running && p.current.isNotEmpty())
+        {
+            const auto leaf = p.stage == IndexingStage::Discovering ? juce::File(p.current).getFileName() : p.current;
+            text << "  |  " << (leaf.isNotEmpty() ? leaf : p.current);
+            tooltip << "  |  " << p.current;
+        }
         status.setText(text, juce::dontSendNotification);
-        status.setTooltip(p.discMessage.isNotEmpty() ? p.discMessage : text);
+        status.setTooltip(p.discMessage.isNotEmpty() ? p.discMessage : tooltip);
     }
     else if (smartRunning || smartWasRunning)
     {
@@ -3371,6 +3457,11 @@ void MainComponent::resized()
     pause.setBounds(footer.removeFromRight(70)); footer.removeFromRight(6);
     activityDot.setBounds(footer.removeFromLeft(12).withSizeKeepingCentre(8, 8));
     footer.removeFromLeft(6);
+    if (scanProgressBar.isVisible())
+    {
+        scanProgressBar.setBounds(footer.removeFromBottom(5));
+        footer.removeFromBottom(2);
+    }
     status.setBounds(footer);
     sidebarBounds = r.removeFromLeft(layoutBounds.folders.getWidth());
     layoutBounds.folders = sidebarBounds;

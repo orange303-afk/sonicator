@@ -113,6 +113,8 @@ struct AppSettings
     // be gigabytes, so it belongs wherever the user keeps large files, not necessarily the system
     // disk; existing entries are not moved when the choice changes, they are simply missed once.
     juce::String spectraFolder;
+    int spectraLimitGB = 10;
+    bool automaticCrashReports = false;
     // Skips the Save / Normalize confirmation dialogs and replaces the original file directly.
     // Formats without a writer still get a copy.
     bool alwaysOverwriteOriginalFiles = false;

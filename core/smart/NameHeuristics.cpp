@@ -19,6 +19,7 @@ constexpr Alias typeAliases[] = {
     { "zap", "zap|zaps|laser" },
     { "glitch", "glitch|stutter" },
     { "fill", "fill|fills|drumfill" },
+    { "drum loop", "drum loop|drumloop|drum-loop|drum_loop" },
     { "hat", "hihat|hat|hats|openhat|closedhat|hh|hhl|hhr|ohh|chh|ophat|clhat|openhh|closedhh" },
     { "shaker", "shaker|shakers" },
     { "tamb", "tamb|tambourine" },
@@ -161,6 +162,8 @@ constexpr TypeCompound compoundTypeRules[] = {
     { "reese", "bass", "reese" },
     { "acid", "bass", "acid" },
     { "drum", "fill", "fill" },
+    { "drum", "loop", "drum loop" },
+    { "drum", "loops", "drum loop" },
     { "open", "hat", "hat" },
     { "closed", "hat", "hat" },
     { "pedal", "hat", "hat" },
@@ -345,7 +348,7 @@ juce::StringArray standardSampleTypeNames()
     static const char* const menuNames[] = {
         "808", "Acid", "Agogo", "Arp", "Atmosphere", "Bass", "Blip", "Bongo", "Brass",
         "Chord", "Clap", "Clave", "Click", "Conga", "Cowbell", "Crash", "Cymbal",
-        "Djembe", "Downfilter", "Drone", "Drop", "Foley", "FX", "Glitch", "Guitar",
+        "Djembe", "Downfilter", "Drone", "Drop", "Drum Loop", "Foley", "FX", "Glitch", "Guitar",
         "Hat", "Impact", "Keys", "Kick", "Lead", "Pad", "Percussion", "Piano", "Pluck",
         "Reese", "Ride", "Rim", "Riser", "Shaker", "Snare", "Snap", "Stab", "Strings",
         "Sub", "Tabla", "Tamb", "Texture", "Timbale", "Tom", "Triangle", "Vocal", "Zap"

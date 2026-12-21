@@ -279,11 +279,14 @@ private:
     AnalysisCard analysisCard;
     KeyBpmBlock keyBpm;
     ActivityDot activityDot;
+    double scanProgressValue = 0.0;
+    juce::ProgressBar scanProgressBar { scanProgressValue };
     TagStrip selectedTags;
     // Cloud (tag map) view: one component, one batch query, one background build.
     studio::Chip listTab { "List", true }, cloudTab { "Cloud", true };
     std::unique_ptr<cloud::CloudView> cloudPanel;
     std::unique_ptr<cloud::CloudBuildService> cloudBuilder;
+    juce::ThreadPool cacheMaintenance { 1 };
     std::unique_ptr<juce::ThreadPool> hoverPool;
     // Precomputes the spectrogram cache for a selection or a folder; created on first use.
     std::unique_ptr<SpectralAnalysisService> spectralAnalysis;
@@ -550,8 +553,31 @@ private:
     void showFolderContextMenu(const juce::String& path, bool allSamples, juce::Point<int> screenPosition);
     // Physical deletion of the selected rows' files. Confirms first, moves to Trash only, then
     // removes the catalog rows. Exports and container members are refused, never widened.
-    void deleteFilesFromDisk(std::vector<SampleRecord> records);
+    void deleteFilesFromDisk(std::vector<SampleRecord> records, bool confirm = true);
     void performDeleteFromDisk(std::vector<SampleRecord> records);
+    void permanentlyDeleteSelectedFiles();
+    std::vector<SampleRecord> diskDeletionCandidates(const std::vector<SampleRecord>&) const;
+    bool diskDeletionBlocked() const;
+    void explainDiskDeletionBlocked(bool restoring);
+    void undoDiskDeletion();
+    void finishDiskDeletions() noexcept;
+    void loadDiskDeletions();
+    bool saveDiskDeletions() const;
+    juce::File diskDeletionJournal() const;
+    struct PendingDeletion
+    {
+        juce::File original, staged;
+        juce::int64 bytes = 0;
+        juce::Time modified;
+        bool addedIgnore = false;
+    };
+    struct DeletionBatch
+    {
+        juce::File catalog;
+        std::vector<PendingDeletion> files;
+    };
+    std::vector<DeletionBatch> pendingDeletions;
+    std::unique_ptr<juce::InterProcessLock> diskDeletionLock;
     bool isProtectedExportPath(const juce::File&) const;
     // Duplicate review and cleanup: groups come from the catalog's byte-identical index.
     // Empty scope means the whole catalog; a folder limits the review to copies inside it.

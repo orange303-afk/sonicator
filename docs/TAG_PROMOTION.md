@@ -23,8 +23,8 @@ records each decision here.
 
 A promotion is its own commit, after the owner has approved the specific names in the report.
 
-- A tag goes into `standardTags` in `core/database/SampleRepository.cpp` and into a new
-  `schema14Tags` block (the upgrade inserts only that block, so a tag the user deleted is not
+- A tag goes into `standardTags` in `core/database/CatalogDbInternal.h` and into a new
+  versioned migration in `CatalogSchemaMigrator.cpp` (the upgrade inserts only that block, so a tag the user deleted is not
   recreated). The catalog schema version is bumped; every `PRAGMA user_version` expectation in the
   tests moves with it.
 - A type goes into the `typeAliases` table in `core/smart/NameHeuristics.cpp`, which is also the
@@ -44,6 +44,8 @@ type was labelled standard in the dataset.
 | Date | Label | Kind | Installs | Decision | Schema |
 |---|---|---|---|---|---|
 | 2026-11-11 | — | — | — | No candidates: the bucket holds no records yet | 14 |
+| 2026-12-20 | Synth | Tag | 2 | Owner-approved exception, 608 assignments | 23 |
+| 2026-12-20 | Drum Loop | Type | 2 | Owner-approved exception, 2,108 records | 23 |
 
 Add one row per promoted or rejected label. Rejections are worth recording too: they stop the same
 name from being reconsidered every few months.

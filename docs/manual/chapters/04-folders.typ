@@ -97,6 +97,10 @@ The folder menu carries the actions that make sense for a subtree:
 
 - *Open in Finder* / *Open in Explorer* opens the real folder.
 - *Scan folder* scans only that subtree: new, changed and failed files; unchanged files are skipped.
+
+During discovery, the status area shows the current folder and counts of visited folders and found
+files. The progress bar shows activity until the total is known, then advances during catalog
+checks and audio analysis. Pause and Cancel stay available while the scan runs.
 - *Full scan (index, metadata, spectrograms)* prepares a folder for browsing in one chain: it scans
   the subtree, then runs smart metadata, then writes the spectrogram cache. Each stage starts only
   after the previous one stops, each keeps its own progress and its own *Cancel*, and cancelling a

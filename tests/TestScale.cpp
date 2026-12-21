@@ -31,6 +31,9 @@ TEST_CASE("Three hundred thousand rows finalize quickly with correct missing fla
         }
         sqlite3_finalize(s);
         REQUIRE(failedInserts == 0);
+        // This fixture bypasses SampleRepository::upsert, which normally maintains the ready FTS index.
+        REQUIRE(sqlite3_exec(raw, "INSERT INTO samples_fts(rowid, search_key) SELECT id, search_key FROM samples",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
         REQUIRE(sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK);
         sqlite3_close(raw);
     }
@@ -120,7 +123,7 @@ TEST_CASE("Three hundred thousand rows finalize quickly with correct missing fla
         REQUIRE(migrateSeconds < 60.0);
         LibraryFilter f; f.text = "ghost_150000";
         REQUIRE(repo.query(f, 10000, 0).total == 1);
-        REQUIRE(repo.tags().size() == 26);
+        REQUIRE(repo.tags().size() == 27);
     }
 }
 TEST_CASE("Index and reopen ten thousand real WAV files", "[.benchmark]")

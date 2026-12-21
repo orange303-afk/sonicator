@@ -100,6 +100,18 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
              &prototypesLabel, &reportBug, &reportFeature, &reportFormat, &reportDiscuss,
              &gumroad })
         aboutContent.addAndMakeVisible(c);
+    aboutContent.addAndMakeVisible(autoReports);
+    autoReports.setComponentID("settingsAutomaticCrashReports");
+    autoReports.setButtonText("Automatically report crashes to GitHub on next launch");
+    autoReports.setTooltip("Public summary only: version, platform, crash code and fingerprint. No logs or paths.");
+    autoReports.setToggleState(initial.automaticCrashReports, juce::dontSendNotification);
+    autoReports.onClick = [this]
+    {
+        current.automaticCrashReports = autoReports.getToggleState();
+        notifySettings();
+    };
+    website.setComponentID("settingsWebsite");
+    aboutContent.addAndMakeVisible(website);
     aboutContent.addAndMakeVisible(bandcamp);
     aboutContent.addAndMakeVisible(naukograd);
     aboutContent.addAndMakeVisible(kofi);
@@ -112,8 +124,8 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     const auto pendingCrash = diagnostics::pendingCrash(diagnostics::defaultCrashMarker(), database);
     reportHeading.setText("REPORT", juce::dontSendNotification); reportHeading.setFont(sectionFont());
     reportNote.setText(juce::String("Opens a new issue in your browser with the app version, the OS and the "
-                                    "tail of the log. Your home folder and catalog path are shortened; nothing "
-                                    "is sent automatically.")
+                                    "tail of the log. Your home folder and catalog path are shortened. Review the "
+                                    "report before submitting.")
                        + (pendingCrash.isNotEmpty() ? " The previous session ended unexpectedly and its crash "
                                                       "trace will be included." : ""),
                        fonts::font(12.5f), theme::muted, 4);
@@ -205,6 +217,23 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     {
         pruneSpectrumCache(defaultSpectrumCacheFolder(), 0, 0);
         refreshSpectrumCacheNote();
+    };
+    generalContent.addAndMakeVisible(cacheLimit);
+    cacheLimit.setComponentID("settingsSpectraLimit");
+    cacheLimit.setTooltip("Maximum disk space. Least recently viewed spectra are removed first.");
+    for (int gb : { 1, 2, 5, 10, 15, 20, 25, 50, 75, 100, 150, 200, 250, 500, 1000, 2000, 4096 })
+        cacheLimit.addItem(juce::String(gb) + " GB", gb);
+    if (cacheLimit.indexOfItemId(initial.spectraLimitGB) < 0)
+        cacheLimit.addItem(juce::String(initial.spectraLimitGB) + " GB", initial.spectraLimitGB);
+    cacheLimit.setSelectedId(initial.spectraLimitGB, juce::dontSendNotification);
+    cacheLimit.onChange = [this]
+    {
+        current.spectraLimitGB = cacheLimit.getSelectedId();
+        notifySettings();
+        juce::Timer::callAfterDelay(1000, [safe = juce::Component::SafePointer<SettingsPanel>(this)]
+        {
+            if (safe != nullptr) safe->refreshSpectrumCacheNote();
+        });
     };
     spectrumCacheNote.setFont(noteFont());
     spectrumCacheNote.setJustificationType(juce::Justification::centredLeft);
@@ -355,7 +384,7 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
         prototypesLabel.setJustificationType(juce::Justification::centredLeft);
         prototypesLabel.setColour(juce::Label::textColourId, theme::muted);
     }
-    for (auto* link : std::array<juce::HyperlinkButton*, 5> { &gumroad, &bandcamp, &naukograd, &kofi, &boosty })
+    for (auto* link : std::array<juce::HyperlinkButton*, 6> { &website, &gumroad, &bandcamp, &naukograd, &kofi, &boosty })
     {
         link->setFont(fonts::font(13.0f), false);
         link->setJustificationType(juce::Justification::centredLeft);
@@ -589,6 +618,8 @@ void SettingsPanel::updateSectionVisibility()
 
     // Plugin mode hides the controls the host owns, not the whole General page.
     const bool showLibrary = !pluginMode;
+    cacheLimit.setVisible(showLibrary);
+    autoReports.setVisible(showLibrary);
     for (auto* c : std::array<juce::Component*, 21> {
              &libraryHeading, &databaseKey, &databaseLabel, &libraryNote,
              &databaseStatus, &moveDatabase, &openDatabase, &relocateDatabase, &backupDatabase,
@@ -700,7 +731,7 @@ void SettingsPanel::lookAndFeelChanged()
     prototypesLabel.setColour(juce::Label::textColourId, theme::muted);
     pluginsHeading.setColour(juce::Label::textColourId, theme::muted);
     pluginsNote.setColour(juce::Label::textColourId, theme::muted);
-    for (auto* link : std::array<juce::HyperlinkButton*, 6> { &gumroad, &bandcamp, &naukograd, &kofi,
+    for (auto* link : std::array<juce::HyperlinkButton*, 7> { &website, &gumroad, &bandcamp, &naukograd, &kofi,
                                                              &boosty, &releasesLink })
         link->setColour(juce::HyperlinkButton::textColourId, theme::accent);
     for (auto& button : nav)
@@ -971,6 +1002,8 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
             auto right = area.withTrimmedLeft(labelColumn);
             clearSpectrumCache.setBounds(right.removeFromRight(112));
             right.removeFromRight(studio::spacingTight);
+            cacheLimit.setBounds(right.removeFromRight(100));
+            right.removeFromRight(studio::spacingTight);
             spectrumCacheToggle.setBounds(right);
         });
         add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)
@@ -1078,6 +1111,7 @@ void SettingsPanel::layoutAboutPage(juce::Rectangle<int> area)
         versionLabel.setBounds(row);
     });
     add(21, 0, [this](juce::Rectangle<int> row) { authorLabel.setBounds(row); });
+    add(21, 0, [this](juce::Rectangle<int> row) { website.setBounds(row.withTrimmedLeft(5).withWidth(110)); });
     add(updateStatus.heightForWidth(width), studio::spacingTight,
         [this](juce::Rectangle<int> row) { updateStatus.setBounds(row); });
     if (releasesLink.isVisible())
@@ -1124,6 +1158,9 @@ void SettingsPanel::layoutAboutPage(juce::Rectangle<int> area)
         row.removeFromLeft(studio::spacingTight);
         reportDiscuss.setBounds(row.removeFromLeft(buttonWidth));
     });
+    if (!pluginMode)
+        add(studio::controlHeight, studio::spacingTight,
+            [this](juce::Rectangle<int> row) { autoReports.setBounds(row); });
     add(reportNote.heightForWidth(width), studio::spacingTight,
         [this](juce::Rectangle<int> row) { reportNote.setBounds(row); });
 
@@ -1230,11 +1267,13 @@ void SettingsPanel::refreshSpectrumCacheNote()
     spectraLabel.setText(folder.getFullPathName(), juce::dontSendNotification);
     spectraLabel.setTooltip(folder.getFullPathName());
     defaultSpectraFolder.setEnabled(current.spectraFolder.isNotEmpty());
-    const auto megabytes = (double) spectrumCacheBytes(folder) / (1024.0 * 1024.0);
-    spectrumCacheNote.setText("Spectral cache: " + juce::String(spectrumCacheFileCount(folder))
-        + " file(s), " + juce::String(megabytes, 1) + " MB. A cached file opens instantly; "
-        "changing a file drops its entry. Choosing another folder starts a fresh cache there and "
-        "leaves the files already written where they are.", juce::dontSendNotification);
+    const auto bytes = spectrumCacheBytes(folder);
+    const auto count = spectrumCacheFileCount(folder);
+    const auto usage = count > 0
+        ? juce::String(count) + " spectra, " + juce::String((double)bytes / (1024.0 * 1024.0), 1) + " MB. "
+        : juce::String();
+    spectrumCacheNote.setText(usage + "At the limit, the least recently viewed spectra are removed first. "
+        "Changing folders leaves the old cache in place.", juce::dontSendNotification);
     if (getWidth() > 0) resized();
 }
 } // namespace sonicator

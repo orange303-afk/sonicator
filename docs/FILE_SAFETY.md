@@ -5,24 +5,22 @@ symbolic link, and nothing is deleted permanently unless the person chose that e
 
 ## Delete from disk
 
-The row context menu has a separate red `Delete from disk...` item, for one selected row or a
-multi-selection. It is not `Remove from library...`: the catalog row and the file both go.
+With focus in the file list, Delete or Backspace removes the selected files immediately. The red
+Delete from disk menu action still asks for confirmation. Ctrl+Z on Windows and Linux or Command+Z
+on macOS restores the latest batch to its original locations, with its catalog rows and tags.
+Shift+Delete permanently removes the selection without confirmation. Undo cannot restore it.
 
-- Only ordinary files are eligible. Rows inside a bank or disc image, symbolic links and files
-  under `~/Library/Sonicator/exports` are refused and never widen the selection to a folder or
-  container.
-- A confirmation lists the count, the total size and the paths, and says plainly that DAW projects
-  may reference them. Cancel is the safe default.
-- The files go to the platform Trash / Recycle Bin through `juce::File::moveToTrash()`. A failed
-  move keeps the file and is reported; there is no fallback to permanent deletion.
-- Files with unsaved edits in the preview are refused until the edits are saved or discarded.
-- The operation waits while a scan, smart analysis, Split, Extract, Batch or Normalize job runs.
-- After the moves, the catalog rows are removed, the affected duplicate groups are rebuilt, and
-  the List, Cloud, folder tree and favorites refresh. Restored files reappear after a rescan; their
-  tags are not restored automatically.
+- Embedded entries, symbolic links, exports and files with unsaved edits are protected.
+- A scan, analysis or batch job blocks deletion and restoration. A dialog tells the user to wait
+  for the job to finish or cancel it.
+- Pending files stay on their original volume in staging folders alongside their sources. The
+  scanner skips those folders. The journal alongside the catalog allows Undo after interruption.
+  If a new file occupies the original path, Undo leaves both files intact.
+- Exiting Sonicator moves pending files from the active catalog to the system Trash / Recycle Bin and removes
+  their catalog records. A failed recycle leaves the staged file and its Undo entry in place.
+  Ordinary Delete and Backspace never fall back to permanent deletion.
 
-Implementation: `ui/MainComponent.cpp` (`deleteFilesFromDisk`, `performDeleteFromDisk`) and
-`core/files/FileDisposal.cpp`.
+Implementation lives in `ui/MainComponentJobs.cpp` and `core/files/FileDisposal.cpp`.
 
 ## Duplicate review and cleanup
 

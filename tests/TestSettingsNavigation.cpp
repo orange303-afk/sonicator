@@ -261,6 +261,11 @@ TEST_CASE("About shows the running version and offers an update check", "[settin
     auto* check = dynamic_cast<juce::Button*>(findDescendantWithID(panel, "settingsCheckUpdates"));
     REQUIRE(check != nullptr);
     REQUIRE(check->getButtonText() == "Check for updates");
+    auto* website = dynamic_cast<juce::HyperlinkButton*>(findDescendantWithID(panel, "settingsWebsite"));
+    REQUIRE(website);
+    CHECK(website->getURL().toString(false) == "https://sonicator.app");
+    CHECK(website->isVisible());
+    CHECK(website->getHeight() >= 20);
     REQUIRE(check->isVisible());
 
     juce::Label* versionShown = nullptr;
@@ -279,4 +284,26 @@ TEST_CASE("About shows the running version and offers an update check", "[settin
     REQUIRE(versionShown != nullptr);
     REQUIRE(versionShown->isVisible());
     REQUIRE(versionShown->getBounds().getRight() <= panel.getWidth());
+}
+
+TEST_CASE("Cache limit and crash consent are standalone settings", "[settings][navigation]")
+{
+    AppSettings changed;
+    SettingsPanel panel({}, juce::File("/tmp/catalog.sqlite"), false);
+    panel.onSettingsChanged = [&](AppSettings next) { changed = next; };
+    panel.setSize(820, 640);
+    auto* limit = dynamic_cast<juce::ComboBox*>(findDescendantWithID(panel, "settingsSpectraLimit"));
+    auto* consent = dynamic_cast<juce::ToggleButton*>(findDescendantWithID(panel, "settingsAutomaticCrashReports"));
+    REQUIRE(limit);
+    REQUIRE(consent);
+    CHECK(limit->getSelectedId() == 10);
+    CHECK_FALSE(consent->getToggleState());
+    limit->setSelectedId(50, juce::sendNotificationSync);
+    CHECK(changed.spectraLimitGB == 50);
+    panel.selectSection(SettingsSection::about);
+    consent->setToggleState(true, juce::sendNotificationSync);
+    CHECK(changed.automaticCrashReports);
+    panel.setPluginMode(true);
+    CHECK_FALSE(consent->isVisible());
+    CHECK_FALSE(limit->isVisible());
 }

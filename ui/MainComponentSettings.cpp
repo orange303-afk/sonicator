@@ -576,6 +576,10 @@ void MainComponent::applySettings(const AppSettings& next)
     appSettings.reduceMotion = next.reduceMotion;
     motion::apply(appSettings.reduceMotion);
     if (cloudPanel != nullptr) cloudPanel->setMotionEnabled(! appSettings.reduceMotion);
+    if (!embeddedUi) appSettings.automaticCrashReports = next.automaticCrashReports;
+    const bool cacheChanged = appSettings.spectraLimitGB != next.spectraLimitGB
+                           || appSettings.spectraFolder != next.spectraFolder;
+    appSettings.spectraLimitGB = next.spectraLimitGB;
     appSettings.spectralCache = next.spectralCache;
     preview.setSpectralCacheEnabled(appSettings.spectralCache);
     // A different spectra folder applies at once to every reader that asks for the default. A
@@ -590,6 +594,11 @@ void MainComponent::applySettings(const AppSettings& next)
             spectralAnalysis->cancel();
             spectralAnalysis.reset();
         }
+    }
+    if (cacheChanged && !embeddedUi)
+    {
+        configureSpectrumCacheLimit(appSettings.spectraLimitGB);
+        cacheMaintenance.addJob([] { pruneSpectrumCache(); });
     }
     if (! appSettings.roundTagMenu && roundTagMenu != nullptr)
         roundTagMenu->close();
@@ -622,6 +631,11 @@ void MainComponent::applySettings(const AppSettings& next)
             saved.soundDesignEnabled = appSettings.soundDesignEnabled;
             saved.reduceMotion = appSettings.reduceMotion;
             saved.searchHistoryOnClick = appSettings.searchHistoryOnClick;
+            if (!embeddedUi)
+            {
+                saved.automaticCrashReports = appSettings.automaticCrashReports;
+                saved.spectraLimitGB = appSettings.spectraLimitGB;
+            }
             saved.spectralCache = appSettings.spectralCache;
             saved.spectraFolder = appSettings.spectraFolder;
         });
@@ -865,6 +879,11 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         error = target.existsAsFile() ? "That file is not a SONICATOR catalog." : "That catalog does not exist.";
         return false;
     }
+    if (moveCurrent && !pendingDeletions.empty())
+    {
+        error = "Undo the pending file deletions or close Sonicator before moving this catalog.";
+        return false;
+    }
     if (moveCurrent)
     {
         try { writeRepo->backupTo(target); }
@@ -970,7 +989,10 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     autoTagPreparing = false;
     autoTagWasRunning = false;
     const auto previous = dbPath;
+    pendingDeletions.clear();
+    diskDeletionLock.reset();
     dbPath = target;
+    if (!embeddedUi) loadDiskDeletions();
     const auto isDefault = dbPath.getFullPathName() == defaultDatabaseFile().getFullPathName();
     appSettings.databasePath = isDefault ? juce::String() : dbPath.getFullPathName();
     selectedFolder.clear(); selectedSampleId = 0; pageOffset = 0;

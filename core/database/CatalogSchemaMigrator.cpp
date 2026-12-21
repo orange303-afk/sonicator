@@ -368,6 +368,18 @@ void CatalogSchemaMigrator::createTables()
                 insert.integer(2, (int64_t) tag.colour); insert.step();
             }
         }
+        if (current < 23)
+        {
+            // Only seed the newly promoted label. Preserve personal colours and deleted older tags.
+            for (const auto& tag : detail::standardTags)
+                if (juce::String(tag.name) == "Synth")
+                {
+                    detail::Statement insert(handle, "INSERT OR IGNORE INTO tags(name,colour,builtin) VALUES(?,?,1)");
+                    insert.text(1, tag.name);
+                    insert.integer(2, (int64_t) tag.colour);
+                    insert.step();
+                }
+        }
         if (current < 20)
         {
             detail::exec(handle,

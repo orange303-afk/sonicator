@@ -1,4 +1,5 @@
 #include "FileScanner.h"
+#include "core/files/FileDisposal.h"
 #include "core/audio/FormatRegistry.h"
 #include "core/ableton/AbletonPacks.h"
 #include "core/reason/ReasonPatch.h"
@@ -29,26 +30,49 @@ bool FileScanner::isSupportedFormat(const juce::File& f)
     return true;
 }
 std::vector<AudioFileInfo> FileScanner::scanDirectory(const juce::File& dir, CancelCheck cancel,
-                                                      const std::function<bool(const juce::File&)>& shouldSkip)
+                                                      const std::function<bool(const juce::File&)>& shouldSkip,
+                                                      const DiscoveryProgress& onProgress)
 {
     if (! dir.isDirectory()) throw std::runtime_error("Library folder is unavailable");
     std::vector<AudioFileInfo> out;
-    if (isReasonPackPreview(dir)) return out;
+    if (dir.getFileName().startsWith(files::pendingDeletePrefix) || isReasonPackPreview(dir)) return out;
     std::vector<juce::File> pending { dir };
+    size_t visited = 0;
+    juce::File current = dir;
+    double lastUpdate = 0;
+    auto publish = [&](bool force)
+    {
+        if (!onProgress) return;
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        if (force || now - lastUpdate >= 120.0)
+        {
+            lastUpdate = now;
+            onProgress(current, visited, out.size());
+        }
+    };
     while (! pending.empty())
     {
         if (cancel && cancel()) return out;
-        auto folder = pending.back(); pending.pop_back();
-        for (const auto& entry : juce::RangedDirectoryIterator(folder, false, "*", juce::File::findFilesAndDirectories,
+        current = pending.back();
+        pending.pop_back();
+        ++visited;
+        publish(visited == 1);
+        for (const auto& entry : juce::RangedDirectoryIterator(current, false, "*", juce::File::findFilesAndDirectories,
                                                              juce::File::FollowSymlinks::no))
         {
             if (cancel && cancel()) return out;
             auto f = entry.getFile();
             if (shouldSkip && shouldSkip(f)) continue;
-            if (f.isDirectory()) { if (! f.isSymbolicLink() && !isReasonPackPreview(f)) pending.push_back(f); }
-            else if (isSupportedFormat(f)) out.push_back({f,f.getSize(),f.getLastModificationTime().toMilliseconds()});
+            if (f.isDirectory()) { if (! f.isSymbolicLink() && !f.getFileName().startsWith(files::pendingDeletePrefix)
+                                       && !isReasonPackPreview(f)) pending.push_back(f); }
+            else if (isSupportedFormat(f))
+            {
+                out.push_back({f,f.getSize(),f.getLastModificationTime().toMilliseconds()});
+                if (onProgress && (out.size() % 32 == 1)) publish(false);
+            }
         }
     }
+    publish(true);
     return out;
 }
 juce::String FileScanner::computeFileHash(const juce::File& f, CancelCheck cancel)

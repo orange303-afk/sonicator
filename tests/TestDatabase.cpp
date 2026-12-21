@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "core/database/CatalogSchema.h"
+#include "core/smart/NameHeuristics.h"
 #include "core/database/SampleRepository.h"
 #include "TestHelpers.h"
 #include <sqlite3.h>
@@ -182,7 +183,7 @@ TEST_CASE("Tags seed once, combine as all/any/exclude and survive reanalysis and
     {
         Database db(file); SampleRepository repo(db); repo.createTables();
         auto seeded = repo.tags();
-        REQUIRE(seeded.size() == 26);
+        REQUIRE(seeded.size() == 27);
         REQUIRE(seeded.front().builtin);
         for (const auto& tag : seeded)
             if (tag.name == "Kick") kickId = tag.id;
@@ -191,7 +192,7 @@ TEST_CASE("Tags seed once, combine as all/any/exclude and survive reanalysis and
         customId = repo.createTag("My Tag", 0xff123456);
         REQUIRE(customId > 0);
         REQUIRE(repo.createTag("my tag", 0xff654321) == customId);
-        REQUIRE(repo.tags().size() == 27);
+        REQUIRE(repo.tags().size() == 28);
 
         sampleA = repo.upsert(sample("/a.wav", "a.wav"));
         const auto sampleB = repo.upsert(sample("/b.wav", "b.wav"));
@@ -226,15 +227,15 @@ TEST_CASE("Tags seed once, combine as all/any/exclude and survive reanalysis and
     }
     {
         Database db(file); SampleRepository repo(db); repo.createTables();
-        REQUIRE(repo.tags().size() == 27);
+        REQUIRE(repo.tags().size() == 28);
         bool renamed = false;
         for (const auto& tag : repo.tags()) if (tag.name == "Renamed") renamed = true;
         REQUIRE(renamed);
         REQUIRE(repo.tagsForSample(sampleA).size() == 2);
         repo.deleteTag(repo.createTag("Temporary", 0xff010203));
-        REQUIRE(repo.tags().size() == 27);
+        REQUIRE(repo.tags().size() == 28);
         repo.deleteTag(customId);
-        REQUIRE(repo.tags().size() == 26);
+        REQUIRE(repo.tags().size() == 27);
         REQUIRE(repo.tagsForSample(sampleC).empty());
     }
 }
@@ -263,12 +264,12 @@ TEST_CASE("Schema v2 migrates to tags and a backfilled Unicode search key", "[da
         LibraryFilter f; f.text = juce::String::fromUTF8("тест");
         REQUIRE(repo.query(f).total == 1);
         f.text = "kick"; REQUIRE(repo.query(f).total == 1);
-        REQUIRE(repo.tags().size() == 26);
+        REQUIRE(repo.tags().size() == 27);
         REQUIRE(rawScalar(file, "PRAGMA user_version") == catalogSchemaVersion);
         REQUIRE(rawScalar(file, "SELECT COUNT(*) FROM samples WHERE version=1") == 2);
     }
     REQUIRE(t.dir.findChildFiles(juce::File::findFiles, false, "v2.sqlite.backup-*").size() == 1);
-    { Database db(file); SampleRepository repo(db); repo.createTables(); REQUIRE(repo.tags().size() == 26); }
+    { Database db(file); SampleRepository repo(db); repo.createTables(); REQUIRE(repo.tags().size() == 27); }
 }
 TEST_CASE("User backup is a consistent copy and refuses unsafe destinations", "[database][backup]")
 {
@@ -537,7 +538,7 @@ TEST_CASE("Schema 8 catalogs gain the new instrument tags without touching user 
     {
         Database db(file); SampleRepository repo(db); repo.createTables();
         const auto tags = repo.tags();
-        REQUIRE(tags.size() == 27); // 26 built-ins plus My Tag
+        REQUIRE(tags.size() == 28); // 27 built-ins plus My Tag
         bool hasCrash = false, hasTom = false, hasUser = false;
         for (const auto& tag : tags)
         {
@@ -688,4 +689,36 @@ TEST_CASE("removeSamplesWithFormats matches formats case-insensitively and start
 #if JUCE_WINDOWS
     REQUIRE(rawScalar(file, "SELECT value FROM smart_meta WHERE key='paths_normalised_win_v1'") == 1);
 #endif
+}
+
+TEST_CASE("Schema 23 seeds Synth once and respects existing personal tags", "[database][tags]")
+{
+    TestDirectory t;
+    for (bool existing : { false, true })
+    {
+        const auto file = t.dir.getChildFile(existing ? "custom.sqlite" : "old.sqlite");
+        { Database db(file); SampleRepository repo(db); repo.createTables(); }
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(file.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+        execRaw(raw, "DELETE FROM tags WHERE name IN ('Kick','Synth'); PRAGMA user_version=22;");
+        if (existing) execRaw(raw, "INSERT INTO tags(name,colour,builtin) VALUES('sYnTh',123,0)");
+        sqlite3_close(raw);
+        { Database db(file); SampleRepository repo(db); repo.createTables(); }
+        CHECK(rawScalar(file, "SELECT COUNT(*) FROM tags WHERE name='Synth'") == 1);
+        CHECK(rawScalar(file, "SELECT COUNT(*) FROM tags WHERE name='Kick'") == 0);
+        CHECK(rawScalar(file, "SELECT builtin FROM tags WHERE name='Synth'") == (existing ? 0 : 1));
+        if (existing) CHECK(rawScalar(file, "SELECT colour FROM tags WHERE name='Synth'") == 123);
+    }
+}
+
+TEST_CASE("Drum Loop is a standard type and a compound filename", "[database][smart]")
+{
+    CHECK(standardSampleTypeNames().contains("Drum Loop"));
+    for (auto name : { "Drum Loop", "drumloop", "drum_loop", "drum-loop" })
+        CHECK(canonicalSmartTypeToken(name) == "drum loop");
+    for (auto name : { "Drum Loop 120.wav", "drum_loop.wav", "DrumLoop.wav" })
+    {
+        const auto entries = extractNameCandidates(juce::File::getCurrentWorkingDirectory().getChildFile(name).getFullPathName());
+        CHECK(std::any_of(entries.begin(), entries.end(), [](const auto& c) { return c.textValue == "drum loop"; }));
+    }
 }

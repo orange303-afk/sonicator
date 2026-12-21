@@ -30,14 +30,15 @@ function standardLookup() {
 export function candidates(records, installs, { minInstalls = MIN_INSTALLS, share = MIN_INSTALL_SHARE } = {}) {
   const standard = standardLookup();
   const seen = new Map();
-  for (const record of normalizeRecords(records)) {
+  const scoped = records.map(record => ({ ...record, recordId: JSON.stringify([record.installId, record.recordId]) }));
+  for (const record of normalizeRecords(scoped)) {
     const entries = [];
     if (record.typeIsCustom) entries.push({ kind: "type", name: record.type });
     for (const tag of record.tags ?? []) {
       if (tag?.custom) entries.push({ kind: "tag", name: tag.name });
     }
     for (const entry of entries) {
-      const key = `${entry.kind}:${String(entry.name).toLowerCase()}`;
+      const key = `${entry.kind}:${String(entry.name).trim().toLowerCase()}`;
       const item = seen.get(key) ?? { kind: entry.kind, name: String(entry.name).trim(), records: 0, installs: new Set() };
       item.records += 1;
       item.installs.add(record.installId);
@@ -88,11 +89,13 @@ export async function main(argv = process.argv.slice(2)) {
   const json = valueOf(argv, "--json", "out/candidates.json");
   const records = parseDataset(await readFile(input, "utf8"));
   const installs = new Set(records.map((record) => record.installId)).size;
-  const list = candidates(records, installs, { minInstalls: Number(valueOf(argv, "--min-installs", MIN_INSTALLS)) });
+  const minInstalls = Number(valueOf(argv, "--min-installs", MIN_INSTALLS));
+  if (!Number.isInteger(minInstalls) || minInstalls < 1) throw new Error("Invalid minimum install count");
+  const list = candidates(records, installs, { minInstalls });
 
   await mkdir(dirname(markdown), { recursive: true });
   await mkdir(dirname(json), { recursive: true });
-  await writeFile(markdown, renderCandidates(list, { installs, records: records.length }));
+  await writeFile(markdown, renderCandidates(list, { installs, records: records.length, minInstalls }));
   await writeFile(json, `${JSON.stringify({ installs, records: records.length, candidates: list }, null, 2)}\n`);
   console.log(`candidates: ${list.length}, installs: ${installs}, records: ${records.length}`);
   console.log(`report: ${markdown}`);

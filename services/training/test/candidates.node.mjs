@@ -64,3 +64,8 @@ test("the standard lists stay in step with the application", async () => {
   for (const type of STANDARD_TYPES)
     assert.ok(heuristicSource.includes(`"${type.toLowerCase()}"`), `NameHeuristics.cpp lost the type ${type}`);
 });
+
+test("record identifiers are local to an install", () => {
+  const rows = customTags("Synth", ["a","b","c","d","e"]).map(row => ({...row, recordId: "shared"}));
+  assert.equal(candidates([...rows, rows[0]], 5)[0].records, 5);
+});

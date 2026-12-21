@@ -41,6 +41,9 @@ Popup ids 1–17 are the contract with the preview's context menu and are unchan
 
 | Id | Popup id | Name | Default |
 |---|---|---|---|
+| `library.deleteFromDisk` | — | Delete selected files from disk | Delete / Backspace |
+| `library.deletePermanently` | — | Delete selected files permanently | Shift+Delete |
+| `library.undoDeleteFromDisk` | — | Undo file deletion | Ctrl+Z / Cmd+Z |
 | `waveform.undo` | 1 | Undo | ⌘Z |
 | `waveform.redo` | 2 | Redo | ⇧⌘Z |
 | `waveform.deleteRegion` | 3 | Delete region | Backspace / Forward Delete |

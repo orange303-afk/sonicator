@@ -1,4 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/interfaces/catch_interfaces_config.hpp>
+#include <catch2/internal/catch_context.hpp>
 #include "core/diagnostics/Diagnostics.h"
 #include "TestHelpers.h"
 
@@ -154,4 +156,91 @@ TEST_CASE ("The report URL targets the right template and leaks nothing", "[diag
     REQUIRE (bug.contains ("9.9.9"));
     REQUIRE_FALSE (bug.contains (homeDirectory().getFullPathName()));
     REQUIRE_FALSE (bug.contains (catalogUnderHome().getFullPathName()));
+}
+
+TEST_CASE ("Only structured crash fields leave the machine", "[diagnostics]")
+{
+    auto summary = diagnostics::crashSummary("signal 11\nversion 0.8.1\nat yesterday\n/home/private/audio.wav 0x1234 xyz");
+    REQUIRE (summary.isNotEmpty());
+    CHECK_FALSE (summary.contains("private"));
+    CHECK_FALSE (summary.contains("yesterday"));
+    CHECK (summary == diagnostics::crashSummary("signal 11\nversion 0.8.1\nat today\n/home/private/audio.wav 0xabcd xyz"));
+    CHECK (diagnostics::crashSummary("signal 11\nat yesterday\nold marker").isEmpty());
+}
+
+TEST_CASE ("Restart recognizes an interrupted standalone session and snapshots its log", "[diagnostics]")
+{
+    TestDirectory t;
+    const auto log = t.dir.getChildFile("session.log");
+    {
+        diagnostics::SessionMonitor first(log);
+        REQUIRE_FALSE(first.begin("0.8.0").has_value());
+        REQUIRE(log.replaceWithText("Opening problem.flac"));
+        // Killing the process releases the OS lock without running finishNormally.
+    }
+    {
+        diagnostics::SessionMonitor restart(log);
+        const auto interrupted = restart.begin("0.8.1");
+        REQUIRE(interrupted.has_value());
+        CHECK(interrupted->version == "0.8.0");
+        REQUIRE(log.replaceWithText("The new session started"));
+        CHECK(interrupted->log == "Opening problem.flac");
+        restart.finishNormally();
+    }
+    diagnostics::SessionMonitor normalRestart(log);
+    CHECK_FALSE(normalRestart.begin("0.8.1").has_value());
+    normalRestart.finishNormally();
+}
+
+TEST_CASE ("Interrupted-session draft contains the reviewed log and is bounded", "[diagnostics]")
+{
+    juce::String log;
+    for (int i = 0; i < 4000; ++i) log << juce::String::charToString(0x0416);
+    log << "\nOpening problem.flac";
+    const auto url = diagnostics::interruptedSessionIssueUrl("0.8.0", log);
+    CHECK(url.startsWith("https://github.com/orange303-afk/sonicator/issues/new?"));
+    CHECK(url.length() <= 7500);
+    const auto decoded = juce::URL::removeEscapeChars(url);
+    CHECK(decoded.contains("0.8.0"));
+    CHECK(decoded.contains("Opening problem.flac"));
+    CHECK(decoded.contains("Showing the end of the log"));
+}
+
+TEST_CASE ("A diagnostic session survives forced process termination", "[.session-monitor-child]")
+{
+    const auto name = Catch::getCurrentContext().getConfig()->name();
+    const juce::File log(juce::String::fromUTF8(name.data(), (int)name.size()));
+    diagnostics::SessionMonitor monitor(log);
+    REQUIRE_FALSE(monitor.begin("0.8.0").has_value());
+    REQUIRE(log.replaceWithText("Decoding test.flac"));
+    juce::Thread::sleep(12000);
+    monitor.finishNormally();
+}
+
+TEST_CASE ("A live second process is ignored but a killed session leaves a recovery report", "[diagnostics]")
+{
+    TestDirectory t;
+    const auto log = t.dir.getChildFile("session.log");
+    const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    juce::ChildProcess child;
+    REQUIRE(child.start({ executable.getFullPathName(), "[.session-monitor-child]", "--name",
+                          log.getFullPathName() }));
+    const auto deadline = juce::Time::getMillisecondCounter() + 7000;
+    while (child.isRunning() && log.loadFileAsString() != "Decoding test.flac"
+           && (int32_t)(deadline - juce::Time::getMillisecondCounter()) > 0)
+        juce::Thread::sleep(20);
+    const auto logWritten = log.loadFileAsString() == "Decoding test.flac";
+    diagnostics::SessionMonitor monitor(log);
+    const auto whileLive = monitor.begin("0.8.1");
+    const auto killed = child.kill();
+    const auto exited = child.waitForProcessToFinish(3000);
+    REQUIRE(logWritten);
+    REQUIRE(killed);
+    REQUIRE(exited);
+    CHECK_FALSE(whileLive.has_value());
+    const auto recovered = monitor.begin("0.8.1");
+    REQUIRE(recovered.has_value());
+    CHECK(recovered->version == "0.8.0");
+    CHECK(recovered->log == "Decoding test.flac");
+    monitor.finishNormally();
 }

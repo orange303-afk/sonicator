@@ -1,17 +1,43 @@
 #pragma once
 #include <juce_core/juce_core.h>
+#include <optional>
 
 namespace sonicator::diagnostics
 {
 /** Where the application writes its rolling log. macOS keeps it in ~/Library/Logs, other platforms
-    in the per-user application data directory. Nothing is ever uploaded automatically. */
+    in the per-user application data directory. Automatic reports never include this log. */
 juce::File defaultLogFile();
 
 /** Written by the crash handler and read once on the next start. */
 juce::File defaultCrashMarker();
 
+struct InterruptedSession
+{
+    juce::String version;
+    juce::String log;
+};
+
+// A marker is written before logging this launch and removed after normal shutdown. The OS
+// releases the interprocess lock even if the application is killed without running shutdown.
+class SessionMonitor
+{
+public:
+    explicit SessionMonitor(const juce::File& logFile = defaultLogFile());
+    std::optional<InterruptedSession> begin(const juce::String& appVersion);
+    void finishNormally();
+
+private:
+    juce::File log, marker;
+    std::unique_ptr<juce::InterProcessLock> owner;
+    bool ownsMarker = false;
+};
+
+juce::String interruptedSessionIssueUrl(const juce::String& version, const juce::String& reviewedLog);
+
 /** Installs the file logger and the crash handler. Safe to call once per process. */
 void install();
+juce::String crashSummary(const juce::String& marker);
+void sendPendingCrash();
 void uninstall();
 
 /** One live file plus up to `keep` rotated copies (`sonicator.1.log`, ...). */

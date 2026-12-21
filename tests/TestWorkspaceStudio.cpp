@@ -949,3 +949,60 @@ TEST_CASE("Full scan indexes a folder, then analyzes metadata and builds spectro
     CHECK(spectrumCacheFileCount(cache) == 2);
     setSpectrumCacheFolderForTest({});
 }
+
+TEST_CASE("Delete shortcuts in the file list restore files and catalog identity", "[ui][delete-undo]")
+{
+    TestDirectory t;
+    const auto source = t.wave("sample.wav");
+    const auto catalog = t.dir.getChildFile("catalog.sqlite");
+    int64_t id = 0;
+    {
+        Database db(catalog);
+        SampleRepository repo(db);
+        repo.createTables();
+        SampleRecord row;
+        row.filePath = source.getFullPathName();
+        row.fileName = source.getFileName();
+        row.fileHash = "undo-test";
+        row.format = "WAV";
+        row.peakLevel = 0.5;
+        id = repo.upsert(row);
+        repo.addRoot(t.dir.getFullPathName());
+    }
+
+    MainComponent app(catalog, false, {}, t.dir.getChildFile("settings.json"));
+    app.setSize(1100, 700);
+    app.addToDesktop(0);
+    app.setVisible(true);
+    app.toFront(true);
+    auto* list = dynamic_cast<FileListPanel*>(findDescendantWithID(app, "library"));
+    REQUIRE(list != nullptr);
+    juce::TableListBox* table = nullptr;
+    for (auto* child : list->getChildren())
+        if (auto* candidate = dynamic_cast<juce::TableListBox*>(child)) table = candidate;
+    REQUIRE(table != nullptr);
+    table->grabKeyboardFocus();
+    REQUIRE(pumpUntil([&] { return table->hasKeyboardFocus(true); }, 2000));
+    for (auto key : { juce::KeyPress::deleteKey, juce::KeyPress::backspaceKey })
+    {
+        list->selectRows({0});
+        REQUIRE(table->keyPressed(juce::KeyPress(key)));
+        REQUIRE_FALSE(source.exists());
+        REQUIRE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+        REQUIRE(source.existsAsFile());
+    }
+    Database db(catalog);
+    SampleRepository repo(db);
+    const auto row = repo.findByPath(source.getFullPathName());
+    REQUIRE(row.has_value());
+    CHECK(row->id == id);
+    CHECK_FALSE(repo.hasExactIgnore(source.getFullPathName()));
+
+    list->selectRows({0});
+    REQUIRE(table->keyPressed(juce::KeyPress(juce::KeyPress::deleteKey, juce::ModifierKeys::shiftModifier, 0)));
+    CHECK_FALSE(source.exists());
+    CHECK_FALSE(repo.findByPath(source.getFullPathName()).has_value());
+    CHECK_FALSE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+    CHECK_FALSE(source.exists());
+    app.setVisible(false);
+}

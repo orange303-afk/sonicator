@@ -1013,19 +1013,7 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
         existingFiles.push_back(file);
         if (! FileScanner::isMetadataOnlyFormat(file)) splitCandidates.push_back(file);
     }
-    // Physical deletion works only on ordinary files: no container member, no link, no export.
-    std::vector<SampleRecord> deleteCandidates;
-    juce::StringArray deletePaths;
-    for (const auto& record : selection)
-    {
-        if (record.isDiscEntry() || record.containerPath.isNotEmpty()) continue;
-        const juce::File file(record.filePath);
-        if (! file.existsAsFile() || file.isSymbolicLink()) continue;
-        if (isProtectedExportPath(file)) continue;
-        if (deletePaths.contains(file.getFullPathName())) continue;
-        deletePaths.add(file.getFullPathName());
-        deleteCandidates.push_back(record);
-    }
+    const auto deleteCandidates = diskDeletionCandidates(selection);
     // Embedded banks and disc images are metadata-only for scanning, and a disc sample row has a
     // synthetic path, so they are collected from the records rather than from the file list.
     const auto extractCandidates = collectExtractCandidates(selection,

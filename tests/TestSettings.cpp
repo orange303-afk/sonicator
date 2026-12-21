@@ -277,6 +277,11 @@ TEST_CASE("The spectra cache folder persists and defaults to empty", "[settings]
     TestDirectory t; SettingsStore store(t.dir.getChildFile("settings.json"));
     auto loaded = store.load();
     REQUIRE(loaded.spectraFolder.isEmpty());
+    CHECK(loaded.spectraLimitGB == 10);
+    CHECK_FALSE(loaded.automaticCrashReports);
+    store.update([](AppSettings& s) { s.spectraLimitGB = 75; s.automaticCrashReports = true; });
+    CHECK(store.load().spectraLimitGB == 75);
+    CHECK(store.load().automaticCrashReports);
     store.update([](AppSettings& s) { s.spectraFolder = "/tmp/spectra-cache"; });
     loaded = store.load();
     REQUIRE(loaded.spectraFolder == "/tmp/spectra-cache");

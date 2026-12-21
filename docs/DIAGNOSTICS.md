@@ -1,8 +1,9 @@
 # Diagnostics, logs and the Report button
 
-Sonicator collects diagnostics locally and asks before anything leaves the computer. There is no
-telemetry and no network call from the application: a report opens a prefilled new-issue page in the
-user's own browser, and the user submits it.
+Manual reports open a prefilled GitHub issue for the user to review and submit.
+Optional automatic reporting is independent of manual submissions and training consent.
+It runs on a standalone background thread on the next launch. See `docs/PRIVACY.md`
+and `services/contribute-worker/README.md`. Pre-upgrade markers without a version stay local.
 
 ## What is written locally
 
@@ -20,6 +21,17 @@ The crash handler runs inside a dying process. It writes one small file and noth
 call, because taking the log mutex after a crash could deadlock. JUCE passes the signal number and
 terminates the process with `SIGKILL` after the handler returns, so the marker is the only chance to
 record anything.
+
+## Recovering after an interrupted session
+
+The standalone writes a small session marker before opening its window and clears it after normal
+shutdown. If it is killed or otherwise exits without shutdown, the next launch keeps the tail
+of the previous log before writing new startup messages. The dialog offers an editable copy of
+that log and a button to open a prefilled GitHub issue. Dismissing it makes no network request.
+
+The marker establishes that shutdown was incomplete. A hung app, termination by the operating
+system, and power loss can all leave it behind. This recovery prompt runs independently of the
+optional crash summary uploader. The DAW plug-ins do not create session markers.
 
 ## The Report section in Settings
 
@@ -50,11 +62,11 @@ Before a report is built, paths are rewritten:
 
 File names inside the catalog therefore stay in the log tail. That is deliberate: a report without the
 file name that failed is usually useless. The user sees the whole body in the browser and can edit or
-delete any line before submitting. The panel states that nothing is sent automatically.
+delete any line before submitting. Automatic reports exclude the log entirely.
 
 ## Training-data contribution
 
-The one network call the application makes on its own is the training-data upload described in
+The separate training-data upload is described in
 `docs/PRIVACY.md`. It exists only when the user answered the consent question, the toggle in
 Settings → Library is on, and an installation id exists. It runs on a background thread about once
 a day, sends at most one batch per cycle to the Worker in `services/contribute-worker/`, and writes
@@ -75,8 +87,6 @@ buttons exist and that the panel renders in both themes.
 
 - The VST3/AU plugin does not install its own logger yet: opening Settings inside a plugin shows the
   report buttons and the environment, but the log tail is usually empty there.
-- Automatic upload and duplicate grouping: both need a server holding a GitHub token, because a token
-  shipped inside an open-source binary is public. Filed reports are grouped by hand for now.
 - Reading macOS `~/Library/Logs/DiagnosticReports`: the app's own marker is enough and needs no system
   permission.
 - Log rotation by date, and any log level configuration.

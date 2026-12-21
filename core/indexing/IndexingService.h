@@ -8,9 +8,13 @@
 #include <unordered_set>
 #include <vector>
 namespace sonicator {
+enum class IndexingStage { Discovering, Checking, Analyzing, Finalizing };
+
 struct IndexingProgress
 {
     bool running = false, paused = false, cancelled = false, finalizing = false;
+    IndexingStage stage = IndexingStage::Discovering;
+    size_t foldersVisited = 0, filesFound = 0, checked = 0;
     int total = 0, processed = 0, analyzed = 0, skipped = 0, failed = 0, duplicates = 0;
     int discImages = 0, discSkipped = 0, discFailed = 0, discEntries = 0;
     int workers = 0; // analysis threads used by the current (or last) scan

@@ -45,10 +45,11 @@ struct StandardTag
     uint32_t colour;
 };
 
-inline constexpr std::array<StandardTag, 26> standardTags {{
+inline constexpr std::array<StandardTag, 27> standardTags {{
     { "Kick", 0xffe05a5a }, { "Snare", 0xffe08a45 }, { "Clap", 0xffe0b84a },
     { "Hat", 0xffd7dd6a }, { "Percussion", 0xff8fd06a }, { "Bass", 0xff4fb8c8 },
     { "Sub", 0xff4f8fd0 }, { "Lead", 0xff7a6aea }, { "Pad", 0xffa96ae0 },
+    { "Synth", 0xff956fee },
     { "Keys", 0xffd06ab8 }, { "Guitar", 0xffd06a7a }, { "Vocal", 0xff6ad0a0 },
     { "FX", 0xff8a8f9c }, { "Loop", 0xff9ad06a }, { "One-shot", 0xffc8a06a },
     { "Crash", 0xffe07a4a }, { "Ride", 0xffd9b45a }, { "Tom", 0xff9ac06a },

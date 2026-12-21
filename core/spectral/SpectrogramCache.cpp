@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <map>
+#include <mutex>
 
 namespace sonicator
 {
@@ -27,11 +29,13 @@ bool ensureDirectory(const juce::File& dir)
     return dir.isDirectory();
 }
 
+std::mutex folderMutex, maintenanceMutex;
+std::atomic<juce::int64> budget { 10ll * 1024 * 1024 * 1024 };
 struct Entry
 {
     juce::File gridFile, imageFile;
     juce::int64 bytes = 0;
-    juce::Time modified;
+    juce::int64 modified = 0;
 };
 } // namespace
 
@@ -54,18 +58,21 @@ juce::File& configuredCacheFolder()
 
 void setSpectrumCacheFolderForTest(const juce::File& folder)
 {
+    const std::lock_guard lock(folderMutex);
     testCacheFolder() = folder;
 }
 
 void configureSpectrumCacheFolder(const juce::String& path)
 {
-    const juce::File folder(path);
+    const std::lock_guard lock(folderMutex);
+
     configuredCacheFolder() = path.isNotEmpty() && juce::File::isAbsolutePath(path)
-                                  ? folder : juce::File();
+                                  ? juce::File(path) : juce::File();
 }
 
 juce::File defaultSpectrumCacheFolder()
 {
+    const std::lock_guard lock(folderMutex);
     if (testCacheFolder() != juce::File()) return testCacheFolder();
     if (configuredCacheFolder() != juce::File()) return configuredCacheFolder();
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -118,7 +125,7 @@ juce::Image renderSpectrumPng(const SpectrogramGrid& grid)
     return image;
 }
 
-bool writeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid,
+static bool storeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid,
                         const juce::File& folder)
 {
     if (! source.existsAsFile() || ! grid.valid()) return false;
@@ -147,42 +154,42 @@ bool writeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid,
         const auto level = span > 0.0f ? (grid.db[i] - (float) grid.floorDb) / span : 0.0f;
         quantized[i] = (uint8_t) juce::jlimit(0, 255, (int) std::lround(level * 255.0f));
     }
-    out.write(quantized.data(), (int) quantized.size());
-
-    const auto part = juce::File(sps.getFullPathName() + ".part");
-    part.deleteFile();
+    // Keep the v1 key and quantisation. SPSZ only changes the cell payload.
+    juce::MemoryOutputStream compressed;
     {
-        auto stream = part.createOutputStream();
-        if (stream == nullptr) return false;
-        const bool wrote = stream->write(out.getData(), out.getDataSize());
-        stream->flush();
-        if (! wrote)
-        {
-            stream.reset();
-            part.deleteFile();
-            return false;
-        }
+        juce::GZIPCompressorOutputStream zip(compressed, 3);
+        if (!zip.write(quantized.data(), quantized.size())) return false;
     }
-    if (! part.moveFileTo(sps)) { part.deleteFile(); return false; }
+    if (compressed.getDataSize() > 0 && compressed.getDataSize() < quantized.size())
+    {
+        const auto end = out.getPosition();
+        out.setPosition(0);
+        out.write("SPSZ", 4);
+        out.setPosition(end);
+        out.write(compressed.getData(), compressed.getDataSize());
+    }
+    else out.write(quantized.data(), quantized.size());
+
+    juce::TemporaryFile part(sps);
+    {
+        auto stream = part.getFile().createOutputStream();
+        if (!stream || !stream->write(out.getData(), out.getDataSize())) return false;
+        stream->flush();
+        if (stream->failedToOpen() || stream->getStatus().failed()) return false;
+    }
+    if (!part.overwriteTargetFileWithTemporary()) return false;
 
     const auto png = spectrumCacheFile(source, ".png", folder);
     const auto image = renderSpectrumPng(grid);
     if (! image.isValid()) return true; // the grid still helps; the batch action can fill the PNG
-    const auto pngPart = juce::File(png.getFullPathName() + ".part");
-    pngPart.deleteFile();
+    juce::TemporaryFile pngPart(png);
     {
-        auto stream = pngPart.createOutputStream();
-        if (stream == nullptr) return true;
-        const bool wrote = juce::PNGImageFormat().writeImageToStream(image, *stream);
+        auto stream = pngPart.getFile().createOutputStream();
+        if (!stream || !juce::PNGImageFormat().writeImageToStream(image, *stream)) return true;
         stream->flush();
-        if (! wrote)
-        {
-            stream.reset();
-            pngPart.deleteFile();
-            return true;
-        }
+        if (stream->getStatus().failed()) return true;
     }
-    pngPart.moveFileTo(png);
+    pngPart.overwriteTargetFileWithTemporary();
     return true;
 }
 
@@ -195,7 +202,8 @@ std::optional<SpectralOverview> readSpectrumCache(const juce::File& source, cons
     juce::MemoryInputStream in(block.getData(), block.getSize(), false);
     char header[4] {};
     in.read(header, 4);
-    if (std::memcmp(header, magic, 4) != 0) return std::nullopt;
+    const bool compressed = std::memcmp(header, "SPSZ", 4) == 0;
+    if (!compressed && std::memcmp(header, magic, 4) != 0) return std::nullopt;
     if (in.readInt() != cacheVersion) return std::nullopt;
     if (in.readString() != spectrumCacheKey(source)) return std::nullopt;
 
@@ -214,13 +222,18 @@ std::optional<SpectralOverview> readSpectrumCache(const juce::File& source, cons
     if (fftSize <= 0 || grid.rows <= 0 || grid.columns <= 0 || grid.rows > 1024 || grid.columns > 8192)
         return std::nullopt;
     const size_t cells = (size_t) grid.rows * (size_t) grid.columns;
-    if ((size_t) in.getNumBytesRemaining() < cells * sizeof(uint8_t)) return std::nullopt;
+    std::vector<uint8_t> values(cells);
+    if (compressed)
+    {
+        juce::GZIPDecompressorInputStream zip(in);
+        if (zip.read(values.data(), (int)cells) != (int)cells) return std::nullopt;
+    }
+    else if (in.read(values.data(), (int)cells) != (int)cells) return std::nullopt;
     grid.db.resize(cells);
     const auto span = (float) (0.0 - grid.floorDb);
     for (size_t i = 0; i < cells; ++i)
     {
-        // InputStream::readByte returns the signed char widened to int; mask it back to 0..255.
-        const auto quantized = (float) ((uint8_t) (in.readByte() & 0xff)) / 255.0f;
+        const auto quantized = (float) values[i] / 255.0f;
         grid.db[i] = (float) grid.floorDb + quantized * span;
     }
     if (! grid.valid()) return std::nullopt;
@@ -229,59 +242,157 @@ std::optional<SpectralOverview> readSpectrumCache(const juce::File& source, cons
     if (png.existsAsFile())
         overview.image = juce::ImageFileFormat::loadFrom(png);
     if (! overview.image.isValid()) overview.image = renderSpectrumPng(grid);
+    // A freshness probe by a bulk scan is not an audition.
+    if (!sps.getParentDirectory().isSymbolicLink() && !sps.isSymbolicLink()) sps.setLastModificationTime(juce::Time::getCurrentTime());
     return overview;
 }
 
+namespace
+{
+bool owned(const juce::File& file)
+{
+    juce::FileInputStream in(file);
+    char tag[4] {};
+    if (in.read(tag, 4) != 4 || (std::memcmp(tag, magic, 4) && std::memcmp(tag, "SPSZ", 4))
+        || in.readInt() != cacheVersion) return false;
+    juce::SubregionStream header(&in, 8, 32768, false);
+    const auto key = header.readString();
+    if (juce::String::toHexString((juce::int64) key.hashCode64()) + "-v1.sps" != file.getFileName()) return false;
+    const auto png = file.withFileExtension(".png");
+    if (!png.existsAsFile()) return true;
+    juce::FileInputStream image(png);
+    return juce::PNGImageFormat().canUnderstand(image);
+}
+
+struct CacheIndex
+{
+    juce::File folder;
+    juce::int64 total = 0;
+    std::map<std::pair<juce::int64, juce::String>, Entry> oldest;
+
+    void add(const juce::File& file)
+    {
+        Entry entry { file, file.withFileExtension(".png") };
+        entry.modified = file.getLastModificationTime().toMilliseconds();
+        entry.bytes = file.getSize() + entry.imageFile.getSize();
+        if (oldest.emplace(std::make_pair(entry.modified, file.getFullPathName()), entry).second)
+            total += entry.bytes;
+    }
+
+    double lastScan = 0;
+    void scan(const juce::File& root)
+    {
+        folder = root;
+        lastScan = juce::Time::getMillisecondCounterHiRes();
+        oldest.clear();
+        total = 0;
+        if (!root.isDirectory()) return;
+        for (auto dir : root.findChildFiles(juce::File::findDirectories, false))
+        {
+            auto shard = dir.getFileName();
+            if (shard.length() != 2 || !shard.containsOnly("0123456789abcdef") || dir.isSymbolicLink()) continue;
+            for (auto file : dir.findChildFiles(juce::File::findFiles, false, "*-v1.sps"))
+            {
+                auto hash = file.getFileName().dropLastCharacters(7);
+                if (hash.startsWith(shard) && hash.length() <= 16 && hash.containsOnly("0123456789abcdef")
+                    && !file.isSymbolicLink() && !file.withFileExtension(".png").isSymbolicLink() && owned(file))
+                    add(file);
+            }
+        }
+    }
+
+    void trim(int keep, juce::int64 bytes)
+    {
+        std::vector<juce::File> locked;
+        while (!oldest.empty() && ((int)oldest.size() > keep || total > bytes))
+        {
+            auto entry = oldest.begin()->second;
+            oldest.erase(oldest.begin());
+            total -= entry.bytes;
+            auto& file = entry.gridFile;
+            auto& png = entry.imageFile;
+            if (file.getParentDirectory().isSymbolicLink() || file.isSymbolicLink() || png.isSymbolicLink()) continue;
+            // Another process or the preview may have refreshed the entry since the scan.
+            if (file.getLastModificationTime().toMilliseconds() != entry.modified)
+            {
+                if (file.existsAsFile()) add(file);
+                continue;
+            }
+            if (!owned(file)) continue;
+            if ((png.existsAsFile() && !png.deleteFile()) || !file.deleteFile())
+                locked.push_back(file);
+        }
+        for (const auto& file : locked) add(file);
+    }
+};
+CacheIndex indexState;
+std::mutex statsMutex;
+juce::File statsFolder;
+int statsCount = 0;
+juce::int64 statsBytes = 0;
+
+void publishStats()
+{
+    const std::lock_guard lock(statsMutex);
+    statsFolder = indexState.folder;
+    statsCount = (int)indexState.oldest.size();
+    statsBytes = indexState.total;
+}
+}
+
+// Settings can be opened while the startup scan is still walking a large folder.
 int spectrumCacheFileCount(const juce::File& folder)
 {
-    if (! folder.isDirectory()) return 0;
-    int count = 0;
-    for (juce::RangedDirectoryIterator it(folder, true, "*.sps", juce::File::findFiles); it != juce::RangedDirectoryIterator(); ++it)
-        ++count;
-    return count;
+    const std::lock_guard lock(statsMutex);
+    return statsFolder == folder ? statsCount : 0;
 }
 
 juce::int64 spectrumCacheBytes(const juce::File& folder)
 {
-    if (! folder.isDirectory()) return 0;
-    juce::int64 bytes = 0;
-    for (juce::RangedDirectoryIterator it(folder, true, "*", juce::File::findFiles); it != juce::RangedDirectoryIterator(); ++it)
-        bytes += it->getFile().getSize();
-    return bytes;
+    const std::lock_guard lock(statsMutex);
+    return statsFolder == folder ? statsBytes : 0;
+}
+
+void configureSpectrumCacheLimit(int gigabytes)
+{
+    budget = juce::jlimit(1, 4096, gigabytes) * 1024ll * 1024 * 1024;
 }
 
 void pruneSpectrumCache(const juce::File& folder, int keep, juce::int64 maxBytes)
 {
-    if (! folder.isDirectory()) return;
-    std::vector<Entry> entries;
-    for (juce::RangedDirectoryIterator it(folder, true, "*.sps", juce::File::findFiles); it != juce::RangedDirectoryIterator(); ++it)
+    const std::lock_guard lock(maintenanceMutex);
+    indexState.scan(folder);
+    indexState.trim(keep, maxBytes < 0 ? budget.load() : maxBytes);
+    publishStats();
+}
+
+bool writeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid, const juce::File& folder)
+{
+    const std::lock_guard lock(maintenanceMutex);
+    const auto file = spectrumCacheFile(source, ".sps", folder);
+    const bool newRoot = !folder.isDirectory();
+    const bool replacing = file.existsAsFile();
+    if (file.getParentDirectory().isSymbolicLink() || file.isSymbolicLink()
+        || file.withFileExtension(".png").isSymbolicLink()) return false;
+    const bool ok = storeSpectrumCache(source, grid, folder);
+    if (newRoot || indexState.folder != folder
+        || (!indexState.oldest.empty() && !indexState.oldest.begin()->second.gridFile.existsAsFile())
+        || juce::Time::getMillisecondCounterHiRes() - indexState.lastScan > 300000)
+        indexState.scan(folder);
+    else if (replacing)
     {
-        Entry entry;
-        entry.gridFile = it->getFile();
-        entry.imageFile = entry.gridFile.withFileExtension(".png");
-        entry.bytes = entry.gridFile.getSize()
-            + (entry.imageFile.existsAsFile() ? entry.imageFile.getSize() : 0);
-        entry.modified = entry.gridFile.getLastModificationTime();
-        entries.push_back(std::move(entry));
+        for (auto it = indexState.oldest.begin(); it != indexState.oldest.end(); ++it)
+            if (it->second.gridFile == file)
+            {
+                indexState.total -= it->second.bytes;
+                indexState.oldest.erase(it);
+                break;
+            }
+        if (file.existsAsFile()) indexState.add(file);
     }
-    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b)
-    {
-        return a.modified.toMilliseconds() > b.modified.toMilliseconds();
-    });
-    juce::int64 total = 0;
-    int kept = 0;
-    for (const auto& entry : entries)
-    {
-        const bool withinCount = kept < keep;
-        const bool withinBytes = total + entry.bytes <= maxBytes;
-        if (withinCount && (withinBytes || kept == 0))
-        {
-            total += entry.bytes;
-            ++kept;
-            continue;
-        }
-        entry.gridFile.deleteFile();
-        if (entry.imageFile.existsAsFile()) entry.imageFile.deleteFile();
-    }
+    else if (ok) indexState.add(file);
+    indexState.trim(0x7fffffff, budget);
+    publishStats();
+    return ok;
 }
 } // namespace sonicator

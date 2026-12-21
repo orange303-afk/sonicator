@@ -16,8 +16,9 @@ public:
     // REX2/SoundFont containers are indexed for search and preview metadata but never sent to
     // the audio DSP analyzer.
     static bool isMetadataOnlyFormat(const juce::File&);
+    using DiscoveryProgress = std::function<void(const juce::File& folder, size_t foldersVisited, size_t filesFound)>;
     static std::vector<AudioFileInfo> scanDirectory(const juce::File&, CancelCheck = {},
-        const std::function<bool(const juce::File&)>& shouldSkip = {});
+        const std::function<bool(const juce::File&)>& shouldSkip = {}, const DiscoveryProgress& = {});
     static juce::String computeFileHash(const juce::File&, CancelCheck = {});
 };
 }

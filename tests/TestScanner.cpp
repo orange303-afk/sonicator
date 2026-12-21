@@ -68,3 +68,31 @@ TEST_CASE("Scanner skips excluded folders and files", "[scanner][ignore]")
     REQUIRE(found.size() == 1);
     REQUIRE(found[0].file.getFileName() == "keep.wav");
 }
+
+TEST_CASE("Discovery reports the current folder and running counts before analysis", "[scanner]")
+{
+    TestDirectory t;
+    t.wave("top.wav");
+    t.wave("nested/deep.wav");
+    juce::File first, last;
+    size_t visited = 0, found = 0;
+    const auto files = FileScanner::scanDirectory(t.dir, {}, {},
+        [&](const juce::File& folder, size_t folders, size_t count)
+        {
+            if (first == juce::File())
+            {
+                first = folder;
+                CHECK(count == 0);
+            }
+            CHECK(folders >= visited);
+            CHECK(count >= found);
+            last = folder;
+            visited = folders;
+            found = count;
+        });
+    CHECK(first == t.dir);
+    CHECK(last == t.dir.getChildFile("nested"));
+    CHECK(visited == 2);
+    CHECK(found == files.size());
+    CHECK(found == 2);
+}

@@ -86,6 +86,7 @@ public:
     std::function<void()> onSelectionChanged;
     // Double-click opens a container asset (disc image). Ordinary rows stay selection-only.
     std::function<void(const SampleRecord&)> onOpen;
+    std::function<bool(const juce::KeyPress&)> onCommandKey;
     // Header clicks also change the whole-catalog order; the owner re-runs the SQL query.
     std::function<void(int,bool)> onSortChanged;
     std::function<void(const std::vector<SampleRecord>&, const SampleRecord&, juce::Point<int>)> onContextMenu;
@@ -114,7 +115,18 @@ private:
         FileListPanel& owner;
     };
     friend struct FileListPanelTestAccess;
-    juce::TableListBox table { "Sample library", this };
+    struct LibraryTable final : juce::TableListBox
+    {
+        explicit LibraryTable(FileListPanel& panel)
+            : juce::TableListBox("Sample library", &panel), owner(panel) {}
+        bool keyPressed(const juce::KeyPress& key) override
+        {
+            // JUCE consumes Delete and Backspace in ListBox before bubbling to MainComponent.
+            if (owner.onCommandKey && owner.onCommandKey(key)) return true;
+            return juce::TableListBox::keyPressed(key);
+        }
+        FileListPanel& owner;
+    } table { *this };
     RowDragListener rowDragListener { *this };
     std::vector<SampleRecord> all, visible;
     bool virtualMode = false;

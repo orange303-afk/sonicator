@@ -270,11 +270,22 @@ void IndexingService::run()
         const auto ignored = repo.ignoredPaths();
         const auto shouldSkip = [ignored](const juce::File& f)
         { return isPathIgnored(f.getFullPathName(), ignored); };
+        size_t visitedBeforeRoot = 0;
         for (const auto& folder : folders)
         {
             if (checkpoint()) break;
             auto found = FileScanner::scanDirectory(juce::File(folder), [this] { return checkpoint(); },
-                                                    shouldSkip);
+                shouldSkip, [&](const juce::File& current, size_t visited, size_t foundInRoot)
+                {
+                    std::lock_guard lock(stateMutex);
+                    state.current = current.getFullPathName();
+                    state.foldersVisited = visitedBeforeRoot + visited;
+                    state.filesFound = files.size() + foundInRoot;
+                });
+            {
+                std::lock_guard lock(stateMutex);
+                visitedBeforeRoot = state.foldersVisited;
+            }
             if (registerRoots) repo.addRoot(folder);
             for (auto& f : found)
                 if (! shouldSkip(f.file)
@@ -284,8 +295,14 @@ void IndexingService::run()
                     files.push_back(std::move(f));
                 }
         }
-        { std::lock_guard lock(stateMutex); state.total = (int) files.size();
-          state.message = scanMode == ScanMode::NewOnly ? "Analyzing new files" : "Analyzing"; }
+        {
+            std::lock_guard lock(stateMutex);
+            state.total = (int)files.size();
+            if (!cancelled) state.filesFound = files.size();
+            state.stage = IndexingStage::Checking;
+            state.message = "Checking catalog";
+            state.current.clear();
+        }
         // Precheck on this thread: every skip rule and every catalog lookup stays sequential,
         // and only the files that really need decoding reach the workers.
         std::vector<AudioFileInfo> pending;
@@ -294,7 +311,11 @@ void IndexingService::run()
         {
             if (checkpoint()) break;
             const auto& file = entry.file;
-            { std::lock_guard lock(stateMutex); state.current = file.getFileName(); }
+            {
+                std::lock_guard lock(stateMutex);
+                state.current = file.getFileName();
+                ++state.checked;
+            }
             auto previous = repo.findByPath(file.getFullPathName());
             if (scanMode == ScanMode::NewOnly && previous)
             {
@@ -310,7 +331,18 @@ void IndexingService::run()
             }
             pending.push_back(entry);
         }
+        {
+            std::lock_guard lock(stateMutex);
+            state.stage = IndexingStage::Analyzing;
+            state.message = scanMode == ScanMode::NewOnly ? "Analyzing new files" : "Analyzing";
+            state.current.clear();
+        }
         if (! cancelled && ! pending.empty()) analyzePending(pending);
+        {
+            std::lock_guard lock(stateMutex);
+            state.stage = IndexingStage::Finalizing;
+            state.current.clear();
+        }
         if (! cancelled && scanMode != ScanMode::NewOnly && ! discImages.empty())
         {
             { std::lock_guard lock(stateMutex); state.message = "Indexing disc contents"; }
@@ -355,8 +387,10 @@ void IndexingService::run()
             repo.refreshDuplicates([this] { return cancelled.load(); });
         }
         std::lock_guard lock(stateMutex);
-        state.message = cancelled ? "Cancelled; completed results were saved"
-            : (scanMode == ScanMode::NewOnly ? "New-file scan complete" : "Scan complete");
+        if (cancelled) state.message = "Cancelled; completed results were saved";
+        else if (scanMode == ScanMode::NewOnly) state.message = "New-file scan complete";
+        else if (files.empty()) state.message = "Scan complete. No supported audio files found.";
+        else state.message = "Scan complete";
     }
     catch (const std::exception& e)
     {

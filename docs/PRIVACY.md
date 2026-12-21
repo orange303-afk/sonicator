@@ -1,9 +1,24 @@
 # Privacy
 
-Sonicator works on your computer. There is no telemetry, no account and no hidden reporting. Three
-things can leave the machine, and each one is visible to you before it goes.
+Sonicator works locally without an account. Network features are described below.
+
+## Optional automatic crash reporting
+
+The standalone app offers a separate switch under Settings → About → Report, off by default.
+When enabled, the next launch sends the last pending crash summary to
+`https://sonicator-crashes.orange303.workers.dev/v1/crash`. The version, OS family, exception or signal code
+and a 16-character fingerprint are public on GitHub Issues. The fingerprint is computed locally
+from the crash location or stack. No raw stack, log, paths, audio, account or installation ID
+is sent. Cloudflare sees the network address for rate limiting. The Worker queues summaries in a separate private bucket for GitHub Actions to process.
+It stores the grouping key and issue number separately from training records. Repeated reports can add a comment to
+the same issue. Turning the switch off stops subsequent attempts. It does not remove public issues.
+A failed attempt leaves the local marker for a later launch. A new crash can replace that marker.
 
 ## Reports you send yourself
+
+After interrupted shutdown, the standalone can show a locally captured excerpt of the previous
+log. Review and edit the excerpt before opening the GitHub draft. The draft button includes the
+reviewed excerpt in the browser request. Dismissing the dialog sends nothing.
 
 Settings → Report opens a prefilled issue in your browser. You read it, edit it and press Submit
 yourself; the application never posts it. The body holds the version, the OS, the last 60 lines of

@@ -221,7 +221,7 @@ TEST_CASE("Empty folder AutoTag preparation produces no proposals and writes not
     REQUIRE(service.takeResult(result));
     REQUIRE(result.checked == 0);
     REQUIRE(result.proposals.empty());
-    REQUIRE(f.repo->tags().size() == 26);
+    REQUIRE(f.repo->tags().size() == 27);
 }
 TEST_CASE("AutoTag writes Crash rather than Percussion for a crash file", "[autotag][service][instruments]")
 {
@@ -389,7 +389,7 @@ TEST_CASE("AutoTag proposes multi-choice global model tags, creates missing tags
     CHECK(kickProp->suggestedByModel);
     CHECK(brassProp->included);
     CHECK_FALSE(kickProp->included); // runner-up stays unselected multi-choice alternative
-    CHECK(brassProp->tagId == 0);    // Brass is not in default 26 tags -> created on apply
+    CHECK(brassProp->tagId == 0);    // Brass is not in default 27 tags -> created on apply
 
     // User rejects Kick and accepts Brass (+ House).
     REQUIRE(service.startApply({ *brassProp }, { *kickProp }));

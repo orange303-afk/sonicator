@@ -123,6 +123,8 @@ private:
     juce::ToggleButton spectrumCacheToggle { "Cache spectrograms" };
     juce::TextButton clearSpectrumCache { "Clear cache" };
     // The spectra cache is bulk data; its location is the user's choice, not the system disk's.
+    juce::ComboBox cacheLimit;
+    juce::ToggleButton autoReports;
     juce::Label spectraKey, spectraLabel, spectrumCacheNote;
     juce::TextButton chooseSpectraFolder { "Folder..." }, defaultSpectraFolder { "Default" };
     void chooseSpectraLocation();
@@ -139,6 +141,7 @@ private:
                      reportFormat { "Format support..." },
                      reportDiscuss { "Ask or discuss..." },
                      close { "Close" };
+    juce::HyperlinkButton website { "sonicator.app", juce::URL("https://sonicator.app") };
     juce::HyperlinkButton gumroad, bandcamp, naukograd, kofi, boosty;
     std::unique_ptr<juce::FileChooser> chooser;
 

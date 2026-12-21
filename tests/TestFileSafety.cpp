@@ -5,6 +5,7 @@
 #include "core/files/DuplicateCleanup.h"
 #include "core/files/FileDisposal.h"
 #include "core/settings/AppSettings.h"
+#include "core/scanner/FileScanner.h"
 #include "TestHelpers.h"
 #include <algorithm>
 #include <cmath>
@@ -343,4 +344,27 @@ TEST_CASE("Duplicate groups shrink when a member row is removed", "[duplicates][
     repo.refreshDuplicateHashes({ "same-bytes" });
     REQUIRE(repo.duplicateGroups().empty());
     juce::ignoreUnused(b);
+}
+
+TEST_CASE("Undo staging hides audio from scans and restores without overwriting", "[files][delete-undo]")
+{
+    TestDirectory t;
+    const auto original = t.wave("original.wav");
+    const auto originalSize = original.getSize();
+    const auto staged = files::makeStagedDeletionPath(original);
+    REQUIRE(files::stageFileDeletion(original, staged).ok);
+    CHECK_FALSE(original.exists());
+    CHECK(staged.getSize() == originalSize);
+    CHECK(FileScanner::scanDirectory(t.dir).empty());
+
+    REQUIRE(original.replaceWithText("another file"));
+    CHECK_FALSE(files::restoreStagedDeletion(staged, original).ok);
+    CHECK(original.loadFileAsString() == "another file");
+    CHECK(staged.getSize() == originalSize);
+    REQUIRE(original.deleteFile());
+
+    REQUIRE(files::restoreStagedDeletion(staged, original).ok);
+    CHECK(original.getSize() == originalSize);
+    CHECK_FALSE(staged.getParentDirectory().exists());
+    CHECK(FileScanner::scanDirectory(t.dir).size() == 1);
 }

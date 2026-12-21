@@ -79,6 +79,7 @@ TEST_CASE("A cached spectrogram round-trips its grid and PNG", "[spectral][cache
     REQUIRE(writeSpectrumCache(file, grid));
 
     REQUIRE(spectrumCacheIsFresh(file));
+    CHECK(spectrumCacheFile(file, ".sps").getSize() < grid.rows * grid.columns);
     const auto cached = readSpectrumCache(file);
     REQUIRE(cached.has_value());
     REQUIRE(cached->grid.rows == grid.rows);
@@ -153,4 +154,34 @@ TEST_CASE("Pruning keeps the newest entries and drops both files", "[spectral][c
     REQUIRE(spectrumCacheFile(newest, ".sps").existsAsFile());
     REQUIRE(spectrumCacheFile(newest, ".png").existsAsFile());
     REQUIRE_FALSE(spectrumCacheFile(files.front(), ".sps").existsAsFile());
+}
+
+TEST_CASE("A cache hit protects the pair and foreign files survive even a clear", "[spectral][cache]")
+{
+    TestDirectory t;
+    const auto folder = t.dir.getChildFile("spectra");
+    CacheFolderScope scope(folder);
+    SpectrogramParams params;
+    params.rows = 32;
+    params.columns = 128;
+    const auto grid = computeSpectrogram(tone(), params);
+    auto a = t.wave("a.wav", 440.0, 1, 22050);
+    auto b = t.wave("b.wav", 450.0, 1, 22050);
+    REQUIRE(writeSpectrumCache(a, grid));
+    REQUIRE(writeSpectrumCache(b, grid));
+    auto first = spectrumCacheFile(a, ".sps");
+    auto second = spectrumCacheFile(b, ".sps");
+    first.setLastModificationTime(juce::Time(1000000000000LL));
+    second.setLastModificationTime(juce::Time(1100000000000LL));
+    REQUIRE(readSpectrumCache(a).has_value());
+    auto foreign = first.getSiblingFile(first.getFileName().substring(0, 2) + "fabc-v1.sps");
+    REQUIRE(foreign.replaceWithText("foreign data"));
+    foreign.setLastModificationTime(juce::Time(juce::Time::currentTimeMillis() + 5000));
+    pruneSpectrumCache(folder, 100, first.getSize() + first.withFileExtension(".png").getSize());
+    CHECK(first.existsAsFile());
+    CHECK_FALSE(second.existsAsFile());
+    CHECK_FALSE(second.withFileExtension(".png").existsAsFile());
+    pruneSpectrumCache(folder, 100, 1);
+    CHECK_FALSE(first.existsAsFile());
+    CHECK(foreign.existsAsFile());
 }

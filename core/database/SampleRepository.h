@@ -109,7 +109,7 @@ public:
     bool refreshEffStructure(const std::function<bool()>& cancel = {}, int chunkSize = 2000);
     bool unsupportedPurgeComplete() const;
     void markUnsupportedPurgeComplete();
-    void setMissing(const std::vector<int64_t>& ids);
+    void setMissing(const std::vector<int64_t>& ids, bool missing = true);
     int count(bool includeIgnored = false) const;
     int countInFolder(const juce::String& folder, bool includeDiscContents = true) const;
     std::vector<SampleRecord> pageInFolder(const juce::String& folder, int limit = 10000, int offset = 0) const;

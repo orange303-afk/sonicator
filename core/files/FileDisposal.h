@@ -23,5 +23,13 @@ struct DisposalOutcome
 // Removes one regular file: to the platform Trash / Recycle Bin, or permanently.
 // Directories and symbolic links are refused, so a link never decides what its target loses.
 // A failed Trash move never falls back to permanent deletion.
+bool hasLinkedParent(const juce::File& file);
+inline constexpr auto pendingDeletePrefix = ".sonicator-undo-";
+juce::File makeStagedDeletionPath(const juce::File& original);
+bool isStagedDeletionPath(const juce::File& staged, const juce::File& original);
+DisposalOutcome stageFileDeletion(const juce::File& original, const juce::File& staged);
+DisposalOutcome recycleStagedDeletion(const juce::File& staged);
+DisposalOutcome restoreStagedDeletion(const juce::File& staged, const juce::File& original);
+
 DisposalOutcome disposeFile(const juce::File& file, DisposalPolicy policy);
 } // namespace sonicator::files

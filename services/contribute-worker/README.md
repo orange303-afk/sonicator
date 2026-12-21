@@ -10,6 +10,27 @@ app and stores them in R2. Design and privacy rules:
 | `POST /v1/contribute` | Validates a batch and writes `raw/<installId>/<batchId>.json`; `204` |
 | `DELETE /v1/contributions/<installId>` | Deletes every batch of that install id and leaves `deleted/<installId>`; `204` |
 
+## Crash intake
+
+The independent `sonicator-crashes` Worker handles `POST /v1/crash` on
+`https://sonicator-crashes.orange303.workers.dev`. Deploy from this directory using
+`npx wrangler deploy -c wrangler.crash.toml`. Its private R2 bucket is `sonicator-crashes`.
+A valid payload returns 204 once queued. A failed request retains the local marker for retry.
+The public endpoint accepts only four bounded fields. No GitHub token reaches Cloudflare.
+
+Set the same random `CRASH_QUEUE_KEY` in GitHub Actions secrets and via
+`npx wrangler secret put CRASH_QUEUE_KEY -c wrangler.crash.toml`. Only the queue reader and
+acknowledgement endpoints use this key. Without it the Worker fails closed.
+The scheduled workflow in `.github/workflows/crash-reports.yml` runs every 15 minutes on main,
+with the ephemeral GitHub Actions token scoped to Issues write. It can also be run manually.
+The workflow reads no source code from the checkout.
+
+The `pending/` prefix groups by version, OS, exception code and fingerprint.
+The `issues/` prefix maps a group to its GitHub issue. Multiple reports on the same UTC day
+are coalesced. The `quota/` prefix limits new issues to ten and repeats to thirty per day.
+If processing fails the item remains pending. The next run checks recent bot-created issues
+and comments before retrying. Queue contents are never part of training exports.
+
 ## Develop and test
 
 ```sh

@@ -41,7 +41,8 @@ std::optional<SpectralOverview> readSpectrumCache(
 // Keeps the `keep` newest entries and the total under `maxBytes`; deletes the matching .png with
 // every .sps. The folder itself is never removed.
 void pruneSpectrumCache(const juce::File& folder = defaultSpectrumCacheFolder(),
-                        int keep = 2000, juce::int64 maxBytes = 512ll * 1024 * 1024);
+                        int keep = 0x7fffffff, juce::int64 maxBytes = -1);
+void configureSpectrumCacheLimit(int gigabytes);
 int spectrumCacheFileCount(const juce::File& folder = defaultSpectrumCacheFolder());
 juce::int64 spectrumCacheBytes(const juce::File& folder = defaultSpectrumCacheFolder());
 

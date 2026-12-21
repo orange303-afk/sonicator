@@ -1,4 +1,8 @@
 #include "core/diagnostics/Diagnostics.h"
+#include "core/Version.h"
+#if JUCE_WINDOWS
+ #include <windows.h>
+#endif
 #include <atomic>
 #include <mutex>
 
@@ -89,13 +93,25 @@ void crashHandler (void* context)
 {
     try
     {
-        const auto signalNumber = (int) (juce::pointer_sized_int) context;
+       #if JUCE_WINDOWS
+        const auto* ep = static_cast<EXCEPTION_POINTERS*>(context);
+        const auto* record = ep ? ep->ExceptionRecord : nullptr;
+        const auto signalNumber = record ? (juce::int64) record->ExceptionCode : 0;
+       #else
+        const auto signalNumber = (juce::int64) (juce::pointer_sized_int) context;
+       #endif
         const auto marker = defaultCrashMarker();
         marker.getParentDirectory().createDirectory();
         juce::String text;
         text << "signal " << signalNumber << "\n"
+             << "version " << version() << "\n"
              << "at " << juce::Time::getCurrentTime().toString (true, true) << "\n"
              << juce::SystemStats::getStackBacktrace() << "\n";
+       #if JUCE_WINDOWS
+        MEMORY_BASIC_INFORMATION memory {};
+        if (record && VirtualQuery(record->ExceptionAddress, &memory, sizeof(memory)) && memory.Type == MEM_IMAGE)
+            text << "offset " << (juce::int64) ((uintptr_t)record->ExceptionAddress - (uintptr_t)memory.AllocationBase) << "\n";
+       #endif
         marker.replaceWithText (text, false, false, "\n");
     }
     catch (...) {}
@@ -116,6 +132,77 @@ juce::File defaultLogFile()
 juce::File defaultCrashMarker()
 {
     return defaultLogFile().getSiblingFile ("crash.txt");
+}
+
+SessionMonitor::SessionMonitor(const juce::File& logFile)
+    : log(logFile), marker(logFile.getSiblingFile("session-running.txt"))
+{
+}
+
+std::optional<InterruptedSession> SessionMonitor::begin(const juce::String& appVersion)
+{
+    if (owner != nullptr) return std::nullopt;
+    auto lock = std::make_unique<juce::InterProcessLock>(
+        "Sonicator.diagnostics." + juce::String::toHexString(marker.getFullPathName().hashCode64()));
+    if (!lock->enter(0)) return std::nullopt;
+
+    std::optional<InterruptedSession> previous;
+    if (marker.existsAsFile() && marker.getSize() <= 128)
+    {
+        const auto contents = marker.loadFileAsString().trim();
+        constexpr auto prefix = "SONICATOR-RUNNING-1\n";
+        if (contents.startsWith(prefix))
+        {
+            const auto priorVersion = contents.fromFirstOccurrenceOf(prefix, false, false).trim();
+            previous = InterruptedSession { priorVersion, readTail(log, 60, 6000) };
+        }
+    }
+    // Hold the lock through destruction even if writing the marker fails. Another live
+    // standalone window must not interpret a marker owned by this process as an interruption.
+    owner = std::move(lock);
+    if (marker.getParentDirectory().createDirectory().wasOk())
+        ownsMarker = marker.replaceWithText("SONICATOR-RUNNING-1\n" + appVersion, false, false, "\n");
+    return previous;
+}
+
+void SessionMonitor::finishNormally()
+{
+    if (owner == nullptr) return;
+    if (ownsMarker) marker.deleteFile();
+    ownsMarker = false;
+    owner.reset();
+}
+
+juce::String interruptedSessionIssueUrl(const juce::String& version, const juce::String& reviewedLog)
+{
+    const auto header = "### Environment\n- Sonicator " + version.substring(0, 40)
+        + "\n- " + juce::SystemStats::getOperatingSystemName()
+        + "\n\n### What happened\nThe previous standalone session ended unexpectedly.\n\n"
+          "Describe the action just before the interruption and whether the app stopped responding.\n\n";
+    const auto url = juce::URL(issueBaseUrl)
+        .withParameter("template", templateName(ReportKind::bug))
+        .withParameter("title", "Sonicator session ended unexpectedly");
+    const auto buildUrl = [&](int maxLogChars)
+    {
+        auto body = header;
+        if (reviewedLog.isNotEmpty())
+        {
+            const auto excerpt = reviewedLog.getLastCharacters(maxLogChars);
+            body << "### Log from the interrupted session\n\n";
+            if (excerpt.length() < reviewedLog.length()) body << "(Showing the end of the log.)\n\n";
+            if (excerpt.isNotEmpty())
+                body << "    " << excerpt.replace("\n", "\n    ") << "\n";
+        }
+        return url.withParameter("body", body).toString(true);
+    };
+    int low = 0, high = juce::jmin(6000, reviewedLog.length());
+    while (low < high)
+    {
+        const int mid = (low + high + 1) / 2;
+        if (buildUrl(mid).length() <= 7500) low = mid;
+        else high = mid - 1;
+    }
+    return buildUrl(low);
 }
 
 void install()
@@ -200,6 +287,60 @@ juce::String defaultTitle (ReportKind kind)
         case ReportKind::formatSupport: return "Format or bank support";
     }
     return "Bug report";
+}
+
+juce::String crashSummary(const juce::String& marker)
+{
+    const auto lines = juce::StringArray::fromLines(marker.trim());
+    if (lines.size() < 3 || !lines[0].startsWith("signal ") || !lines[1].startsWith("version ")) return {};
+    const auto code = lines[0].substring(7);
+    const auto build = lines[1].substring(8);
+    if (code.isEmpty() || code.length() > 10 || !code.containsOnly("0123456789")
+        || build.isEmpty() || build.length() > 24 || !build.containsOnly("0123456789.")) return {};
+    juce::String frames;
+    for (int i = 3; i < lines.size(); ++i)
+    {
+        auto frame = lines[i].trim();
+        if (frame.startsWith("offset ")) { frames = frame; break; }
+        // Strip absolute addresses, which change across launches.
+        if (frame.contains("0x"))
+        {
+            auto address = frame.fromFirstOccurrenceOf("0x", false, false);
+            frame = frame.upToFirstOccurrenceOf("0x", false, false)
+                  + address.trimCharactersAtStart("0123456789abcdefABCDEF");
+        }
+        frames << frame << "\n";
+    }
+    auto* data = new juce::DynamicObject();
+    juce::var body(data);
+    data->setProperty("version", build);
+    data->setProperty("code", code);
+   #if JUCE_WINDOWS
+    data->setProperty("os", "Windows");
+   #elif JUCE_MAC
+    data->setProperty("os", "macOS");
+   #else
+    data->setProperty("os", "Linux");
+   #endif
+    data->setProperty("fingerprint", juce::String::toHexString((juce::int64)frames.hashCode64()).paddedLeft('0', 16));
+    return juce::JSON::toString(body, true);
+}
+
+void sendPendingCrash()
+{
+    const auto file = defaultCrashMarker();
+    if (!file.existsAsFile() || file.getSize() > 128 * 1024) return;
+    const auto marker = file.loadFileAsString();
+    const auto payload = crashSummary(marker);
+    if (payload.isEmpty()) return;
+    int status = 0;
+    const auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inPostData)
+        .withConnectionTimeoutMs(5000).withNumRedirectsToFollow(0).withStatusCode(&status)
+        .withExtraHeaders("Content-Type: application/json\r\n");
+    const auto response = juce::URL("https://sonicator-crashes.orange303.workers.dev/v1/crash")
+        .withPOSTData(payload).createInputStream(options);
+    if (response && status == 204 && file.loadFileAsString() == marker)
+        clearPendingCrash(file);
 }
 
 juce::String reportBody (ReportKind kind, const ReportContext& context,

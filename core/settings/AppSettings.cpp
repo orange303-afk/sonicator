@@ -201,6 +201,10 @@ AppSettings SettingsStore::load() const
     settings.spectrumView = readBool("spectrumView", settings.spectrumView);
     settings.spectrumLogScale = readBool("spectrumLogScale", settings.spectrumLogScale);
     settings.spectralCache = readBool("spectralCache", settings.spectralCache);
+    const auto limit = object->getProperty("spectraLimitGB");
+    if (limit.isInt() && (int)limit >= 1 && (int)limit <= 4096)
+        settings.spectraLimitGB = (int)limit;
+    settings.automaticCrashReports = readBool("automaticCrashReports", false);
     settings.spectraFolder = object->getProperty("spectraFolder").toString();
     settings.alwaysOverwriteOriginalFiles = readBool("alwaysOverwriteOriginalFiles",
                                                     settings.alwaysOverwriteOriginalFiles);
@@ -296,6 +300,8 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("spectrumView", settings.spectrumView);
     object->setProperty("spectrumLogScale", settings.spectrumLogScale);
     object->setProperty("spectralCache", settings.spectralCache);
+    object->setProperty("spectraLimitGB", settings.spectraLimitGB);
+    object->setProperty("automaticCrashReports", settings.automaticCrashReports);
     object->setProperty("spectraFolder", settings.spectraFolder);
     object->setProperty("alwaysOverwriteOriginalFiles", settings.alwaysOverwriteOriginalFiles);
     object->setProperty("overwriteOriginalDisposal",
