@@ -23,6 +23,9 @@ with the signal and a backtrace; the next report includes it.
 Log lines name files and folders, because a diagnostic without the failing file is rarely actionable.
 They do not contain audio.
 
+After a forced quit, the next launch offers an editable excerpt of the previous log. Use
+*Open GitHub draft* to start a report with the reviewed excerpt, or dismiss the dialog.
+
 #section("A useful report")
 
 *Settings → REPORT* opens a new GitHub issue with the template and environment already filled in: a

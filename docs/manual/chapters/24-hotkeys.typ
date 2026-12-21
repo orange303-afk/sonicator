@@ -39,6 +39,12 @@ text field is not a clash.
 A profile written by a newer build is preserved but not executed, so an older build cannot destroy it.
 A conflicting user binding is dropped with a diagnostic instead of running two handlers.
 
+#section("File deletion in the library")
+
+Press *Delete* or *Backspace* to remove selected files. *Ctrl+Z* on Windows and Linux or *Command+Z*
+on macOS restores the last batch. *Shift+Delete* deletes the selected files permanently without a
+confirmation. Undo cannot restore files deleted with that shortcut.
+
 #section("What keeps its own keys")
 
 - Text fields keep Copy, Paste, Select all, Undo and every typed character.
