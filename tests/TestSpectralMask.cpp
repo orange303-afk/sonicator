@@ -124,3 +124,28 @@ TEST_CASE("A magic-wand raster maps grid cells into the canonical mask", "[spect
     mask.addRaster(grid, cells, true);
     REQUIRE(mask.empty());
 }
+
+TEST_CASE("A fine wand cell clips to the near edge without wrapping", "[spectral][adaptive]")
+{
+    SpectralMask mask;
+    mask.setWindow(0.0, 0.02, 22050.0);
+    SpectrogramGrid grid;
+    grid.startSeconds = 0.0;
+    grid.endSeconds = 0.02;
+    grid.minFrequency = 20.0;
+    grid.maxFrequency = 22050.0;
+    grid.rows = 512;
+    grid.columns = 128;
+    grid.db.resize(grid.rows * grid.columns);
+    std::vector<uint8_t> selected(grid.db.size());
+    selected[0] = 1;
+    mask.addRaster(grid, selected, false);
+    REQUIRE(mask.maskedCellCount() == 1);
+    CHECK(mask.cell(0, 0));
+    mask.addRaster(grid, selected, true);
+    CHECK(mask.empty());
+    grid.startSeconds = -0.0001;
+    mask.addRaster(grid, selected, false);
+    CHECK(mask.maskedCellCount() == 1);
+    CHECK(mask.cell(0, 0));
+}

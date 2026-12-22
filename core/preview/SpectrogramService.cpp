@@ -94,6 +94,7 @@ void SpectrogramService::run()
         SpectrogramGrid grid;
         juce::String error;
 
+        // Round outwards so the resulting grid covers both edges of a fractional-frame zoom.
         if (request.endSeconds <= request.startSeconds)
         {
             error = "There is nothing to draw in this range";
@@ -127,9 +128,9 @@ void SpectrogramService::run()
                 };
                 const auto rate = (double) audio.sampleRate;
                 const auto first = juce::jlimit<int64_t>(
-                    0, audio.frames - 1, (int64_t) std::llround(request.startSeconds * rate));
+                    0, audio.frames - 1, (int64_t) std::floor(request.startSeconds * rate));
                 const auto last = juce::jlimit<int64_t>(
-                    first + 1, audio.frames, (int64_t) std::llround(request.endSeconds * rate));
+                    first + 1, audio.frames, (int64_t) std::ceil(request.endSeconds * rate));
                 grid = computeSpectrogram(read, audio.sampleRate, channels, first, last,
                                           request.params, cancelled);
             }
@@ -158,10 +159,10 @@ void SpectrogramService::run()
                 const auto rate = reader->sampleRate;
                 const auto first = juce::jlimit<int64_t>(
                     0, reader->lengthInSamples - 1,
-                    (int64_t) std::llround(request.startSeconds * rate));
+                    (int64_t) std::floor(request.startSeconds * rate));
                 const auto last = juce::jlimit<int64_t>(
                     first + 1, reader->lengthInSamples,
-                    (int64_t) std::llround(request.endSeconds * rate));
+                    (int64_t) std::ceil(request.endSeconds * rate));
                 grid = computeSpectrogram(read, (int) std::lround(rate), channels, first, last,
                                           request.params, cancelled);
             }

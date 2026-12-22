@@ -186,6 +186,21 @@ SpectrogramGrid computeSpectrogram(const SpectrogramFrameReader& read, int sampl
         }
     }
 
+    // At sample-level zoom there can be fewer input samples than display
+    // columns. Extend each measured cell to the next one instead of drawing
+    // silent stripes that also break the wand's connected region.
+    if (frameCount < columns)
+        for (int row = 0; row < rows; ++row)
+        {
+            auto* values = peak.data() + (size_t) row * columns;
+            for (int frame = 0; frame < frameCount; ++frame)
+            {
+                const int start = (int) ((int64_t) frame * columns / frameCount);
+                const int end = (int) ((int64_t) (frame + 1) * columns / frameCount);
+                std::fill(values + start + 1, values + end, values[start]);
+            }
+        }
+
     grid.columns = columns;
     grid.rows = rows;
     grid.floorDb = params.floorDb < -10.0 ? params.floorDb : -90.0;

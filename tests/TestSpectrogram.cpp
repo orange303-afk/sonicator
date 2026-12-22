@@ -2,6 +2,7 @@
 #include <catch2/catch_approx.hpp>
 #include <cmath>
 #include "core/dsp/Spectrogram.h"
+#include "core/spectral/OverviewParams.h"
 
 using namespace sonicator;
 using Catch::Approx;
@@ -191,4 +192,31 @@ TEST_CASE("A short source can cancel while reusing the last block", "[spectrogra
                                          [&] { return reads > 0; });
     CHECK_FALSE(grid.valid());
     CHECK(reads == 1);
+}
+
+TEST_CASE("Overview width changes after each duration boundary", "[spectrogram][adaptive]")
+{
+    constexpr auto sample = 1.0 / 48000.0;
+    CHECK(overviewParams(1.0).columns == 1024);
+    CHECK(overviewParams(1.0 + sample).columns == 2048);
+    CHECK(overviewParams(5.0).columns == 2048);
+    CHECK(overviewParams(5.0 + sample).columns == 4096);
+    CHECK(overviewParams(30.0).columns == 4096);
+    CHECK(overviewParams(30.0 + sample).columns == 8192);
+    CHECK(overviewParams(30.0).maxFrames == 8192);
+}
+
+TEST_CASE("Sample-level zoom leaves no holes between measured columns", "[spectrogram][adaptive]")
+{
+    const auto audio = sineAudio(440.0, 0.01);
+    const auto grid = computeSpectrogram(audio, overviewParams(0.01));
+    REQUIRE(grid.valid());
+    REQUIRE(grid.columns == 1024);
+    // Each input frame covers at least two columns. The first pair has real energy.
+    REQUIRE(grid.at(0, 0) > grid.floorDb);
+    for (int frame = 0; frame < audio.frames; ++frame)
+    {
+        const auto col = (int) (frame * grid.columns / audio.frames);
+        CHECK(grid.at(0, col) == grid.at(0, col + 1));
+    }
 }

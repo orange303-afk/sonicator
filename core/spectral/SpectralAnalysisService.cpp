@@ -1,4 +1,5 @@
 #include "SpectralAnalysisService.h"
+#include "OverviewParams.h"
 #include "core/audio/SonicatorFormats.h"
 #include <algorithm>
 
@@ -8,8 +9,6 @@ namespace
 {
 // Two workers keep a large selection moving without turning the machine into a space heater.
 constexpr int workerCount = 2;
-constexpr int overviewColumns = 8192;
-constexpr int overviewRows = 256;
 
 SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& cancel)
 {
@@ -27,14 +26,7 @@ SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& c
         out.clear();
         return !cancel.load() && pointer->read(&out, 0, count, start, channels >= 1, channels >= 2);
     };
-    SpectrogramParams params;
-    params.fftSize = 2048;
-    params.rows = overviewRows;
-    params.columns = overviewColumns;
-    params.maxFrames = overviewColumns;
-    params.logFrequency = true;
-    params.minFrequency = 20.0;
-    params.floorDb = -90.0;
+    const auto params = overviewParams((double) reader->lengthInSamples / reader->sampleRate);
     return computeSpectrogram(read, (int) std::lround(reader->sampleRate), channels, 0,
                               reader->lengthInSamples, params, [&cancel] { return cancel.load(); });
 }

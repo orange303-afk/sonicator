@@ -528,3 +528,60 @@ TEST_CASE("A spectral mask prepares a masked export and auditions it", "[spectra
     preview.stopPlayback();
     REQUIRE_FALSE(preview.spectralAuditionActive());
 }
+
+TEST_CASE("Zoomed wand uses source detail and preserves the cached overview", "[spectral][ui][adaptive]")
+{
+    TestDirectory t;
+    CacheFolderScope scope(t.dir.getChildFile("spectra"));
+    const auto file = t.wave("tone.wav", 440.0, 1, 22050);
+    WaveformDisplay display(t.dir.getChildFile("waveforms"));
+    prepareDisplay(display, file);
+    REQUIRE(pumpUntil([&] { return display.spectrumImageReadyForTest(); }, 20000));
+    const auto before = readSpectrumCache(file);
+    REQUIRE(before);
+    REQUIRE(before->grid.columns == 1024);
+
+    // Non-integral sample edges must still be covered by the displayed detail grid.
+    display.zoomAtTime(0.25, 4.0);
+    REQUIRE(pumpUntil([&] {
+        const auto key = display.spectrumReadyKeyForTest();
+        return key.contains("|detail|") && key == display.spectrumRequestKeyForTest();
+    }, 8000));
+    display.setSelectionTool(WaveformDisplay::SelectionTool::wand);
+    const auto point = spectrumPoint(0.25, 440.0, 480, 160);
+    display.mouseDown(spectralMouseEvent(display, point, point, false));
+    display.mouseUp(spectralMouseEvent(display, point, point, false));
+    REQUIRE(display.spectralMask() != nullptr);
+    REQUIRE(display.spectralMask()->contains(0.25, 440.0));
+    CHECK_FALSE(display.spectralMask()->contains(0.25, 6000.0));
+    CHECK_FALSE(display.spectralMask()->contains(0.1, 440.0));
+    const auto cells = display.spectralMask()->cells;
+    display.zoomToFit();
+    REQUIRE(display.spectralMask() != nullptr);
+    CHECK(display.spectralMask()->cells == cells);
+    const auto after = readSpectrumCache(file);
+    REQUIRE(after);
+    CHECK(after->grid.columns == 1024);
+    CHECK(after->grid.db == before->grid.db);
+}
+
+TEST_CASE("Preview replaces legacy overviews wider than the source frame count", "[spectral][ui][adaptive]")
+{
+    TestDirectory t;
+    CacheFolderScope scope(t.dir.getChildFile("spectra"));
+    const auto file = t.wave("hit.wav", 440.0, 1, 4410);
+    SpectrogramGrid legacy;
+    legacy.columns = 8192;
+    legacy.rows = 256;
+    legacy.endSeconds = 0.1;
+    legacy.minFrequency = 20;
+    legacy.maxFrequency = fixtureNyquist;
+    legacy.db.resize(legacy.columns * legacy.rows, -90.0f);
+    REQUIRE(writeSpectrumCache(file, legacy));
+    WaveformDisplay display(t.dir.getChildFile("waveforms"));
+    prepareDisplay(display, file);
+    REQUIRE(pumpUntil([&] { return display.spectrumImageReadyForTest(); }, 20000));
+    const auto updated = readSpectrumCache(file);
+    REQUIRE(updated);
+    CHECK(updated->grid.columns == 1024);
+}

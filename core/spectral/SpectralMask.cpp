@@ -236,33 +236,33 @@ void SpectralMask::addRaster(const SpectrogramGrid& source, const std::vector<ui
         return source.startSeconds
             + position * (source.endSeconds - source.startSeconds);
     };
-    const auto clampRow = [this](int row)
+    if (columns <= 0 || length() <= 0 || minFrequency <= 0 || maxFrequency <= minFrequency) return;
+    const auto rowEdge = [&](int row)
     {
-        return juce::jlimit(0, rowCount - 1, row < 0 ? rowCount - 1 : row);
+        const auto hz = frequencyAt((double) row / source.rows);
+        return rowCount * std::log(juce::jlimit(minFrequency, maxFrequency, hz) / minFrequency)
+            / std::log(maxFrequency / minFrequency);
     };
-    const auto clampColumn = [this](int column)
+    const auto columnEdge = [&](int column)
     {
-        return juce::jlimit(0, columns - 1, column < 0 ? columns - 1 : column);
+        const auto time = timeAt((double) column / source.columns);
+        return columns * juce::jlimit(0.0, 1.0, (time - startSeconds) / length());
     };
-    // Each source cell covers a block, not a point: filling only its centre would leave rows and
-    // columns empty when the wand's grid is coarser than the mask (a whole-file overview is).
+    // Half-open cell bounds. Round outwards, ignoring floating-point noise at
+    // exact boundaries. A cell outside the mask must never wrap to its far edge.
+    constexpr double epsilon = 1.0e-9;
     for (int row = 0; row < source.rows; ++row)
     {
-        const int firstRow = clampRow(rowForFrequency(frequencyAt((double) row / source.rows)));
-        const int lastRow = clampRow(rowForFrequency(
-            frequencyAt((double) (row + 1) / source.rows)) - (row + 1 == source.rows ? 0 : 1));
+        const int firstRow = (int) std::floor(rowEdge(row) + epsilon);
+        const int endRow = (int) std::ceil(rowEdge(row + 1) - epsilon);
         for (int column = 0; column < source.columns; ++column)
         {
-            if (sourceCells[(size_t) row * (size_t) source.columns + (size_t) column] == 0)
-                continue;
-            const int firstColumn = clampColumn(columnForTime(
-                timeAt((double) column / source.columns)));
-            const int lastColumn = clampColumn(columnForTime(
-                timeAt((double) (column + 1) / source.columns)) - (column + 1 == source.columns ? 0 : 1));
-            for (int r = juce::jmin(firstRow, lastRow); r <= juce::jmax(firstRow, lastRow); ++r)
-                for (int c = juce::jmin(firstColumn, lastColumn);
-                     c <= juce::jmax(firstColumn, lastColumn); ++c)
-                    cells[(size_t) r * (size_t) columns + (size_t) c] = subtract ? 0 : 1;
+            if (sourceCells[(size_t) row * source.columns + column] == 0) continue;
+            const int firstColumn = (int) std::floor(columnEdge(column) + epsilon);
+            const int endColumn = (int) std::ceil(columnEdge(column + 1) - epsilon);
+            for (int r = firstRow; r < endRow; ++r)
+                for (int c = firstColumn; c < endColumn; ++c)
+                    cells[(size_t) r * columns + c] = subtract ? 0 : 1;
         }
     }
     recount();

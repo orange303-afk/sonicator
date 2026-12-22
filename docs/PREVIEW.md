@@ -71,11 +71,12 @@ Spectrum details:
 
 ### Instant spectrum and the cache
 
-The first view of a file computes a whole-file overview (8192 columns × 256 log rows) and writes a
+The first view of a file computes a whole-file overview (256 log rows, 1024 columns up to 1 s,
+2048 up to 5 s, 4096 up to 30 s, and 8192 above 30 s) and writes a
 pair of files to `~/Library/Sonicator/spectra/`: the quantized grid (`.sps`) and a theme-independent
 PNG of the same picture. Selecting that file again — in this session or after a restart — reads the
 grid in milliseconds and draws it immediately; a zoom then asks for a detail pass after the usual
-150 ms debounce, and that pass never touches the disk. A file whose size or modification time
+150 ms debounce, and that pass reads the source without replacing the cached overview. Existing wider overviews remain valid except for old 8192-column entries with fewer than 8192 source frames. Preview rebuilds those on demand to remove gaps. A file whose size or modification time
 changed is simply a cache miss.
 
 Preview and bulk analysis decode overlapping FFT windows in sequential blocks. Each block

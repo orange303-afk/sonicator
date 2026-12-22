@@ -3,6 +3,7 @@
 #include "core/dsp/ZeroCrossing.h"
 #include "core/preview/SpectrogramService.h"
 #include "core/spectral/SpectrogramCache.h"
+#include "core/spectral/OverviewParams.h"
 #include "SpectrogramRenderer.h"
 #include <algorithm>
 #include <queue>
@@ -1123,6 +1124,11 @@ void WaveformDisplay::refreshFromCache()
     if (! spectralCache || ! spectroLog || ! spectroFile.existsAsFile()) return;
     if (auto cached = readSpectrumCache(spectroFile))
     {
+        // Old fixed-width caches for very short hits left unmeasured columns
+        // black. Refresh these on demand so the wand can cross the entire hit.
+        const auto& grid = cached->grid;
+        if (grid.columns == 8192 && (grid.endSeconds - grid.startSeconds) * 2.0 * grid.maxFrequency < 8191.5)
+            return;
         overviewGrid = std::make_shared<const SpectrogramGrid>(std::move(cached->grid));
         overviewImage = cached->image;
         spectroReadyKey = "cache|" + spectroSource;
@@ -1153,8 +1159,8 @@ juce::String WaveformDisplay::spectrumKey(waveview::View view, juce::Rectangle<f
 {
     juce::String key = spectroSource;
     key << "|" << (overview ? "overview" : "detail")
-        << "|" << juce::String((juce::int64) std::llround(view.start * 1000.0))
-        << "|" << juce::String((juce::int64) std::llround(view.end * 1000.0))
+        << "|" << juce::String((juce::int64) std::llround(view.start * 1000000.0))
+        << "|" << juce::String((juce::int64) std::llround(view.end * 1000000.0))
         << "|" << (int) area.getWidth() << "x" << (int) area.getHeight()
         << "|" << (spectroLog ? 1 : 0);
     return key;
@@ -1180,13 +1186,7 @@ void WaveformDisplay::ensureSpectrum(waveview::View view, juce::Rectangle<float>
         if (request.key == spectroRequestKey) return;
         request.startSeconds = 0.0;
         request.endSeconds = duration;
-        request.params.fftSize = 2048;
-        request.params.columns = 8192;
-        request.params.rows = SpectralMask::rowCount;
-        request.params.maxFrames = 8192;
-        request.params.logFrequency = true;
-        request.params.minFrequency = 20.0;
-        request.params.floorDb = -90.0;
+        request.params = overviewParams(duration);
         if (spectroAudio != nullptr)
             request.audio = spectroAudio;
         else
@@ -1211,7 +1211,9 @@ void WaveformDisplay::ensureSpectrum(waveview::View view, juce::Rectangle<float>
     {
         const auto columnsInView = (double) overviewGrid->columns
             * (viewEnd - viewStart) / duration;
-        needDetail = columnsInView < 2.0 * (double) area.getWidth();
+        // Do not immediately recompute a short overview that already fills the card.
+        const bool whole = viewStart == 0.0 && viewEnd == duration;
+        needDetail = columnsInView < (whole ? 1.0 : 2.0) * (double) area.getWidth();
     }
     if (! needDetail) return;
 
@@ -1224,8 +1226,8 @@ void WaveformDisplay::ensureSpectrum(waveview::View view, juce::Rectangle<float>
     request.startSeconds = viewStart;
     request.endSeconds = viewEnd;
     request.params.fftSize = 2048;
-    request.params.columns = juce::jlimit(64, 4096, (int) area.getWidth());
-    request.params.rows = juce::jlimit(32, 512, (int) area.getHeight());
+    request.params.columns = juce::jlimit(64, 4096, 2 * (int) area.getWidth());
+    request.params.rows = juce::jlimit(SpectralMask::rowCount, 512, (int) area.getHeight());
     request.params.logFrequency = spectroLog;
     request.params.minFrequency = 20.0;
     request.params.floorDb = -90.0;
@@ -1628,17 +1630,18 @@ void WaveformDisplay::runWand(const juce::MouseEvent& e, juce::Rectangle<float> 
         }
     }
 
-    double start = time, end = time;
+    // Include the complete first and last cells even for a single-cell island.
+    int first = column, last = column;
     for (int r = 0; r < grid->rows; ++r)
         for (int c = 0; c < grid->columns; ++c)
-        {
-            if (filled[(size_t) (r * grid->columns + c)] == 0) continue;
-            const auto cellTime = grid->startSeconds
-                + ((double) c + 0.5) / (double) grid->columns
-                    * (grid->endSeconds - grid->startSeconds);
-            start = juce::jmin(start, cellTime);
-            end = juce::jmax(end, cellTime);
-        }
+            if (filled[(size_t) r * grid->columns + c])
+            {
+                first = juce::jmin(first, c);
+                last = juce::jmax(last, c);
+            }
+    const double step = (grid->endSeconds - grid->startSeconds) / grid->columns;
+    const double start = grid->startSeconds + first * step;
+    const double end = grid->startSeconds + (last + 1) * step;
     const bool subtract = e.mods.isAltDown();
     const bool replace = ! e.mods.isShiftDown() && ! subtract;
     commitMaskWindow(start, end, replace);
