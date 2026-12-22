@@ -183,6 +183,30 @@ TEST_CASE("Malformed shortcut entries are skipped without losing valid ones", "[
     REQUIRE_FALSE(diagnostics.isEmpty());
 }
 
+#if JUCE_WINDOWS
+TEST_CASE("Legacy Windows menu bindings survive upgrade but stay cleared after reset", "[commands][settings][menus]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("upgrade.json");
+    ShortcutPreferences old;
+    old.mac.overrides["waveform.crop"] = {};
+    auto* root = new juce::DynamicObject();
+    root->setProperty("shortcuts", shortcutPreferencesToVar(old));
+    REQUIRE(file.replaceWithText(juce::JSON::toString(juce::var(root))));
+    SettingsStore store(file);
+    CHECK(store.load().shortcuts.windows.hasOverride("waveform.crop"));
+    store.update([](AppSettings& saved) { saved.shortcuts.windows = {}; });
+    CHECK_FALSE(store.load().shortcuts.windows.hasOverride("waveform.crop"));
+    CHECK(store.load().shortcuts.mac.hasOverride("waveform.crop"));
+    old.windows.overrides["waveform.save"] = {};
+    root = new juce::DynamicObject();
+    root->setProperty("shortcuts", shortcutPreferencesToVar(old));
+    REQUIRE(file.replaceWithText(juce::JSON::toString(juce::var(root))));
+    CHECK(store.load().shortcuts.windows.hasOverride("waveform.save"));
+    CHECK_FALSE(store.load().shortcuts.windows.hasOverride("waveform.crop"));
+}
+#endif
+
 TEST_CASE("Settings store keeps shortcuts and layout beside other fields", "[commands][settings]")
 {
     TestDirectory t;

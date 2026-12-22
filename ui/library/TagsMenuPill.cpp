@@ -5,15 +5,15 @@
 namespace sonicator
 {
 TagsMenuPill::TagsMenuPill(std::shared_ptr<juce::Point<int>> screenCentre,
-                           std::function<void()> hovered)
+                           std::function<void()> hovered, juce::String shortcutText)
     : juce::PopupMenu::CustomComponent(true),
-      centre(std::move(screenCentre)), onHover(std::move(hovered))
+      centre(std::move(screenCentre)), onHover(std::move(hovered)), shortcut(std::move(shortcutText))
 {
 }
 
 void TagsMenuPill::getIdealSize(int& idealWidth, int& idealHeight)
 {
-    idealWidth = 230;
+    idealWidth = juce::jmax(230, 108 + (int)juce::GlyphArrangement::getStringWidth(fonts::font(12.0f), shortcut));
     idealHeight = 36;
 }
 
@@ -41,6 +41,8 @@ void TagsMenuPill::paint(juce::Graphics& g)
     g.drawText("Tags", textArea, juce::Justification::centredLeft, false);
 
     g.setColour(theme::muted);
+    g.setFont(fonts::font(12.0f));
+    g.drawText(shortcut, textArea.withTrimmedLeft(42.0f), juce::Justification::centredRight);
     g.setFont(fonts::font(13.0f));
     g.drawText(juce::String::charToString((juce::juce_wchar) 0x203A),
                r.withTrimmedRight(10.0f), juce::Justification::centredRight, false);

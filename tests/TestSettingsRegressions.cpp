@@ -26,22 +26,82 @@ SettingsPanel* openEmbeddedSettings(MainComponent& app)
 }
 }
 
-TEST_CASE("A rebound waveform key changes the menu hint", "[settings][hotkeys][regression]")
+TEST_CASE("Menu hints use the owning window's bindings and the destination view", "[settings][hotkeys][menus]")
 {
-    // The menu reads the live profile, so a hint can never advertise a key that does nothing.
-    const auto defaultText = editCommandShortcutText(EditAction::save);
-    REQUIRE(defaultText.isNotEmpty());
+    TestDirectory t;
+    AppSettings settings;
+   #if JUCE_WINDOWS
+    auto& bindings = settings.shortcuts.windows.overrides;
+   #else
+    auto& bindings = settings.shortcuts.mac.overrides;
+   #endif
+    bindings["waveform.save"] = { ShortcutKey { 'j', true, false, false, false } };
+    bindings["waveform.crop"] = {};
+    bindings["preview.toggleSpectrum"] = { ShortcutKey { 'b', false, false, false, false } };
+    bindings["library.batchProcess"] = { ShortcutKey { 'k', true, false, false, false } };
+    bindings["folders.batchProcess"] = { ShortcutKey { 'p', true, false, false, false } };
+    MainComponent first(t.dir.getChildFile("first.sqlite"), false, settings);
+    auto* panel = dynamic_cast<PreviewPanel*>(first.findChildWithID("preview"));
+    REQUIRE(panel);
+    auto shortcut = [](PreviewPanel& preview, int id) -> juce::String
+    {
+        auto menu = preview.createWaveformMenu();
+        juce::PopupMenu::MenuItemIterator rows(menu);
+        while (rows.next())
+            if (rows.getItem().itemID == id) return rows.getItem().shortcutKeyDescription;
+        FAIL("Missing preview item " << id);
+        return {};
+    };
+    const int save = findEditCommand(EditAction::save)->id;
+    const auto original = editCommandShortcutText(EditAction::save);
+    REQUIRE(original.isNotEmpty());
+    {
+        MainComponent second(t.dir.getChildFile("second.sqlite"), false);
+        auto* other = dynamic_cast<PreviewPanel*>(second.findChildWithID("preview"));
+        REQUIRE(other);
+        CHECK(shortcut(*other, save) == original);
+        CHECK(shortcut(*panel, save).containsIgnoreCase("j"));
+        CHECK(shortcut(*panel, findEditCommand(EditAction::crop)->id).isEmpty());
+        CHECK(shortcut(*other, 9002).containsIgnoreCase("v"));
+    }
+    CHECK(shortcut(*panel, save).containsIgnoreCase("j"));
+    CHECK(shortcut(*panel, 9001).isEmpty());
+    CHECK(shortcut(*panel, 9002).containsIgnoreCase("b"));
+    panel->setSpectrumView(true, false);
+    CHECK(shortcut(*panel, 9001).containsIgnoreCase("b"));
+    CHECK(shortcut(*panel, 9002).isEmpty());
+    CHECK(panel->menuShortcuts.text("library.batchProcess").containsIgnoreCase("k"));
+    CHECK(panel->menuShortcuts.text("folders.batchProcess").containsIgnoreCase("p"));
+}
+
+TEST_CASE("Menu items reflect live overrides and preserve command state", "[settings][hotkeys][menus]")
+{
+    TestDirectory t;
+    MainComponent app(t.dir.getChildFile("library.sqlite"), false);
     ShortcutProfile profile;
-    profile.overrides["waveform.save"] = { ShortcutKey { 'j', true, false, false, false } };
-    setEditCommandProfileProvider([&profile] { return profile; });
-    const auto rebound = editCommandShortcutText(EditAction::save);
-    REQUIRE(rebound != defaultText);
-    REQUIRE(rebound.containsIgnoreCase("j"));
-    // An explicitly removed key shows no hint at all.
-    profile.overrides["waveform.save"] = {};
-    REQUIRE(editCommandShortcutText(EditAction::save).isEmpty());
-    setEditCommandProfileProvider(nullptr);
-    REQUIRE(editCommandShortcutText(EditAction::save) == defaultText);
+    MenuShortcuts hints(app.commandRegistry(), profile);
+    for (auto id : {"library.roundTagMenu", "folders.roundTagMenu", "library.addLastTag",
+                    "library.deleteFromDisk", "library.deletePermanently", "library.normalizeSelected"})
+    {
+        INFO(id);
+        const auto* command = app.commandRegistry().find(id);
+        REQUIRE(command);
+        REQUIRE(hints.text(id).isNotEmpty());
+        CHECK(hints.text(id) == formatShortcuts(command->defaults));
+        profile.overrides[id] = {};
+        CHECK(hints.text(id).isEmpty());
+    }
+    CHECK(hints.text("library.batchProcess").isEmpty());
+    const std::vector<juce::KeyPress> keys { juce::KeyPress('k'), juce::KeyPress('p') };
+    profile.overrides["library.batchProcess"] = storedKeysFromKeyPresses(keys);
+    auto item = hints.item(9025, "Batch Processing...", "library.batchProcess", false);
+    CHECK(item.itemID == 9025);
+    CHECK_FALSE(item.isEnabled);
+    CHECK(item.shortcutKeyDescription == formatShortcuts(keys));
+    CHECK(hints.text("folders.batchProcess").isEmpty());
+    profile.readable = false;
+    CHECK(hints.text("library.batchProcess").isEmpty());
+    CHECK(hints.text("not.registered").isEmpty());
 }
 
 TEST_CASE("Escape clears the selection and stops the transport", "[settings][regression]")

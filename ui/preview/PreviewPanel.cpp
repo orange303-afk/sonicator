@@ -1959,7 +1959,7 @@ void PreviewPanel::applyEditCommand(EditCommand command)
     if (editBuffer->apply(request)) afterEditApplied();
 }
 
-void PreviewPanel::showWaveformMenu(juce::Point<int> screenPosition)
+juce::PopupMenu PreviewPanel::createWaveformMenu()
 {
     const bool editing = editBuffer.has_value();
     const bool editable = editing || sourceIsEditable();
@@ -1969,8 +1969,10 @@ void PreviewPanel::showWaveformMenu(juce::Point<int> screenPosition)
     juce::PopupMenu menu;
     // View items keep ids outside the EditCommands table (1..N) so the two catalogues cannot
     // collide. Every edit command below still runs while the spectrum is shown.
-    menu.addItem(9001, "Waveform view", true, ! spectrumViewEnabled());
-    menu.addItem(9002, "Spectrum view", true, spectrumViewEnabled());
+    // The toggle goes to the other view. The tick marks the current one.
+    const bool spectrum = spectrumViewEnabled();
+    menu.addItem(menuShortcuts.item(9001, "Waveform view", spectrum ? "preview.toggleSpectrum" : "").setTicked(!spectrum));
+    menu.addItem(menuShortcuts.item(9002, "Spectrum view", spectrum ? "" : "preview.toggleSpectrum").setTicked(spectrum));
     menu.addItem(9003, "Log frequency scale",
                  waveform.spectrumAvailable() && spectrumViewEnabled(),
                  waveform.spectrumLogScale());
@@ -2011,8 +2013,16 @@ void PreviewPanel::showWaveformMenu(juce::Point<int> screenPosition)
             case EditAction::save: enabled = hasUnsavedEdits(); break;
             default: break;
         }
-        menu.addItem(editCommandMenuItem(spec.action, enabled));
+        menu.addItem(menuShortcuts.hasRegistry()
+            ? menuShortcuts.item(spec.id, spec.label, editCommandId(spec.action), enabled)
+            : editCommandMenuItem(spec.action, enabled));
     }
+    return menu;
+}
+
+void PreviewPanel::showWaveformMenu(juce::Point<int> screenPosition)
+{
+    auto menu = createWaveformMenu();
     auto safe = juce::Component::SafePointer<PreviewPanel>(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(
                            juce::Rectangle<int>(screenPosition.x, screenPosition.y, 1, 1)),

@@ -257,6 +257,13 @@ AppSettings SettingsStore::load() const
     settings.pluginWindowWidth = juce::jmax(0, (int) object->getProperty("pluginWindowWidth"));
     settings.pluginWindowHeight = juce::jmax(0, (int) object->getProperty("pluginWindowHeight"));
     settings.shortcuts = shortcutPreferencesFromVar(object->getProperty("shortcuts"));
+   #if JUCE_WINDOWS
+    // Older Windows builds compared the OS family to a versioned value and saved
+    // their active bindings under mac. Never resurrect those keys after Reset all.
+    if (!object->hasProperty("windowsShortcutProfile") && settings.shortcuts.windows.readable
+        && settings.shortcuts.windows.overrides.empty())
+        settings.shortcuts.windows = settings.shortcuts.mac;
+   #endif
     const auto lastSection = object->getProperty("settingsSection").toString().trim();
     if (lastSection.isNotEmpty() && lastSection.length() <= 32)
         settings.lastSettingsSection = lastSection;
@@ -347,6 +354,7 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("pluginWindowWidth", settings.pluginWindowWidth);
     object->setProperty("pluginWindowHeight", settings.pluginWindowHeight);
     object->setProperty("shortcuts", shortcutPreferencesToVar(settings.shortcuts));
+    object->setProperty("windowsShortcutProfile", true);
     object->setProperty("settingsSection", settings.lastSettingsSection);
     object->setProperty("lastFolder", settings.lastFolder);
     object->setProperty("lastSamplePath", settings.lastSamplePath);

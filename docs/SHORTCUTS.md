@@ -18,7 +18,15 @@ defaults after a confirmation.
 A command with no keys is normal: it is reachable from its menu or button. Some commands have no
 default at all.
 
-Changes apply immediately, without a restart. The menu shows the new key the next time it opens.
+Each window reads its active bindings when a context menu opens. File and folder commands
+can have different keys, including Batch Processing and the round tag menu. The first recent
+tag shows the key for Assign last used tag. In Preview, the view toggle appears beside the
+destination view. Removing all keys leaves the shortcut column blank. File deletion keys
+apply only to the file list and do not delete folders.
+
+Older Windows builds saved shortcuts in the macOS profile. On upgrade, Windows uses these
+bindings if its own profile is empty. Reset all clears the Windows bindings without importing
+the legacy profile again.
 
 ## What keeps its own keys
 

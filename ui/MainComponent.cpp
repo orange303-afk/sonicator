@@ -478,18 +478,23 @@ void MainComponent::registerCommands()
     }
 
     reapplyShortcutProfile();
-    setEditCommandProfileProvider([safe = juce::Component::SafePointer<MainComponent>(this)]
-    {
-        return safe != nullptr ? safe->shortcutProfile : ShortcutProfile {};
-    });
+    preview.menuShortcuts = MenuShortcuts(commands, shortcutProfile);
     preview.onCommandKey = [this](const juce::KeyPress& key) { return dispatchCommandKey(key); };
+}
+
+static ShortcutProfile& platformShortcuts(AppSettings& settings)
+{
+   #if JUCE_WINDOWS
+    return settings.shortcuts.windows;
+   #else
+    return settings.shortcuts.mac;
+   #endif
 }
 
 void MainComponent::reapplyShortcutProfile()
 {
     shortcutDiagnostics.clear();
-    storedShortcutProfile = juce::SystemStats::getOperatingSystemType() == juce::SystemStats::Windows
-        ? appSettings.shortcuts.windows : appSettings.shortcuts.mac;
+    storedShortcutProfile = platformShortcuts(appSettings);
     shortcutProfile = sanitizedProfile(commands, storedShortcutProfile, &shortcutDiagnostics);
     commandRouter = std::make_unique<CommandRouter>(commands, [this] { return shortcutProfile; });
 }
@@ -500,10 +505,7 @@ bool MainComponent::saveShortcutProfile(const ShortcutProfile& candidate)
     {
         settingsStore.update([&candidate](AppSettings& saved)
         {
-            if (juce::SystemStats::getOperatingSystemType() == juce::SystemStats::Windows)
-                saved.shortcuts.windows = candidate;
-            else
-                saved.shortcuts.mac = candidate;
+            platformShortcuts(saved) = candidate;
         });
     }
     catch (const std::exception& e)
@@ -511,10 +513,7 @@ bool MainComponent::saveShortcutProfile(const ShortcutProfile& candidate)
         status.setText("Shortcut not saved: " + juce::String::fromUTF8(e.what()), juce::dontSendNotification);
         return false;
     }
-    if (juce::SystemStats::getOperatingSystemType() == juce::SystemStats::Windows)
-        appSettings.shortcuts.windows = candidate;
-    else
-        appSettings.shortcuts.mac = candidate;
+    platformShortcuts(appSettings) = candidate;
     reapplyShortcutProfile();
     if (settingsPanel != nullptr) settingsPanel->setShortcutDiagnostics(shortcutDiagnostics);
     if (embeddedSettingsPanel != nullptr) embeddedSettingsPanel->setShortcutDiagnostics(shortcutDiagnostics);
@@ -1337,8 +1336,6 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
 MainComponent::~MainComponent()
 {
     if (issuesDialog) { issuesDialog->setLookAndFeel(nullptr); issuesDialog->exitModalState(0); }
-    // The menu provider outlives this object; never let a later menu read a dead window.
-    setEditCommandProfileProvider(nullptr);
     juce::PopupMenu::dismissAllActiveMenus();
     if (persistSessionState) saveSessionState();
     removeKeyListener(&enterKeyListener);

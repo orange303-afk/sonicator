@@ -11,7 +11,8 @@ namespace sonicator
 class TagsMenuPill final : public juce::PopupMenu::CustomComponent, private juce::Timer
 {
 public:
-    TagsMenuPill(std::shared_ptr<juce::Point<int>> screenCentre, std::function<void()> hovered);
+    TagsMenuPill(std::shared_ptr<juce::Point<int>> screenCentre, std::function<void()> hovered,
+                 juce::String shortcutText);
     void getIdealSize(int& idealWidth, int& idealHeight) override;
     void paint(juce::Graphics&) override;
     void resized() override;
@@ -22,6 +23,7 @@ private:
     void timerCallback() override;
     std::shared_ptr<juce::Point<int>> centre;
     std::function<void()> onHover;
+    juce::String shortcut;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TagsMenuPill)
 };

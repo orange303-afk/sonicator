@@ -6,6 +6,7 @@
 #include "ui/waveform/WaveformDisplay.h"
 #include "core/edit/AudioEditBuffer.h"
 #include "EditCommands.h"
+#include "ui/commands/MenuShortcuts.h"
 #include "SongProgress.h"
 #include "PluginMatchControls.h"
 #include "core/match/MatchRenderService.h"
@@ -153,6 +154,8 @@ public:
     void stopAndClearSelection();
     void seekBy(double seconds) { engine.seek(engine.position() + seconds); }
     // Set by MainComponent: the window router runs a bound key before the panel's own handling.
+    MenuShortcuts menuShortcuts;
+    juce::PopupMenu createWaveformMenu();
     std::function<bool(const juce::KeyPress&)> onCommandKey;
     void saveEdits(std::function<void(bool)> done = {});
     // Calls `done(true)` now when nothing is unsaved; otherwise asks Save/Discard/Cancel and calls

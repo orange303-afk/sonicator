@@ -732,6 +732,7 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
 #else
     const juce::String openLabel = "Open folder";
 #endif
+    const MenuShortcuts hints(commands, shortcutProfile);
     juce::PopupMenu menu, tagMenu, genreMenu;
     menu.setLookAndFeel(&look);
     for (int i = 0; i < (int) allTags.size(); ++i)
@@ -774,7 +775,8 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
     else
     {
         if (isDiscImage) menu.addItem(7012, "Extract samples...", extractIdle);
-        menu.addItem(7013, "Batch Processing...", catalogued > 0 && ! isBatchRunning() && ! splitBusy);
+        menu.addItem(hints.item(7013, "Batch Processing...", "folders.batchProcess",
+                                catalogued > 0 && ! isBatchRunning() && ! splitBusy));
         menu.addItem(7015, "Find duplicates...", catalogued > 1 && ! splitBusy && ! isBatchRunning());
         menu.addItem(7002, "Scan folder", indexer != nullptr && ! indexer->progress().running && ! splitBusy);
         menu.addItem(7003, "Analyze smart metadata (" + juce::String(catalogued) + ")",
@@ -792,7 +794,7 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
     }
     menu.addSeparator();
     if (appSettings.roundTagMenu)
-        menu.addItem(7014, "Tag folder...", catalogued > 0 && ! splitBusy);
+        menu.addItem(hints.item(7014, "Tag folder...", "folders.roundTagMenu", catalogued > 0 && ! splitBusy));
     else
         menu.addSubMenu("Tag folder...", tagMenu, ! allTags.empty() && catalogued > 0 && ! splitBusy);
     const auto genreNames = readRepo->genreNames();
@@ -1064,6 +1066,7 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
     }
 
     auto recent = readRepo->recentTags();
+    const MenuShortcuts hints(commands, shortcutProfile);
     juce::PopupMenu menu, tagsMenu;
     menu.setLookAndFeel(&look);
     std::shared_ptr<juce::Point<int>> roundTagPillCentre;
@@ -1081,15 +1084,21 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                     safe->showRoundTagMenuForIds(ids,
                                                  safe->getLocalPoint(nullptr, *roundTagPillCentre));
                 });
-            });
+            }, hints.text("library.roundTagMenu"));
         menu.addCustomItem(9026, std::move(pill), nullptr, "Tags");
         menu.addSeparator();
     }
     else
     {
         for (int i = 0; i < (int) recent.size(); ++i)
-            menu.addItem(20000 + i, recent[(size_t) i].name, true, false,
-                         tagDotImage(recent[(size_t) i].colour));
+        {
+            const auto& tag = recent[(size_t)i];
+            auto item = hints.item(20000 + i, tag.name, i == 0 ? "library.addLastTag" : "");
+            auto dot = std::make_unique<juce::DrawableImage>();
+            dot->setImage(tagDotImage(tag.colour));
+            item.setImage(std::move(dot));
+            menu.addItem(std::move(item));
+        }
         if (! recent.empty()) menu.addSeparator();
     }
     menu.addItem(9000, "Copy", anyExisting);
@@ -1109,9 +1118,11 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
         menu.addItem(9010, extractCandidates.sourceCount() > 1
             ? "Extract samples from " + juce::String(extractCandidates.sourceCount()) + " item(s)..."
             : juce::String("Extract samples..."), ! extractCandidates.empty());
-        menu.addItem(editCommandMenuItem(EditAction::normalizeSelected,
-                                         ! normalizeRecords.empty() && ! isNormalizeRunning()));
-        menu.addItem(9025, "Batch Processing...", ! existingFiles.empty() && ! isBatchRunning());
+        const auto* normalize = findEditCommand(EditAction::normalizeSelected);
+        menu.addItem(hints.item(normalize->id, normalize->label, editCommandId(normalize->action),
+                                ! normalizeRecords.empty() && ! isNormalizeRunning()));
+        menu.addItem(hints.item(9025, "Batch Processing...", "library.batchProcess",
+                                ! existingFiles.empty() && ! isBatchRunning()));
         menu.addItem(9030, "Spectral analysis (" + juce::String((int) existingFiles.size()) + ")...",
                      ! existingFiles.empty() && ! isBatchRunning()
                          && (spectralAnalysis == nullptr || ! spectralAnalysis->isRunning()));
@@ -1330,11 +1341,8 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
             const auto* command = commands.find(commandId);
             jassert(command != nullptr);
             if (command == nullptr) return;
-            juce::PopupMenu::Item item(command->name);
-            item.itemID = id;
-            item.isEnabled = canDelete;
+            auto item = hints.item(id, command->name, commandId, canDelete);
             item.colour = theme::danger;
-            item.shortcutKeyDescription = formatShortcuts(effectiveShortcuts(*command, shortcutProfile));
             menu.addItem(std::move(item));
         };
         addDeleteAction(9028, "library.deleteFromDisk");

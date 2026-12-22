@@ -30,7 +30,7 @@ struct EditCommandSpec
     int group = 0;              // the menu draws a separator between groups
     const char* label = "";
     juce::KeyPress shortcut;
-    // A second working key that the menu does not advertise (forward Delete next to Backspace).
+    // A second working key (forward Delete next to Backspace).
     juce::KeyPress alternateShortcut;
 };
 
@@ -43,10 +43,7 @@ const EditCommandSpec* findEditCommandById(int id);
 // The stable registry id of a waveform command, e.g. "waveform.normalize".
 juce::String editCommandId(EditAction);
 
-// The live profile. Menus read it every time they open, so a rebinding or a removed key is shown
-// immediately. Without a provider the table's defaults are used (previews outside the window).
-void setEditCommandProfileProvider(std::function<ShortcutProfile()>);
-
+// Defaults for previews outside the main window.
 // "N", "⌘S", "⇧⌘N" on macOS; "Ctrl + S" elsewhere. Empty when the command has no shortcut.
 juce::String editCommandShortcutText(EditAction);
 

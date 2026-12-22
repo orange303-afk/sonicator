@@ -12,12 +12,6 @@ juce::KeyPress key(int code, int modifiers = 0)
 {
     return juce::KeyPress(code, juce::ModifierKeys(modifiers), 0);
 }
-
-std::function<ShortcutProfile()>& profileProvider()
-{
-    static std::function<ShortcutProfile()> provider;
-    return provider;
-}
 }
 
 const std::vector<EditCommandSpec>& editCommandTable()
@@ -91,39 +85,11 @@ juce::String editCommandId(EditAction action)
     return {};
 }
 
-void setEditCommandProfileProvider(std::function<ShortcutProfile()> provider)
-{
-    profileProvider() = std::move(provider);
-}
-
 juce::String editCommandShortcutText(EditAction action)
 {
     const auto* spec = findEditCommand(action);
-    if (spec == nullptr) return {};
-    // The live binding wins over the table's default, so the menu never advertises a key the
-    // router would not run (or hides one the user added).
-    if (auto& provider = profileProvider(); provider != nullptr)
-    {
-        const auto profile = provider();
-        std::vector<juce::KeyPress> keys;
-        if (profile.hasOverride(editCommandId(action)))
-        {
-            for (const auto& stored : profile.overrides.at(editCommandId(action)))
-                keys.push_back(keyPressFromShortcutKey(stored));
-        }
-        else
-        {
-            if (spec->shortcut.isValid()) keys.push_back(spec->shortcut);
-            if (spec->alternateShortcut.isValid()) keys.push_back(spec->alternateShortcut);
-        }
-        return formatShortcuts(keys);
-    }
-    if (! spec->shortcut.isValid()) return {};
-#if JUCE_MAC
-    return spec->shortcut.getTextDescriptionWithIcons();
-#else
-    return spec->shortcut.getTextDescription();
-#endif
+    if (!spec) return {};
+    return formatShortcuts({spec->shortcut, spec->alternateShortcut});
 }
 
 juce::PopupMenu::Item editCommandMenuItem(EditAction action, bool enabled)
