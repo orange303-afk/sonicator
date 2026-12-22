@@ -1,3 +1,5 @@
+#include "core/settings/AppSettings.h"
+#include "core/spectral/OverviewParams.h"
 #include <catch2/catch_test_macros.hpp>
 #include "core/spectral/SpectralAnalysisService.h"
 #include "TestHelpers.h"
@@ -147,4 +149,97 @@ TEST_CASE("Spectral queue cancellation and loader failures are distinct", "[spec
     REQUIRE(service.takeFinished(summary));
     CHECK_FALSE(summary.cancelled);
     CHECK(summary.fatalError);
+}
+
+TEST_CASE("Relocation returns while the spectral worker is blocked", "[spectral][p2]")
+{
+    TestDirectory t;
+    juce::WaitableEvent entered, release;
+    SpectralAnalysisService service(t.dir.getChildFile("old"));
+    service.startLoading([&](const auto&)
+    {
+        entered.signal();
+        release.wait(1000);
+        return std::vector<juce::File>{};
+    });
+    REQUIRE(entered.wait(3000));
+    const auto next = t.dir.getChildFile("new");
+    const auto start = juce::Time::getMillisecondCounterHiRes();
+    service.setCacheFolder(next);
+    const auto elapsed = juce::Time::getMillisecondCounterHiRes() - start;
+    std::printf("Relocation UI: %.2f ms\n", elapsed);
+    CHECK(elapsed < 250);
+    auto tick = std::make_shared<bool>(false);
+    juce::Timer::callAfterDelay(10, [tick] { *tick = true; });
+    REQUIRE(pumpUntil([&] { return *tick; }));
+    CHECK(service.isRunning());
+    release.signal();
+    REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+    const auto file = t.wave();
+    service.start({file});
+    REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+    CHECK(spectrumCacheIsFresh(file, next));
+}
+
+TEST_CASE("Alternating cache hits cannot hide misses from space preflight", "[spectral][p2]")
+{
+    TestDirectory t;
+    const auto catalog = t.dir.getChildFile("catalog.sqlite");
+    Database db(catalog);
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto hit = t.wave();
+    SpectralAnalysisService service(t.dir.getChildFile("cache"));
+    service.start({hit});
+    REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+    std::vector<juce::File> queue;
+    for (int i = 0; i < 128; ++i)
+    {
+        queue.push_back(hit);
+        queue.push_back(t.wave(juce::String(i) + ".wav", 220, 1, 200));
+    }
+    service.configure(1, catalog, 1);
+    service.start(queue);
+    std::shared_ptr<SpectralAnalysisService::SpaceWarning> prompt;
+    REQUIRE(pumpUntil([&] { if (!prompt) prompt = service.takeWarning(); return prompt || !service.isRunning(); }, 15000));
+    REQUIRE(prompt);
+    CHECK(prompt->estimate == 128LL * 2 * overviewParams(5.0).columns * overviewParams(5.0).rows);
+    service.cancel();
+    REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+}
+
+TEST_CASE("Spectral cancellation and retry respect each analysis load", "[spectral][analysis-load][p2]")
+{
+    using Load = AppSettings::Load;
+    for (const auto load : { Load::Eco, Load::Balanced, Load::Performance, Load::Custom })
+    {
+        CAPTURE((int)load);
+        TestDirectory t;
+        AppSettings settings;
+        settings.analysisLoad = load;
+        settings.customWorkers = 3;
+        juce::WaitableEvent entered;
+        SpectralAnalysisService service(t.dir.getChildFile("cache"));
+        service.configure(settings.analysisWorkers(), {}, 0);
+        service.startLoading([&](const auto& stop)
+        {
+            entered.signal();
+            while (!stop()) juce::Thread::sleep(1);
+            return std::vector<juce::File>{};
+        });
+        REQUIRE(entered.wait(3000));
+        service.cancel();
+        REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+        REQUIRE(service.progress().cancelled);
+        const auto missing = t.dir.getChildFile("retry.wav");
+        service.start({t.wave("ok.wav"), missing});
+        REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+        REQUIRE(service.issues.count() == 1);
+        t.wave("retry.wav");
+        REQUIRE(service.retryFailed());
+        REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+        CHECK(service.progress().total == 1);
+        CHECK(service.progress().failed == 0);
+        CHECK(service.issues.count() == 0);
+    }
 }

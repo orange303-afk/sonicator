@@ -751,7 +751,8 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
     // its category and is typed FX. The old automatic guesses (name, adaptive, acoustic) are
     // removed; explicit container metadata keeps its type through the resolver's priority, and a
     // person's override is applied afterwards.
-    if (categoryInference && collection.category.catId.isNotEmpty())
+    const bool infer = categoryInference.load();
+    if (infer && collection.category.catId.isNotEmpty())
     {
         const auto entry = ucs::Catalog::get().find(collection.category.catId);
         if (entry && ! entry->category.equalsIgnoreCase("MUSICAL"))
@@ -778,6 +779,9 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
     publication.sampleId = sampleId;
     publication.expectedRevision = revision;
     publication.ucsCategory = collection.category.catId;
+    publication.publishInference = infer;
+    collection.extractions.push_back({ "sound-design", 1, infer ? "ok" : "absent", {},
+                                       juce::Time::currentTimeMillis() });
     publication.candidates = std::move(collection.candidates);
     publication.inputs = after;
     publication.extractions = std::move(collection.extractions);
@@ -801,17 +805,6 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
         repo.markSmartError(sampleId, outcome.reason, "publication refused");
         return false;
     }
-    // The category is written after the metadata publication, and the repository keeps a person's
-    // assignment or clear: this pass can only fill rows that are empty or were inferred earlier.
-    if (categoryInference && collection.category.catId.isNotEmpty())
-    {
-        try
-        {
-            repo.setUcsCategoryPairs({ { sampleId, collection.category.catId } },
-                                     SampleRepository::UcsSource::inferred);
-        }
-        catch (...) {}
-    }
     if (collection.sampleVector.has_value() && ! collection.sampleVector->values.empty())
     {
         try
@@ -832,6 +825,14 @@ bool SmartAnalysisService::canReuseFolderResult(int64_t sampleId)
         || result->extractorVersion != smartExtractorsVersion || result->resolverVersion != smartResolverVersion
         || result->dspVersion != smartDspVersion)
         return false;
+
+    const auto extractions = repo.smartExtractions(sampleId);
+    const bool infer = categoryInference.load();
+    if (std::none_of(extractions.begin(), extractions.end(), [infer](const auto& entry)
+        {
+            return entry.source == "sound-design" && entry.extractorVersion == 1
+                && entry.status == (infer ? "ok" : "absent");
+        })) return false;
 
     const auto record = repo.findById(sampleId);
     if (!record || record->missing || !juce::File(record->filePath).existsAsFile()) return false;

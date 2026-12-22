@@ -48,8 +48,8 @@ uses two by default, Performance uses four, and Custom lets you choose one to ei
 The limit applies to each new indexing, metadata or spectral analysis job. Choose Eco to
 leave more CPU time for your DAW. A running job keeps its current setting.
 
-Before batch *Spectral analysis*, SONICATOR estimates the space needed for new spectra
-from up to 128 files. Actual sizes depend on compression. If the estimate exceeds the
+Before batch *Spectral analysis*, SONICATOR counts all missing or outdated spectra and
+estimates their size from up to 128 of those files. Actual sizes depend on compression. If the estimate exceeds the
 remaining cache allowance or free disk space, choose *Cancel* to change the folder or
 limit, or *Continue* to proceed. Older spectra may be evicted when the cache fills.
 
@@ -119,6 +119,10 @@ root's rescan, until you add it again with *Add folder…*.
 Removing a root unregisters it. Removing a subfolder leaves the root registered and removes only that
 subtree.
 
+*Move to trash* and *Delete completely* in the folder menu affect the entire folder on disk,
+including files outside the catalog. Check the path before confirming. To recover a trashed
+folder, restore it from the system Trash and add it again. Permanent deletion cannot be undone.
+
 #section("Folder actions")
 
 The folder menu carries the actions that make sense for a subtree:
@@ -131,12 +135,12 @@ files. The progress bar shows activity until the total is known, then advances d
 checks and audio analysis. Pause and Cancel stay available while the scan runs.
 - *Full scan (index, metadata)* indexes the folder and its subfolders, then runs smart metadata.
   Each stage has its own progress and *Cancel* button. Run Full scan again to continue.
-  Saved metadata is reused if the analyzer version, source and sidecar are unchanged.
+  Saved metadata is reused when the analyzer version, Sound Design setting, source and sidecar
+  are unchanged. The first run after upgrading may refresh older results.
   Choose *Spectral analysis* separately to prepare spectrograms in bulk, or open the Spectrum
   tab to generate one for the selected file on demand.
 - *Analyze smart metadata* re-runs the metadata pipeline for catalogued files below the folder
-  without hashing or importing anything. Use it to refresh metadata under changed options, such
-  as enabling Sound Design.
+  without hashing or importing anything. This also refreshes up-to-date results.
 - *Tag folder…* assigns one tag to the catalogued files below the folder, optionally including subfolders,
   after a confirmation that names the counts.
 - *AutoTag folder…* runs the reviewable AutoTag pass for the subtree (chapter 8).

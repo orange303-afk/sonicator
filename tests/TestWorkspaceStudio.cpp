@@ -1303,7 +1303,18 @@ TEST_CASE("Restart verifies staged identity before Undo and shutdown", "[ui][del
     entry->setProperty("stamp", files::deletionStamp(staged));
     entry->setProperty("ignore", true);
     const auto journal = t.dir.getChildFile("catalog.sqlite.pending-deletions.json");
-    REQUIRE(journal.replaceWithText("[[" + juce::JSON::toString(juce::var(entry)) + "]]"));
+    const auto untouched = t.wave("untouched.wav");
+    auto* planned = new juce::DynamicObject();
+    planned->setProperty("original", untouched.getFullPathName());
+    planned->setProperty("staged", files::makeStagedDeletionPath(untouched).getFullPathName());
+    planned->setProperty("stamp", files::deletionStamp(untouched, false));
+    planned->setProperty("ignore", true);
+    {
+        Database connection(catalog);
+        SampleRepository(connection).ignorePath(untouched.getFullPathName(), false);
+    }
+    REQUIRE(journal.replaceWithText("[[" + juce::JSON::toString(juce::var(entry)) + ","
+                                    + juce::JSON::toString(juce::var(planned)) + "]]"));
     bool replaced = false;
     SECTION("same-size and same-time replacement stays untouched")
     {
@@ -1329,6 +1340,8 @@ TEST_CASE("Restart verifies staged identity before Undo and shutdown", "[ui][del
         app.setVisible(false);
     }
     CHECK(staged.existsAsFile() == replaced);
+    Database connection(catalog);
+    CHECK(SampleRepository(connection).hasExactIgnore(untouched.getFullPathName()));
 }
 
 TEST_CASE("Folder context menus confirm removal of whole directories", "[ui][folder-delete]")
@@ -1444,6 +1457,15 @@ TEST_CASE("Deleting from the file list keeps its scroll position", "[ui][delete-
 
             auto& viewport = *table->getViewport();
             const int rowHeight = table->getRowHeight();
+            std::vector<int> batch;
+            for (int i = 0; i < 64; ++i) batch.push_back(i);
+            list->selectRows(batch);
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            REQUIRE(table->keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey)));
+            std::printf("64 deletes UI: %.2f ms\n", juce::Time::getMillisecondCounterHiRes() - start);
+            REQUIRE(list->getNumRows() == 16);
+            REQUIRE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+            REQUIRE(list->getNumRows() == 80);
             const int middle = 30 * rowHeight + 5;
             list->selectRows({ 32 });
             viewport.setViewPosition(0, middle);

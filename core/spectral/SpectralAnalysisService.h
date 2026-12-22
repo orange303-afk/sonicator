@@ -61,7 +61,7 @@ private:
     juce::int64 limit = 0;
     std::shared_ptr<SpaceWarning> waiting;
     bool notified = false;
-    juce::File folder;
+    juce::File folder, nextFolder;
     std::thread worker;
     std::atomic<bool> running { false }, cancelling { false }, fatalError { false };
     std::atomic<int> done { 0 }, total { 0 }, skipped { 0 }, failed { 0 };

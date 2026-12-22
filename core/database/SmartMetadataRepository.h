@@ -22,14 +22,14 @@ struct SmartPublication
     std::vector<SmartCandidate> candidates;
     std::vector<SmartInput> inputs;
     std::vector<SmartExtraction> extractions;
-    // The UCS CatID this pass inferred, if any. The category column is written after the result,
-    // so the resolver receives it here rather than reading a value that is still the old one.
+    // The inferred CatID can be published atomically with the extraction settings.
     juce::String ucsCategory;
     int extractorVersion = smartExtractorsVersion;
     int resolverVersion = smartResolverVersion;
     int dspVersion = smartDspVersion;
     int64_t generation = 0;            // 0 = allocate a new catalog generation
     juce::String catalogPath;          // empty = no catalog guard
+    bool publishInference = false;
 };
 
 struct SmartPublicationOutcome

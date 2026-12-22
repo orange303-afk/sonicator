@@ -6,20 +6,20 @@ remaining limits are in [RELEASE_INSTALLERS_ACCEPTANCE.md](RELEASE_INSTALLERS_AC
 
 ## Deliverables
 
-- `SONICATOR-0.8.1-macOS-universal.pkg`: independently selectable application, browser VST3/AU,
+- `SONICATOR-0.8.2-macOS-universal.pkg`: independently selectable application, browser VST3/AU,
   SONICATOR Play VST3/AU and ReaSonicator for REAPER. Play is off by default. This package is
   arm64 + x86_64 for macOS 11 or newer. The ReaSonicator component copies the
   extension into the logged-in user's `~/Library/Application Support/REAPER/UserPlugins` and adds one
   marked block to their `Scripts/__startup.lua` when automatic opening is selected.
-- `SONICATOR-0.8.1-macOS-x86_64-10.15.pkg`: the same components for the Intel Macs that
+- `SONICATOR-0.8.2-macOS-x86_64-10.15.pkg`: the same components for the Intel Macs that
   cannot install the universal package; x86_64 only, macOS 10.15 or newer, no ONNX Runtime.
-- `SONICATOR-0.8.1-Windows-x64.msi`: independently selectable application, browser VST3,
+- `SONICATOR-0.8.2-Windows-x64.msi`: independently selectable application, browser VST3,
   SONICATOR Play VST3 and ReaSonicator for REAPER on Windows 10 or newer, 64-bit. Play is off by
   default and can be selected in the UI or with `ADDLOCAL=PlayFeature` for a Play-only installation.
   The extension ships unpacked under `SONICATOR\REAPER`, and the installer copies it
   into the installing user's own `%APPDATA%\REAPER\UserPlugins` and adds one marked block to
   `Scripts\__startup.lua` when automatic opening is selected. See `docs/REASONICATOR.md`.
-- `SONICATOR-0.8.1-Linux-amd64.deb` and `SONICATOR-0.8.1-Linux-x86_64.AppImage`: standalone browser
+- `SONICATOR-0.8.2-Linux-amd64.deb` and `SONICATOR-0.8.2-Linux-x86_64.AppImage`: standalone browser
   for Linux x86_64.
 - `sonicator-manual.pdf`: the user manual.
 

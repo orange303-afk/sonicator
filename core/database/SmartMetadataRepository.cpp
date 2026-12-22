@@ -89,6 +89,17 @@ SmartPublicationOutcome SmartMetadataRepository::publishSmartAnalysis(const Smar
         const auto candidates = publication.candidates;
         const auto overrides = detail::readSmartOverrides(handle, publication.sampleId);
         juce::String category = publication.ucsCategory;
+        if (publication.publishInference && category.isNotEmpty())
+        {
+            // Commit the category and its reuse marker together. Manual assignments,
+            // explicit clears and UCS file names always take precedence.
+            detail::Statement update(handle,
+                "UPDATE samples SET ucs_category=?, ucs_source=4 WHERE id=? AND ucs_source IN (0,4)");
+            update.text(1, category);
+            update.integer(2, publication.sampleId);
+            update.step();
+            category.clear();
+        }
         if (category.isEmpty())
         {
             detail::Statement s(handle, "SELECT ucs_category FROM samples WHERE id=?");

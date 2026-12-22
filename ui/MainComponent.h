@@ -578,7 +578,15 @@ private:
     bool canDeleteFolderFromDisk(const juce::File&) const;
     void confirmFolderDeletion(const juce::File&, files::DisposalPolicy);
     void finishFolderDeletion();
-    std::future<files::DisposalOutcome> folderDeletionWork;
+    struct FolderResult
+    {
+        files::DisposalOutcome disk;
+        FolderRemoval removal;
+    };
+    void startFolderRemoval(const juce::File&, std::function<files::DisposalOutcome()> diskAction);
+    void applyFolderRemoval(const juce::String&, const FolderRemoval&);
+    bool removingFromDisk = false;
+    std::future<FolderResult> folderDeletionWork;
     juce::Component::SafePointer<juce::AlertWindow> folderDeletionProgress;
     juce::File deletingFolder;
     files::DisposalPolicy folderDeletionPolicy = files::DisposalPolicy::Trash;
@@ -601,6 +609,8 @@ private:
         juce::File catalog;
         std::vector<PendingDeletion> files;
     };
+    std::vector<PendingDeletion> planDiskDeletion(const std::vector<SampleRecord>&,
+                                                   const DeletionStamps&, bool permanent);
     std::vector<DeletionBatch> pendingDeletions;
     std::unique_ptr<juce::InterProcessLock> diskDeletionLock;
     bool isProtectedExportPath(const juce::File&) const;

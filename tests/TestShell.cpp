@@ -1,3 +1,4 @@
+#include <sqlite3.h>
 #include <catch2/catch_test_macros.hpp>
 #include "ui/MainComponent.h"
 #include "ui/library/FileListPanel.h"
@@ -965,7 +966,20 @@ TEST_CASE("Removing a folder through the shell cleans rows and favorites", "[ui]
         auto* library = dynamic_cast<FileListPanel*>(app.findChildWithID("library"));
         REQUIRE(library != nullptr);
         REQUIRE(library->getNumRows() == 2);
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(dbPath.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> lock(raw, sqlite3_close);
+        REQUIRE(sqlite3_exec(raw, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK);
+        const auto start = juce::Time::getMillisecondCounterHiRes();
         REQUIRE(app.removeFolderFromLibrary(t.dir.getChildFile("Root/Gone").getFullPathName()));
+        auto tick = std::make_shared<bool>(false);
+        juce::Timer::callAfterDelay(20, [tick] { *tick = true; });
+        REQUIRE(pumpUntil([&] { return *tick; }));
+        CHECK(juce::Time::getMillisecondCounterHiRes() - start < 1000);
+        CHECK(juce::Component::getCurrentlyModalComponent() != nullptr);
+        CHECK(library->getNumRows() == 2);
+        REQUIRE(sqlite3_exec(raw, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(pumpUntil([&] { return library->getNumRows() == 1; }));
         app.searchLibrary("kick");
         REQUIRE(library->getNumRows() == 0);
         app.searchLibrary("keep");

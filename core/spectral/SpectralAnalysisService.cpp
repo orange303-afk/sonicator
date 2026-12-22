@@ -45,9 +45,10 @@ SpectralAnalysisService::~SpectralAnalysisService()
 void SpectralAnalysisService::setCacheFolder(juce::File target)
 {
     cancel();
-    if (worker.joinable()) worker.join();
     std::lock_guard lock(mutex);
-    folder = std::move(target);
+    // The active worker owns folder through its final summary. Never join a decoder here.
+    if (running.load()) nextFolder = std::move(target);
+    else folder = std::move(target);
     finished = false;
 }
 
@@ -123,24 +124,29 @@ bool SpectralAnalysisService::checkSpace(const std::vector<juce::File>& files)
     if (limit <= 0 || files.empty()) return true;
     auto warning = std::make_shared<SpaceWarning>();
     warning->limit = limit;
-    // Bound startup I/O on very large libraries. Sample across the whole queue,
-    // using catalog durations so preflight never opens an audio decoder.
-    const size_t count = std::min<size_t>(128, files.size());
+    // Count every miss on the worker. Only duration lookups are sampled.
+    std::vector<size_t> misses;
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        if (cancelling.load()) return false;
+        if (!spectrumCacheIsFresh(files[i], folder)) misses.push_back(i);
+    }
+    if (misses.empty()) return true;
+    const auto count = std::min<size_t>(128, misses.size());
     Database db(catalogFile, Database::AccessMode::readOnly);
     SampleRepository repo(db);
     juce::int64 bytes = 0;
     for (size_t i = 0; i < count; ++i)
     {
         if (cancelling.load()) return false;
-        const auto& file = files[i * files.size() / count];
-        if (spectrumCacheIsFresh(file, folder)) continue;
+        const auto& file = files[misses[i * misses.size() / count]];
         const auto row = repo.findByPath(file.getFullPathName());
         const auto params = overviewParams(row && row->duration > 0 ? row->duration : 5.0);
         // Allow two bytes per cell for the compressed grid and PNG together.
         bytes += 2LL * params.columns * params.rows;
     }
     if (!bytes) return true;
-    warning->estimate = (juce::int64)((double)bytes * files.size() / count);
+    warning->estimate = (juce::int64)((double)bytes * misses.size() / count);
     warning->used = spectrumCacheBytes(folder);
     auto volume = folder;
     while (!volume.exists() && volume != volume.getParentDirectory()) volume = volume.getParentDirectory();
@@ -177,8 +183,8 @@ SpectralAnalysisService::Progress SpectralAnalysisService::progress() const
     p.total = total.load();
     p.skipped = skipped.load();
     p.failed = failed.load();
-    p.bytes = spectrumCacheBytes(folder);
     const std::lock_guard<std::mutex> guard(mutex);
+    p.bytes = spectrumCacheBytes(folder);
     p.clock = lastSummary.clock;
     p.current = current;
     return p;
@@ -273,6 +279,11 @@ void SpectralAnalysisService::run(FileLoader load)
     summary.clock = lastSummary.clock;
     summary.clock.pause(true);
     lastSummary = summary;
+    if (nextFolder != juce::File())
+    {
+        folder = nextFolder;
+        nextFolder = {};
+    }
     finished = true;
     running = false;
 }

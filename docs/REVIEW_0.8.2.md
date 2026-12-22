@@ -1,26 +1,55 @@
 # Sonicator 0.8.2 pre-release review
 
-Reviewed v0.8.1 through 28d6483 on Windows Release. The range contains 12 commits.
-Recommendation: hold publication until the file-safety findings have been resolved and regression-tested.
+## Release preparation on `codex/full-scan-resume-0.8.2`
 
-## Handoff for the next session
+The original findings below cover v0.8.1 through 28d6483. They describe the pre-fix code.
+Commit `830f0a6` addressed the three P1 findings. The 0.8.2 candidate addresses all four P2 findings.
 
-Continue on `codex/full-scan-resume-0.8.2`. The planned features are implemented.
-The checkboxes in the external roadmap describe feature completion. The release gate is
-the review below. Read AGENTS.md before changing the code.
+- Folder Resume records the Sound Design setting and inference version in the extraction
+  records. Inferred categories and the reuse marker commit together. Older results without
+  the marker are refreshed once. Manual assignments, clears and file-name categories take priority.
+- The indexing worker handles duplicate maintenance after cancellation with committed changes.
+  Unchanged scans skip rebuilds unless a repair is pending. Folder removal keeps the dialog
+  open through catalog work. Both file deletion paths flush one batch plan before moving files.
+  Recovery ignores untouched paths and retains interrupted moves for explicit Undo.
+- Changing the spectrum cache requests cancellation and queues the latest destination.
+  The blocked-worker test holds the queue loader for up to one second and checks that a UI
+  timer fires before release. It does not simulate a specific decoder or force a blocked read to exit.
+- Space preflight counts all cache misses before sampling up to 128 durations. A 256-entry
+  alternating queue with a one-byte budget raised the expected warning for 128 misses.
 
-1. Start with the three P1 findings. Turn each reproduction into a regression test using
-   temporary catalogs and files. Test both deletion paths, cancellation, Undo and recovery
-   after restart. Never use real library files or exported project media as fixtures.
-2. Address the P2 findings below. For performance work compare the same inputs before and
-   after the change. Measure UI response separately from wall time. Check cancellation
-   and retry with Eco, Balanced, Performance and Custom. The scheduler assigns workers to
-   cores. No affinity setting or automatic DAW load adaptation was added.
-3. Build and run the Windows suite. Record skipped tests separately. Repeat the 300k-row
-   check, exercise real symlinks where supported and verify the host and platform cases
-   listed under verification. Keep two-stage scanning and MFT/USN in the separate backlog.
-4. Review the final diff against `v0.8.1`. Prepare version metadata and release notes only
-   during release preparation. No release has been published for this work.
+### Windows Release measurements
+
+Same local fixtures before and after the fixes. These are individual runs, not performance guarantees.
+
+| Measurement | Before | After |
+|---|---:|---:|
+| 300,000-row reconciliation, wall time | 7.66 s | 6.90 s |
+| Unchanged rescan, wall time | 225 ms | 89 ms |
+| Cache relocation call with blocked worker, UI time | 1,007 ms | <1 ms |
+| 64-file Delete key handler, paged / virtual list | 945 / 936 ms | 427 / 420 ms |
+
+The file moves and ignore updates still run in the key handler. Large selections can still
+pause the interface. A separate SQLite writer held a lock during the folder removal test.
+The UI timer fired while progress remained open and the catalog completed after lock release.
+
+The full Windows Release suite passed 1,600 cases and 347,456 assertions with zero failures.
+Nine cases skipped. Four required unavailable Reason or Ableton packs, three required permission
+to create symlinks, one required directory backdating and one required POSIX write permissions.
+
+The focused suite passed 231 cases with 3 skips. All 8 cases in the separate scale and P2
+run passed. The cancellation and retry checks cover Eco, Balanced, Performance and Custom.
+The Windows standalone, both VST3s and ReaSonicator built locally with ONNX disabled.
+The 100-page manual passed structural verification. The installers have not been published.
+
+### Remaining release checks
+
+Test native Linux bind mounts, macOS, ASIO playback and DAW interaction. Windows junction and
+drive-alias tests passed. Real symlinks require a Windows environment with permission to create
+them. Verify the installer workflow, artifacts and source commit before publication. Keep
+two-stage scanning and MFT/USN in the separate backlog.
+
+### Reproduction commands
 
 From the repository root in PowerShell, check each exit code before continuing.
 
@@ -28,12 +57,12 @@ From the repository root in PowerShell, check each exit code before continuing.
 git status -sb
 git log --oneline v0.8.1..HEAD
 cmake --build build --config Release --target SonicatorTests Sonicator --parallel 6
-& build/tests/Release/SonicatorTests.exe "[files],[delete-undo],[folder-delete],[indexing],[smart],[spectral],[scan-issues],[analysis-load],[menus]" --reporter compact
+& build/tests/Release/SonicatorTests.exe "[files],[delete-undo],[folder-delete],[remove],[indexing],[smart],[spectral],[scan-issues],[analysis-load],[menus]" --reporter compact
 & build/tests/Release/SonicatorTests.exe --reporter compact
 ```
 
 The standard suite excludes hidden scale tests. Run the scale fixture separately with
-`& build/tests/Release/SonicatorTests.exe "[.scale]" --reporter compact`.
+`& build/tests/Release/SonicatorTests.exe "[p2],[delete-scroll],[.scale]" --reporter compact`.
 
 ## P1 — Selection changes while the deletion menu is open
 
@@ -107,9 +136,9 @@ sample their sizes, and test an alternating queue at a deliberately small limit.
 
 ## Verification and release scope
 
-The standard Windows Release suite passed 1,590 tests and 346,939 assertions. Nine tests skipped
+At 28d6483 the standard Windows Release suite passed 1,590 tests and 346,939 assertions. Nine tests skipped
 because of unavailable packs, symlink permissions or filesystem semantics. Additional local probes
 used synthetic files and isolated catalogs. The probes recorded behavior and were separate from
 the normal suite. No project media were used. No new audio callback changes were identified.
 No native Linux, macOS, ASIO playback or in-host validation was performed in this review.
-CMakeLists.txt:8 still specifies 0.8.1. Update version metadata during release preparation.
+The candidate now uses 0.8.2 in CMake, the manual and installer documentation.

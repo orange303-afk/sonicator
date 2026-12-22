@@ -359,7 +359,7 @@ void IndexingService::run()
         // A cancelled or interrupted writer may have committed samples but not the
         // derived tables. Repair those globally once, even on an unchanged retry.
         const bool recovering = repo.scanMaintenancePending();
-        bool dirty = recovering;
+        bool dirty = recovering, wroteRows = false;
         bool rebuild = registerRoots || recovering || !discImages.empty();
         const auto markDirty = [&]
         {
@@ -419,7 +419,12 @@ void IndexingService::run()
             state.current.clear();
         }
         if (!cancelled && (!pending.empty() || !discImages.empty())) markDirty();
-        if (!cancelled && !pending.empty()) analyzePending(pending, rebuild ? nullptr : &affected);
+        if (!cancelled && !pending.empty())
+        {
+            analyzePending(pending, rebuild ? nullptr : &affected);
+            std::lock_guard lock(stateMutex);
+            wroteRows = state.analyzed > 0 || state.failed > unavailable;
+        }
         {
             std::lock_guard lock(stateMutex);
             state.stage = IndexingStage::Finalizing;
@@ -436,6 +441,7 @@ void IndexingService::run()
                         + juce::String(total) + ": " + name;
                 }, &issues);
             { std::lock_guard lock(stateMutex);
+              wroteRows = wroteRows || summary.imagesIndexed > 0 || summary.entries > 0;
               state.discImages = summary.imagesIndexed;
               state.discSkipped = summary.imagesSkipped;
               state.discFailed = summary.imagesFailed;
@@ -466,12 +472,13 @@ void IndexingService::run()
                             trackChange(juce::File(row->filePath), row->fileHash);
                     }
                     repo.setMissing(missingIds);
+                    wroteRows = true;
                 }
                 if (cancelled) break;
             }
             { std::lock_guard lock(stateMutex); state.finalizing = false; }
         }
-        if (!cancelled)
+        if (!cancelled && dirty)
         {
             { std::lock_guard lock(stateMutex); state.message = "Updating duplicate groups"; }
             if (rebuild || affected.size() > 2048)
@@ -485,7 +492,14 @@ void IndexingService::run()
                 for (const auto& hash : affected) hashes.add(hash);
                 repo.refreshDuplicateHashes(hashes);
             }
-            if (!cancelled && dirty) repo.setScanMaintenancePending(false);
+            if (!cancelled) repo.setScanMaintenancePending(false);
+        }
+        if (cancelled && wroteRows)
+        {
+            // Finish derived groups for committed rows on this worker. A cancellation
+            // during discovery has no writes and needs no maintenance.
+            repo.refreshDuplicates();
+            // Keep the durable repair flag for the next scan (including disc pruning).
         }
         std::lock_guard lock(stateMutex);
         if (cancelled) state.message = "Cancelled; completed results were saved";

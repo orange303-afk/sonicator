@@ -1794,7 +1794,7 @@ bool MainComponent::removeFolderFromLibrary(const juce::String& path)
     if (readRepo == nullptr || writeRepo == nullptr) return false;
     const auto target = canonicalFolderPath(path);
     if (target.isEmpty()) return false;
-    if (folderGenreWork.valid() || isSplitRunning() || (indexer != nullptr && indexer->progress().running)
+    if (folderDeletionWork.valid() || cleanupCatalogWork.valid() || folderGenreWork.valid() || isSplitRunning() || (indexer != nullptr && indexer->progress().running)
         || (smart != nullptr && smart->progress().running)
         || (tagging != nullptr && tagging->progress().running)
         || (autoTag != nullptr && autoTag->progress().running))
@@ -1804,69 +1804,7 @@ bool MainComponent::removeFolderFromLibrary(const juce::String& path)
     }
     try
     {
-        const auto removal = writeRepo->removeFolder(target);
-        auto favorites = appSettings.favoriteFolders;
-        bool favoritesChanged = false;
-        for (int i = favorites.size(); --i >= 0;)
-        {
-            const auto favorite = canonicalFolderPath(favorites[i]);
-            if (favorite == target || juce::File(favorite).isAChildOf(juce::File(target)))
-            { favorites.remove(i); favoritesChanged = true; }
-        }
-        if (favoritesChanged)
-        {
-            settingsStore.update([&favorites](AppSettings& saved) { saved.favoriteFolders = favorites; });
-            appSettings.favoriteFolders = favorites;
-        }
-        auto aliases = appSettings.folderAliases;
-        bool aliasesChanged = false;
-        const auto aliasKeys = aliases.getAllKeys();
-        for (int i = aliases.size(); --i >= 0;)
-        {
-            const auto aliasPath = canonicalFolderPath(aliasKeys[i]);
-            if (aliasPath != target && ! juce::File(aliasPath).isAChildOf(juce::File(target))) continue;
-            aliases.remove(i);
-            aliasesChanged = true;
-        }
-        if (aliasesChanged)
-        {
-            settingsStore.update([&aliases](AppSettings& saved) { saved.folderAliases = aliases; });
-            appSettings.folderAliases = aliases;
-            folders.setFolderAliases(aliases);
-            this->favorites.setFolderAliases(aliases);
-        }
-        if (! selectedFolder.isEmpty()
-            && (canonicalFolderPath(selectedFolder) == target
-                || juce::File(selectedFolder).isAChildOf(juce::File(target))))
-        {
-            selectedFolder.clear();
-            filter.folder.clear();
-        }
-        if (! appSettings.lastFolder.isEmpty()
-            && (canonicalFolderPath(appSettings.lastFolder) == target
-                || juce::File(appSettings.lastFolder).isAChildOf(juce::File(target))))
-        {
-            appSettings.lastFolder.clear();
-            settingsStore.update([](AppSettings& saved) { saved.lastFolder.clear(); });
-        }
-        if (! sessionSamplePath.isEmpty()
-            && (sessionSamplePath == target || juce::File(sessionSamplePath).isAChildOf(juce::File(target))))
-        {
-            selectedSampleId = 0;
-            sessionSamplePath.clear();
-            markSessionStateDirty();
-        }
-        writeRepo->refreshDuplicates();
-        reloadLibrary();
-        requestFolderTreeRefresh();
-        refreshFavorites();
-        ensureSelectedFolderVisible();
-        status.setText("Removed " + juce::String(removal.rowsRemoved) + " catalogued file(s) from " + target
-            + ". Files on disk are unchanged."
-            + (removal.wasRoot ? " The folder is no longer a library root."
-                               : juce::String())
-            + " It stays out of scanning until you add it again.",
-            juce::dontSendNotification);
+        startFolderRemoval(juce::File(target), {});
         return true;
     }
     catch (const std::exception& e)
@@ -1875,6 +1813,71 @@ bool MainComponent::removeFolderFromLibrary(const juce::String& path)
         return false;
     }
 }
+void MainComponent::applyFolderRemoval(const juce::String& target, const FolderRemoval& removal)
+{
+    auto favorites = appSettings.favoriteFolders;
+    bool favoritesChanged = false;
+    for (int i = favorites.size(); --i >= 0;)
+    {
+        const auto favorite = canonicalFolderPath(favorites[i]);
+        if (favorite == target || juce::File(favorite).isAChildOf(juce::File(target)))
+        { favorites.remove(i); favoritesChanged = true; }
+    }
+    if (favoritesChanged)
+    {
+        settingsStore.update([&favorites](AppSettings& saved) { saved.favoriteFolders = favorites; });
+        appSettings.favoriteFolders = favorites;
+    }
+    auto aliases = appSettings.folderAliases;
+    bool aliasesChanged = false;
+    const auto aliasKeys = aliases.getAllKeys();
+    for (int i = aliases.size(); --i >= 0;)
+    {
+        const auto aliasPath = canonicalFolderPath(aliasKeys[i]);
+        if (aliasPath != target && ! juce::File(aliasPath).isAChildOf(juce::File(target))) continue;
+        aliases.remove(i);
+        aliasesChanged = true;
+    }
+    if (aliasesChanged)
+    {
+        settingsStore.update([&aliases](AppSettings& saved) { saved.folderAliases = aliases; });
+        appSettings.folderAliases = aliases;
+        folders.setFolderAliases(aliases);
+        this->favorites.setFolderAliases(aliases);
+    }
+    if (! selectedFolder.isEmpty()
+        && (canonicalFolderPath(selectedFolder) == target
+            || juce::File(selectedFolder).isAChildOf(juce::File(target))))
+    {
+        selectedFolder.clear();
+        filter.folder.clear();
+    }
+    if (! appSettings.lastFolder.isEmpty()
+        && (canonicalFolderPath(appSettings.lastFolder) == target
+            || juce::File(appSettings.lastFolder).isAChildOf(juce::File(target))))
+    {
+        appSettings.lastFolder.clear();
+        settingsStore.update([](AppSettings& saved) { saved.lastFolder.clear(); });
+    }
+    if (! sessionSamplePath.isEmpty()
+        && (sessionSamplePath == target || juce::File(sessionSamplePath).isAChildOf(juce::File(target))))
+    {
+        selectedSampleId = 0;
+        sessionSamplePath.clear();
+        markSessionStateDirty();
+    }
+    reloadLibrary();
+    requestFolderTreeRefresh();
+    refreshFavorites();
+    ensureSelectedFolderVisible();
+    status.setText("Removed " + juce::String(removal.rowsRemoved) + " catalogued file(s) from " + target
+        + ". Files on disk are unchanged."
+        + (removal.wasRoot ? " The folder is no longer a library root."
+                           : juce::String())
+        + " It stays out of scanning until you add it again.",
+        juce::dontSendNotification);
+}
+
 void MainComponent::requestScan(bool reanalyzeAll)
 {
     if (embeddedUi)
@@ -3238,12 +3241,6 @@ void MainComponent::timerCallback()
     if (p.running || !smartRunning) autoMetadataStarted = false;
     if (wasRunning && ! p.running)
     {
-        // A cancelled scan can still have written complete rows; keep derived groups truthful.
-        if (p.cancelled)
-        {
-            try { writeRepo->refreshDuplicates(); }
-            catch (const std::exception& e) { status.setText(juce::String::fromUTF8(e.what()),juce::dontSendNotification); }
-        }
         reloadLibrary(); requestFolderTreeRefresh(); refreshFavorites();
         // New or changed audio invalidates its smart result; rebuild metadata in the background.
         if (!retryingIndex && !fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running)

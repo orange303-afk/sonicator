@@ -1,3 +1,4 @@
+#include "core/settings/AppSettings.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <thread>
@@ -563,4 +564,71 @@ TEST_CASE("Stall warnings follow individual workers, not queue throughput", "[sc
     }
     CHECK(issues.stalled(false, fresh, 500000).isEmpty());
     CHECK(issues.count() == 0);
+}
+
+TEST_CASE("Cancelled repair scans maintain committed duplicate groups and can retry", "[indexing][analysis-load][p2]")
+{
+    using Load = AppSettings::Load;
+    for (auto load : { Load::Eco, Load::Balanced, Load::Performance, Load::Custom })
+    {
+        CAPTURE((int)load);
+        TestDirectory t;
+        Database db(t.dir.getChildFile("catalog.sqlite"));
+        SampleRepository repo(db);
+        repo.createTables();
+        repo.setScanMaintenancePending(true);
+        const auto file = t.wave("audio/tone.wav");
+        const auto folder = file.getParentDirectory();
+        for (int i = 0; i < 63; ++i)
+            REQUIRE(file.copyFileTo(folder.getChildFile(juce::String(i) + ".wav")));
+        AppSettings settings;
+        settings.analysisLoad = load;
+        settings.customWorkers = 3;
+        IndexingService index(repo);
+        index.setWorkerLimit(settings.analysisWorkers());
+        REQUIRE(index.startSubtree(folder.getFullPathName()));
+        const auto start = juce::Time::getMillisecondCounter();
+        while (index.progress().analyzed < 2 && index.progress().running
+               && juce::Time::getMillisecondCounter() - start < 10000) juce::Thread::sleep(1);
+        index.cancel();
+        REQUIRE(index.waitUntilFinished(20000));
+        REQUIRE(index.progress().cancelled);
+        const auto rows = repo.page();
+        REQUIRE(rows.size() >= 2);
+        REQUIRE(repo.duplicateInfo(rows.front().id).has_value());
+        CHECK(repo.duplicateInfo(rows.front().id)->groupSize == repo.count());
+        REQUIRE(index.startSubtree(folder.getFullPathName()));
+        REQUIRE(index.waitUntilFinished(20000));
+        CHECK(repo.count() == 64);
+        CHECK_FALSE(repo.scanMaintenancePending());
+        CHECK(repo.duplicateInfo(rows.front().id)->groupSize == 64);
+    }
+}
+
+TEST_CASE("An unchanged root scan leaves duplicate groups untouched", "[indexing][p2]")
+{
+    TestDirectory t;
+    const auto source = t.wave("audio/one.wav");
+    REQUIRE(source.copyFileTo(source.getSiblingFile("two.wav")));
+    const auto catalog = t.dir.getChildFile("catalog.sqlite");
+    Database db(catalog);
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    const juce::StringArray roots { source.getParentDirectory().getFullPathName() };
+    REQUIRE(index.start(roots));
+    REQUIRE(index.waitUntilFinished(15000));
+    REQUIRE_FALSE(repo.scanMaintenancePending());
+    const auto id = repo.findByPath(source.getFullPathName())->id;
+    REQUIRE(repo.duplicateInfo(id).has_value());
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(catalog.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> connection(raw, sqlite3_close);
+    REQUIRE(sqlite3_exec(raw, "CREATE TRIGGER forbid_rebuild BEFORE DELETE ON duplicates "
+        "BEGIN SELECT RAISE(ABORT,'unexpected duplicate refresh'); END", nullptr, nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(index.start(roots));
+    REQUIRE(index.waitUntilFinished(15000));
+    CHECK_FALSE(index.progress().fatalError);
+    CHECK(index.progress().skipped == 2);
+    CHECK(repo.duplicateInfo(id)->groupSize == 2);
 }

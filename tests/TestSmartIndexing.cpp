@@ -1,3 +1,4 @@
+#include "core/settings/AppSettings.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/interfaces/catch_interfaces_config.hpp>
@@ -579,27 +580,71 @@ TEST_CASE("Parallel incremental analysis pauses publication and drains all batch
 
 TEST_CASE("Metadata retry leaves previously successful revisions alone", "[smart][scan-issues]")
 {
+    using Load = AppSettings::Load;
+    for (auto load : { Load::Eco, Load::Balanced, Load::Performance, Load::Custom })
+    {
+        CAPTURE((int)load);
+        TestDirectory t;
+        Database db(t.dir.getChildFile("retry.sqlite"));
+        SampleRepository repo(db);
+        repo.createTables();
+        const auto good = repo.upsert(recordFor(t.wave("ok.wav")));
+        const auto file = t.wave("restore.wav");
+        const auto missing = repo.upsert(recordFor(file));
+        REQUIRE(file.deleteFile());
+        SmartAnalysisService smart(repo);
+        AppSettings settings;
+        settings.analysisLoad = load;
+        settings.customWorkers = 3;
+        smart.setWorkerLimit(settings.analysisWorkers());
+        REQUIRE(smart.startSelected({good, missing}));
+        REQUIRE(smart.waitUntilFinished(30000));
+        REQUIRE(smart.issues.count() == 1);
+        CHECK(smart.issues.list().front().path == file.getFullPathName());
+        REQUIRE(repo.smartRevision(good) == 1);
+        t.wave("restore.wav");
+        REQUIRE(smart.retryFailed());
+        REQUIRE(smart.waitUntilFinished(30000));
+        CHECK(smart.progress().processed == 1);
+        CHECK(smart.progress().failed == 0);
+        CHECK(repo.smartRevision(good) == 1);
+        CHECK(repo.smartRevision(missing) == 1);
+        CHECK(smart.issues.count() == 0);
+        CHECK_FALSE(smart.retryFailed());
+    }
+}
+
+TEST_CASE("Folder resume accounts for Sound Design and preserves overrides", "[smart][resume][p2]")
+{
     TestDirectory t;
-    Database db(t.dir.getChildFile("retry.sqlite"));
+    Database db(t.dir.getChildFile("catalog.sqlite"));
     SampleRepository repo(db);
     repo.createTables();
-    const auto good = repo.upsert(recordFor(t.wave("ok.wav")));
-    const auto file = t.wave("restore.wav");
-    const auto missing = repo.upsert(recordFor(file));
-    REQUIRE(file.deleteFile());
+    const auto file = t.wave("Footsteps/Concrete/walk_03.wav");
+    SampleRecord row;
+    row.filePath = file.getFullPathName();
+    row.fileName = file.getFileName();
+    row.format = "WAV";
+    const auto id = repo.upsert(row);
     SmartAnalysisService smart(repo);
-    REQUIRE(smart.startSelected({good, missing}));
-    REQUIRE(smart.waitUntilFinished(30000));
-    REQUIRE(smart.issues.count() == 1);
-    CHECK(smart.issues.list().front().path == file.getFullPathName());
-    REQUIRE(repo.smartRevision(good) == 1);
-    t.wave("restore.wav");
-    REQUIRE(smart.retryFailed());
-    REQUIRE(smart.waitUntilFinished(30000));
+    const auto resume = [&]
+    {
+        REQUIRE(smart.startFolder(t.dir.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+        REQUIRE(smart.waitUntilFinished(10000));
+        REQUIRE(smart.progress().failed == 0);
+    };
+    resume();
+    REQUIRE(repo.ucsCategory(id).isEmpty());
+    smart.setCategoryInference(true);
+    resume();
     CHECK(smart.progress().processed == 1);
-    CHECK(smart.progress().failed == 0);
-    CHECK(repo.smartRevision(good) == 1);
-    CHECK(repo.smartRevision(missing) == 1);
-    CHECK(smart.issues.count() == 0);
-    CHECK_FALSE(smart.retryFailed());
+    CHECK(repo.ucsCategory(id) == "FEETHmn");
+    resume();
+    CHECK(smart.progress().reused == 1);
+    repo.setUcsCategoryPairs({ { id, "ANMLDog" } }, SampleRepository::UcsSource::manual);
+    smart.setCategoryInference(false);
+    resume();
+    smart.setCategoryInference(true);
+    resume();
+    CHECK(repo.ucsCategory(id) == "ANMLDog");
 }

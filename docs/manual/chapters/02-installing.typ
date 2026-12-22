@@ -19,11 +19,11 @@ at the release tag. The GitHub Actions installer run also records the source com
   header: ("Artifact", "Platform", "Contents"),
   widths: (2.2fr, 1fr, 2.2fr),
   rows: (
-    ("`SONICATOR-0.8.1-macOS-universal.pkg`", "macOS 11 or newer", "Application, browser VST3/AU, optional Play VST3/AU and ReaSonicator"),
-    ("`SONICATOR-0.8.1-macOS-x86_64-10.15.pkg`", "macOS 10.15, Intel only", "Application, browser VST3/AU, optional Play VST3/AU and ReaSonicator, without ONNX Runtime"),
-    ("`SONICATOR-0.8.1-Windows-x64.msi`", "Windows 10 or newer, 64-bit", "Application, browser VST3, optional Play VST3 and ReaSonicator"),
-    ("`SONICATOR-0.8.1-Linux-amd64.deb`", "Ubuntu 22.04+, Debian 12+", "Application only; in development"),
-    ("`SONICATOR-0.8.1-Linux-x86_64.AppImage`", "Other 64-bit Linux", "Application only; in development"),
+    ("`SONICATOR-0.8.2-macOS-universal.pkg`", "macOS 11 or newer", "Application, browser VST3/AU, optional Play VST3/AU and ReaSonicator"),
+    ("`SONICATOR-0.8.2-macOS-x86_64-10.15.pkg`", "macOS 10.15, Intel only", "Application, browser VST3/AU, optional Play VST3/AU and ReaSonicator, without ONNX Runtime"),
+    ("`SONICATOR-0.8.2-Windows-x64.msi`", "Windows 10 or newer, 64-bit", "Application, browser VST3, optional Play VST3 and ReaSonicator"),
+    ("`SONICATOR-0.8.2-Linux-amd64.deb`", "Ubuntu 22.04+, Debian 12+", "Application only; in development"),
+    ("`SONICATOR-0.8.2-Linux-x86_64.AppImage`", "Other 64-bit Linux", "Application only; in development"),
   ),
 )
 
@@ -35,9 +35,9 @@ To check a download, compare its checksum with the matching `.sha256` file in th
 workflow artifacts:
 
 ```sh
-shasum -a 256 SONICATOR-0.8.1-macOS-universal.pkg     # macOS 11+
-shasum -a 256 SONICATOR-0.8.1-macOS-x86_64-10.15.pkg  # macOS 10.15, Intel
-certutil -hashfile SONICATOR-0.8.1-Windows-x64.msi SHA256   # Windows
+shasum -a 256 SONICATOR-0.8.2-macOS-universal.pkg     # macOS 11+
+shasum -a 256 SONICATOR-0.8.2-macOS-x86_64-10.15.pkg  # macOS 10.15, Intel
+certutil -hashfile SONICATOR-0.8.2-Windows-x64.msi SHA256   # Windows
 ```
 
 The packages are unsigned. The macOS packages are also not notarised. macOS and Windows may show
@@ -92,7 +92,7 @@ executable; it does not install a system-wide redistributable.
 #section("Linux: Debian package or AppImage")
 
 On Ubuntu 22.04 or Debian 12 and newer, install the Debian package with
-`sudo apt install ./SONICATOR-0.8.1-Linux-amd64.deb`. On other compatible x86_64 distributions,
+`sudo apt install ./SONICATOR-0.8.2-Linux-amd64.deb`. On other compatible x86_64 distributions,
 mark the AppImage executable and run it from your file manager or terminal. The Linux packages
 contain the standalone browser and are offered as a preview. The catalog, settings and exports
 default to `~/.config/Sonicator/`.
