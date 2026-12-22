@@ -282,7 +282,7 @@ void SpectralAnalysisService::run(FileLoader load)
     if (nextFolder != juce::File())
     {
         folder = nextFolder;
-        nextFolder = {};
+        nextFolder = juce::File();
     }
     finished = true;
     running = false;
