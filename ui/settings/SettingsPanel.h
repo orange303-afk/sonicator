@@ -126,6 +126,8 @@ private:
     juce::ToggleButton spectrumCacheToggle { "Cache spectrograms" };
     juce::TextButton clearSpectrumCache { "Clear cache" };
     // The spectra cache is bulk data; its location is the user's choice, not the system disk's.
+    juce::Label loadKey;
+    juce::ComboBox analysisLoad, customWorkers;
     juce::ComboBox cacheLimit;
     juce::ToggleButton autoReports;
     juce::Label spectraKey, spectraLabel, spectrumCacheNote;

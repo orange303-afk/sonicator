@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "core/spectral/SpectralAnalysisService.h"
 #include "TestHelpers.h"
+#include "core/database/SampleRepository.h"
 
 using namespace sonicator;
 
@@ -66,6 +67,64 @@ TEST_CASE("A file that cannot be read counts as failed, not as cached", "[spectr
     CHECK_FALSE(spectrumCacheIsFresh(missing));
     CHECK(spectrumCacheIsFresh(missing, newCache));
     CHECK_FALSE(service.retryFailed());
+}
+
+TEST_CASE("Spectral space preflight waits for a decision and skips fresh cache hits", "[spectral][analysis-load]")
+{
+    TestDirectory t;
+    CacheFolderScope scope(t.dir.getChildFile("cache"));
+    const auto file = t.wave("kick.wav");
+    const auto catalog = t.dir.getChildFile("catalog.sqlite");
+    Database db(catalog);
+    SampleRepository repo(db);
+    repo.createTables();
+    SampleRecord row;
+    row.filePath = file.getFullPathName();
+    row.duration = 0.5;
+    repo.upsert(row);
+    SpectralAnalysisService service;
+    service.configure(1, catalog, 1024);
+    service.start({file});
+    std::shared_ptr<SpectralAnalysisService::SpaceWarning> prompt;
+    REQUIRE(pumpUntil([&] { if (!prompt) prompt = service.takeWarning(); return prompt != nullptr; }));
+    CHECK(prompt->estimate == 524288);
+    CHECK(prompt->exceedsLimit());
+    CHECK_FALSE(service.takeWarning());
+    CHECK_FALSE(spectrumCacheIsFresh(file));
+    SECTION("cancel from the progress bar") { service.cancel(); }
+    SECTION("decline") { prompt->answer(false); }
+    SECTION("continue and then retry the warm cache")
+    {
+        prompt->answer(true);
+        REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+        REQUIRE(spectrumCacheIsFresh(file));
+        service.start({file});
+        REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+        CHECK(service.progress().skipped == 1);
+        CHECK_FALSE(service.takeWarning());
+        return;
+    }
+    REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+    CHECK(service.progress().cancelled);
+    CHECK_FALSE(spectrumCacheIsFresh(file));
+}
+
+TEST_CASE("Disk shortage and cache eviction are independent", "[spectral][analysis-load]")
+{
+    SpectralAnalysisService::SpaceWarning warning;
+    warning.estimate = 100;
+    warning.limit = 200;
+    warning.free = 99;
+    CHECK(warning.exceedsDisk());
+    CHECK_FALSE(warning.exceedsLimit());
+    warning.free = 100;
+    warning.used = 100;
+    CHECK_FALSE(warning.exceedsDisk());
+    CHECK_FALSE(warning.exceedsLimit());
+    warning.used = 101;
+    CHECK(warning.exceedsLimit());
+    warning.free = -1;
+    CHECK_FALSE(warning.exceedsDisk());
 }
 
 TEST_CASE("Spectral queue cancellation and loader failures are distinct", "[spectral][scan]")

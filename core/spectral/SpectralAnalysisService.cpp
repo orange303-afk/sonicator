@@ -1,15 +1,13 @@
 #include "SpectralAnalysisService.h"
 #include "OverviewParams.h"
 #include "core/audio/SonicatorFormats.h"
+#include "core/database/SampleRepository.h"
 #include <algorithm>
 
 namespace sonicator
 {
 namespace
 {
-// Two workers keep a large selection moving without turning the machine into a space heater.
-constexpr int workerCount = 2;
-
 SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& cancel, ScanIssues::Watch& watch)
 {
     juce::AudioFormatManager formats;
@@ -104,9 +102,69 @@ void SpectralAnalysisService::startLoading(FileLoader load)
     }
 }
 
+void SpectralAnalysisService::configure(int workers, const juce::File& catalog, juce::int64 limitBytes)
+{
+    if (running.load()) return;
+    workerCount = juce::jlimit(1, 8, workers);
+    catalogFile = catalog;
+    limit = limitBytes;
+}
+
+std::shared_ptr<SpectralAnalysisService::SpaceWarning> SpectralAnalysisService::takeWarning()
+{
+    std::lock_guard lock(mutex);
+    if (!waiting || notified || cancelling.load()) return {};
+    notified = true;
+    return waiting;
+}
+
+bool SpectralAnalysisService::checkSpace(const std::vector<juce::File>& files)
+{
+    if (limit <= 0 || files.empty()) return true;
+    auto warning = std::make_shared<SpaceWarning>();
+    warning->limit = limit;
+    // Bound startup I/O on very large libraries. Sample across the whole queue,
+    // using catalog durations so preflight never opens an audio decoder.
+    const size_t count = std::min<size_t>(128, files.size());
+    Database db(catalogFile, Database::AccessMode::readOnly);
+    SampleRepository repo(db);
+    juce::int64 bytes = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (cancelling.load()) return false;
+        const auto& file = files[i * files.size() / count];
+        if (spectrumCacheIsFresh(file, folder)) continue;
+        const auto row = repo.findByPath(file.getFullPathName());
+        const auto params = overviewParams(row && row->duration > 0 ? row->duration : 5.0);
+        // Allow two bytes per cell for the compressed grid and PNG together.
+        bytes += 2LL * params.columns * params.rows;
+    }
+    if (!bytes) return true;
+    warning->estimate = (juce::int64)((double)bytes * files.size() / count);
+    warning->used = spectrumCacheBytes(folder);
+    auto volume = folder;
+    while (!volume.exists() && volume != volume.getParentDirectory()) volume = volume.getParentDirectory();
+    warning->free = volume.getBytesFreeOnVolume();
+    if (!warning->exceedsLimit() && !warning->exceedsDisk()) return true;
+    {
+        std::lock_guard lock(mutex);
+        if (cancelling.load()) return false;
+        waiting = warning;
+        notified = false;
+        lastSummary.clock.pause(true);
+    }
+    warning->answered.wait();
+    std::lock_guard lock(mutex);
+    waiting.reset();
+    lastSummary.clock.pause(false);
+    return warning->proceed.load() && !cancelling.load();
+}
+
 void SpectralAnalysisService::cancel()
 {
     cancelling = true;
+    std::lock_guard lock(mutex);
+    if (waiting) waiting->answer(false);
 }
 
 SpectralAnalysisService::Progress SpectralAnalysisService::progress() const
@@ -141,6 +199,7 @@ void SpectralAnalysisService::run(FileLoader load)
     {
         const auto files = load([this] { return cancelling.load(); });
         total = (int)files.size();
+        if (!checkSpace(files)) cancelling = true;
         std::atomic<size_t> next { 0 };
         const auto work = [this, &files, &next]
         {

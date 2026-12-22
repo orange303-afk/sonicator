@@ -39,6 +39,7 @@ public:
     bool retryFailed();
     explicit IndexingService(SampleRepository& r) : Thread("Library indexing"), repo(r) {}
     ~IndexingService();
+    void setWorkerLimit(int n) { workerLimit = juce::jlimit(1, 8, n); }
     bool start(const juce::StringArray& roots, bool force = false);
     // Discovers the registered folders but analyzes only paths that are not in the catalog yet.
     // Known files are left untouched, including changed, failed and older-version records.
@@ -57,6 +58,8 @@ public:
     IndexingProgress progress() const;
     bool waitUntilFinished(int timeoutMs) { return waitForThreadToExit(timeoutMs); }
 private:
+    std::atomic<int> workerLimit { 4 };
+    int scanWorkers = 4;
     SampleRepository& repo;
     juce::StringArray folders;
     bool forceAnalysis = false;

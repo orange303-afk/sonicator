@@ -2303,10 +2303,17 @@ void MainComponent::pollFullScan()
     jobs.pollPipeline();
 }
 
+void MainComponent::configureSpectralAnalysis()
+{
+    if (!spectralAnalysis) spectralAnalysis = std::make_unique<SpectralAnalysisService>();
+    spectralAnalysis->configure(appSettings.analysisWorkers(), dbPath,
+                                appSettings.spectraLimitGB * 1024LL * 1024 * 1024);
+}
+
 bool MainComponent::startFolderSpectra(const juce::String& path)
 {
     if (embeddedUi || fullScanRunning() || !readRepo || (spectralAnalysis && spectralAnalysis->isRunning())) return false;
-    if (!spectralAnalysis) spectralAnalysis = std::make_unique<SpectralAnalysisService>();
+    configureSpectralAnalysis();
     spectralAnalysis->startLoading([catalog = dbPath, path](const auto& cancel)
     {
         Database connection(catalog, Database::AccessMode::readOnly);
@@ -2321,8 +2328,7 @@ bool MainComponent::startFolderSpectra(const juce::String& path)
 void MainComponent::startSpectralAnalysis(std::vector<juce::File> files)
 {
     if (embeddedUi || fullScanRunning() || files.empty()) return;
-    if (spectralAnalysis == nullptr)
-        spectralAnalysis = std::make_unique<SpectralAnalysisService>();
+    configureSpectralAnalysis();
     if (spectralAnalysis->isRunning())
     {
         status.setText("Spectral analysis is already running.", juce::dontSendNotification);
@@ -2338,6 +2344,24 @@ void MainComponent::pollSpectralAnalysis()
     if (spectralAnalysis == nullptr) return;
     const auto now = juce::Time::getMillisecondCounter();
     SpectralAnalysisService::Progress summary;
+    if (auto warning = spectralAnalysis->takeWarning())
+    {
+        juce::String message;
+        message << "Estimated new spectra: " << juce::File::descriptionOfSizeInBytes(warning->estimate)
+                << "\nCache used: " << juce::File::descriptionOfSizeInBytes(warning->used)
+                << " of " << juce::File::descriptionOfSizeInBytes(warning->limit);
+        if (warning->free >= 0)
+            message << "\nFree disk space: " << juce::File::descriptionOfSizeInBytes(warning->free);
+        if (warning->exceedsDisk())
+            message << "\n\nThe drive may run out of space. Some spectra may fail to save.";
+        if (warning->exceedsLimit())
+            message << "\n\nThe cache may discard older spectra to stay within its limit.";
+        message << "\n\nChange the cache folder or limit in Settings > General > Library, or continue now.";
+        juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
+            "Spectral analysis: low space", message, "Continue", "Cancel", this,
+            juce::ModalCallbackFunction::create([warning](int choice) { warning->answer(choice != 0); }));
+        return;
+    }
     if (spectralAnalysis->takeFinished(summary))
     {
         scanstatus::show(status, scanstatus::spectra(summary));
@@ -2452,6 +2476,7 @@ void MainComponent::retryScanIssues(int stage)
     }
     else if (stage == 2 && spectralAnalysis)
     {
+        configureSpectralAnalysis();
         started = spectralAnalysis->retryFailed();
         spectralStatusMs = 0;
     }

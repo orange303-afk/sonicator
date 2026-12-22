@@ -300,6 +300,14 @@ TEST_CASE("A scan reports its analysis workers", "[indexing][parallel]")
     REQUIRE(index.progress().analyzed == 4);
     REQUIRE(index.progress().workers == expected);
     if (std::thread::hardware_concurrency() >= 2) REQUIRE(index.progress().workers >= 2);
+    for (const int n : { 1, 2, 4, 8 })
+    {
+        index.setWorkerLimit(n);
+        REQUIRE(index.start({ t.dir.getChildFile("parallel").getFullPathName() }, true));
+        REQUIRE(index.waitUntilFinished(30000));
+        CHECK(index.progress().workers == juce::jlimit(1, n, (int)std::thread::hardware_concurrency()));
+        CHECK(index.progress().analyzed == 4);
+    }
 }
 
 TEST_CASE("Parallel analysis stores the same rows as sequential analysis", "[indexing][parallel]")

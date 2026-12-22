@@ -862,6 +862,7 @@ bool SmartAnalysisService::refreshSample(int64_t sampleId)
 }
 void SmartAnalysisService::run()
 {
+    const int workerCount = workerLimit.load();
     const auto catalogPath = repo.catalogPath();
     std::unique_lock finalDrain(queueMutex, std::defer_lock);
     try

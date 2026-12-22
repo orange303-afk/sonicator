@@ -15,6 +15,18 @@ namespace sonicator
 class SpectralAnalysisService
 {
 public:
+    struct SpaceWarning
+    {
+        juce::int64 estimate = 0, used = 0, limit = 0, free = -1;
+        bool exceedsLimit() const { return estimate > 0 && estimate + used > limit; }
+        bool exceedsDisk() const { return free >= 0 && estimate > free; }
+        juce::WaitableEvent answered;
+        std::atomic<bool> proceed { false };
+        void answer(bool yes) { proceed = yes; answered.signal(); }
+    };
+    // Configure only while idle. Standalone callers poll for a decision before decoding.
+    void configure(int workers, const juce::File& catalog, juce::int64 limitBytes);
+    std::shared_ptr<SpaceWarning> takeWarning();
     ScanIssues issues;
     bool retryFailed();
     struct Progress
@@ -43,6 +55,12 @@ public:
 
 private:
     void run(FileLoader);
+    bool checkSpace(const std::vector<juce::File>&);
+    int workerCount = 2;
+    juce::File catalogFile;
+    juce::int64 limit = 0;
+    std::shared_ptr<SpaceWarning> waiting;
+    bool notified = false;
     juce::File folder;
     std::thread worker;
     std::atomic<bool> running { false }, cancelling { false }, fatalError { false };

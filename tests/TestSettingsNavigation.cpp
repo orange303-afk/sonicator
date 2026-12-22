@@ -286,6 +286,37 @@ TEST_CASE("About shows the running version and offers an update check", "[settin
     REQUIRE(versionShown->getBounds().getRight() <= panel.getWidth());
 }
 
+TEST_CASE("Analysis presets display the effective count and remember Custom", "[settings][analysis-load]")
+{
+    AppSettings changed;
+    SettingsPanel panel({}, juce::File("/tmp/catalog.sqlite"), false);
+    panel.onSettingsChanged = [&](AppSettings next) { changed = next; };
+    panel.setSize(720, 560);
+    auto* mode = dynamic_cast<juce::ComboBox*>(findDescendantWithID(panel, "settingsAnalysisLoad"));
+    auto* threads = dynamic_cast<juce::ComboBox*>(findDescendantWithID(panel, "settingsCustomWorkers"));
+    REQUIRE(mode);
+    REQUIRE(threads);
+    CHECK(mode->getText() == "Balanced");
+    CHECK_FALSE(threads->isEnabled());
+    CHECK(threads->getSelectedId() == 2);
+    CHECK(mode->getWidth() >= 120);
+    CHECK_FALSE(mode->getBounds().intersects(threads->getBounds()));
+    mode->setSelectedId(1, juce::sendNotificationSync);
+    CHECK(changed.analysisWorkers() == 1);
+    mode->setSelectedId(4, juce::sendNotificationSync);
+    REQUIRE(threads->isEnabled());
+    threads->setSelectedId(8, juce::sendNotificationSync);
+    CHECK(changed.analysisWorkers() == 8);
+    mode->setSelectedId(3, juce::sendNotificationSync);
+    CHECK(changed.analysisWorkers() == 4);
+    CHECK(threads->getSelectedId() == 4);
+    mode->setSelectedId(4, juce::sendNotificationSync);
+    CHECK(threads->getSelectedId() == 8);
+    panel.setPluginMode(true);
+    CHECK_FALSE(mode->isVisible());
+    CHECK_FALSE(threads->isVisible());
+}
+
 TEST_CASE("Cache limit and crash consent are standalone settings", "[settings][navigation]")
 {
     AppSettings changed;

@@ -219,6 +219,37 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
         pruneSpectrumCache(defaultSpectrumCacheFolder(), 0, 0);
         refreshSpectrumCacheNote();
     };
+    generalContent.addAndMakeVisible(loadKey);
+    generalContent.addAndMakeVisible(analysisLoad);
+    generalContent.addAndMakeVisible(customWorkers);
+    loadKey.setText("Analysis load", juce::dontSendNotification);
+    loadKey.setFont(studio::controlFont());
+    analysisLoad.setComponentID("settingsAnalysisLoad");
+    customWorkers.setComponentID("settingsCustomWorkers");
+    analysisLoad.setTooltip("Thread limit for the next indexing, metadata or spectral analysis job");
+    customWorkers.setTooltip("Maximum number of worker threads per analysis job");
+    analysisLoad.addItemList({"Eco", "Balanced", "Performance", "Custom"}, 1);
+    analysisLoad.setSelectedId((int)initial.analysisLoad, juce::dontSendNotification);
+    for (int n = 1; n <= 8; ++n)
+        customWorkers.addItem(juce::String(n) + (n == 1 ? " thread" : " threads"), n);
+    const auto refreshWorkers = [this]
+    {
+        customWorkers.setEnabled(current.analysisLoad == AppSettings::Load::Custom);
+        customWorkers.setSelectedId(current.analysisWorkers(), juce::dontSendNotification);
+    };
+    refreshWorkers();
+    analysisLoad.onChange = [this, refreshWorkers]
+    {
+        current.analysisLoad = static_cast<AppSettings::Load>(analysisLoad.getSelectedId());
+        refreshWorkers();
+        notifySettings();
+    };
+    customWorkers.onChange = [this]
+    {
+        if (current.analysisLoad != AppSettings::Load::Custom) return;
+        current.customWorkers = customWorkers.getSelectedId();
+        notifySettings();
+    };
     generalContent.addAndMakeVisible(cacheLimit);
     cacheLimit.setComponentID("settingsSpectraLimit");
     cacheLimit.setTooltip("Maximum disk space. Least recently viewed spectra are removed first.");
@@ -625,6 +656,9 @@ void SettingsPanel::updateSectionVisibility()
 
     // Plugin mode hides the controls the host owns, not the whole General page.
     const bool showLibrary = !pluginMode;
+    loadKey.setVisible(showLibrary);
+    analysisLoad.setVisible(showLibrary);
+    customWorkers.setVisible(showLibrary);
     cacheLimit.setVisible(showLibrary);
     autoReports.setVisible(showLibrary);
     for (auto* c : std::array<juce::Component*, 21> {
@@ -715,6 +749,7 @@ void SettingsPanel::lookAndFeelChanged()
     scaleLabel.setColour(juce::Label::textColourId, theme::text);
     languageLabel.setColour(juce::Label::textColourId, theme::text);
     databaseKey.setColour(juce::Label::textColourId, theme::text);
+    loadKey.setColour(juce::Label::textColourId, theme::text);
     languageNote.setColour(juce::Label::textColourId, theme::muted);
     libraryNote.setColour(juce::Label::textColourId, theme::muted);
     workspaceNote.setColour(juce::Label::textColourId, theme::muted);
@@ -1016,6 +1051,13 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
         });
         note(libraryNote, studio::spacingTight);
         if (databaseStatus.getText().isNotEmpty()) note(databaseStatus, studio::spacingUnit);
+        add(studio::controlHeight, studio::spacing, [this](juce::Rectangle<int> area)
+        {
+            loadKey.setBounds(area.removeFromLeft(labelColumn));
+            customWorkers.setBounds(area.removeFromRight(116));
+            area.removeFromRight(studio::spacingTight);
+            analysisLoad.setBounds(area);
+        });
         add(studio::controlHeight, studio::spacing, [this](juce::Rectangle<int> area)
         {
             auto right = area.withTrimmedLeft(labelColumn);

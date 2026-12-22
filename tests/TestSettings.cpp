@@ -272,6 +272,20 @@ TEST_CASE("Extract defaults persist", "[settings][extract]")
     REQUIRE(loaded.extractOutputFolder == "/tmp/extract-out");
 }
 
+TEST_CASE("Analysis load persists and rejects invalid settings", "[settings][analysis-load]")
+{
+    TestDirectory t;
+    const auto path = t.dir.getChildFile("settings.json");
+    SettingsStore store(path);
+    REQUIRE(store.load().analysisWorkers() == 2);
+    store.update([](AppSettings& s) { s.analysisLoad = AppSettings::Load::Custom; s.customWorkers = 7; });
+    CHECK(store.load().analysisWorkers() == 7);
+    REQUIRE(path.replaceWithText(R"({"analysisLoad":4,"customWorkers":999})"));
+    CHECK(store.load().analysisWorkers() == 3);
+    REQUIRE(path.replaceWithText(R"({"analysisLoad":99,"customWorkers":8})"));
+    CHECK(store.load().analysisWorkers() == 2);
+}
+
 TEST_CASE("The spectra cache folder persists and defaults to empty", "[settings][spectra]")
 {
     TestDirectory t; SettingsStore store(t.dir.getChildFile("settings.json"));

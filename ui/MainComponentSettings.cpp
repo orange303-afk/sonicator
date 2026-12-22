@@ -578,6 +578,13 @@ void MainComponent::applySettings(const AppSettings& next)
     motion::apply(appSettings.reduceMotion);
     if (cloudPanel != nullptr) cloudPanel->setMotionEnabled(! appSettings.reduceMotion);
     if (!embeddedUi) appSettings.automaticCrashReports = next.automaticCrashReports;
+    if (!embeddedUi)
+    {
+        appSettings.analysisLoad = next.analysisLoad;
+        appSettings.customWorkers = next.customWorkers;
+        if (indexer) indexer->setWorkerLimit(next.analysisWorkers());
+        if (smart) smart->setWorkerLimit(next.analysisWorkers());
+    }
     const bool cacheChanged = appSettings.spectraLimitGB != next.spectraLimitGB
                            || appSettings.spectraFolder != next.spectraFolder;
     appSettings.spectraLimitGB = next.spectraLimitGB;
@@ -633,6 +640,8 @@ void MainComponent::applySettings(const AppSettings& next)
             {
                 saved.automaticCrashReports = appSettings.automaticCrashReports;
                 saved.confirmPermanentDeletion = appSettings.confirmPermanentDeletion;
+                saved.analysisLoad = appSettings.analysisLoad;
+                saved.customWorkers = appSettings.customWorkers;
                 saved.spectraLimitGB = appSettings.spectraLimitGB;
             }
             saved.spectralCache = appSettings.spectralCache;
@@ -980,7 +989,8 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         catalogSyncStop = false;
     }
     indexer = std::make_unique<IndexingService>(*writeRepo);
-    smart = std::make_unique<SmartAnalysisService>(*writeRepo);
+    indexer->setWorkerLimit(appSettings.analysisWorkers());
+    smart = std::make_unique<SmartAnalysisService>(*writeRepo, appSettings.analysisWorkers());
         smart->setCategoryInference(appSettings.soundDesignEnabled);
     tagging = std::make_unique<TaggingService>(*writeRepo);
     tagging->onTagsChanged = [safe = juce::Component::SafePointer<MainComponent>(this)](std::vector<int64_t> ids)

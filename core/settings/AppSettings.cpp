@@ -201,6 +201,12 @@ AppSettings SettingsStore::load() const
     settings.spectrumView = readBool("spectrumView", settings.spectrumView);
     settings.spectrumLogScale = readBool("spectrumLogScale", settings.spectrumLogScale);
     settings.spectralCache = readBool("spectralCache", settings.spectralCache);
+    const auto mode = object->getProperty("analysisLoad");
+    const auto workers = object->getProperty("customWorkers");
+    if (mode.isInt() && (int)mode >= 1 && (int)mode <= 4)
+        settings.analysisLoad = static_cast<AppSettings::Load>((int)mode);
+    if (workers.isInt() && (int)workers >= 1 && (int)workers <= 8)
+        settings.customWorkers = (int)workers;
     const auto limit = object->getProperty("spectraLimitGB");
     if (limit.isInt() && (int)limit >= 1 && (int)limit <= 4096)
         settings.spectraLimitGB = (int)limit;
@@ -301,6 +307,8 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("spectrumView", settings.spectrumView);
     object->setProperty("spectrumLogScale", settings.spectrumLogScale);
     object->setProperty("spectralCache", settings.spectralCache);
+    object->setProperty("analysisLoad", (int)settings.analysisLoad);
+    object->setProperty("customWorkers", settings.customWorkers);
     object->setProperty("spectraLimitGB", settings.spectraLimitGB);
     object->setProperty("automaticCrashReports", settings.automaticCrashReports);
     object->setProperty("spectraFolder", settings.spectraFolder);

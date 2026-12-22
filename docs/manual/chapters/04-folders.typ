@@ -43,6 +43,16 @@ Hover over the status for the current file and full counts. The summary distingu
 changed files, skipped indexing work, analyzed and reused metadata, and errors. Spectral analysis
 shows newly built and cached spectrograms separately.
 
+In *Settings → General → Library*, choose *Analysis load*. Eco uses one worker, Balanced
+uses two by default, Performance uses four, and Custom lets you choose one to eight.
+The limit applies to each new indexing, metadata or spectral analysis job. Choose Eco to
+leave more CPU time for your DAW. A running job keeps its current setting.
+
+Before batch *Spectral analysis*, SONICATOR estimates the space needed for new spectra
+from up to 128 files. Actual sizes depend on compression. If the estimate exceeds the
+remaining cache allowance or free disk space, choose *Cancel* to change the folder or
+limit, or *Continue* to proceed. Older spectra may be evicted when the cache fills.
+
 Open *Issues* beside Pause to see the file, path, stage and reason for each failure. Hover
 over a row to read long paths. After fixing the source or cache folder, choose *Retry indexing*,
 *Retry metadata* or *Retry spectra*. Only unresolved files in that stage are retried. Successful

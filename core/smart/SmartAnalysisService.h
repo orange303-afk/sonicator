@@ -49,7 +49,8 @@ public:
     ScanIssues issues;
     bool retryFailed();
     explicit SmartAnalysisService(SampleRepository& r, int workers = 2)
-        : Thread("Smart analysis"), repo(r), workerCount(juce::jlimit(1, 4, workers)) {}
+        : Thread("Smart analysis"), repo(r), workerLimit(juce::jlimit(1, 8, workers)) {}
+    void setWorkerLimit(int n) { workerLimit = juce::jlimit(1, 8, n); }
     ~SmartAnalysisService() override;
     // Incremental pass: missing/stale/old-version results first, then fingerprint verification
     // of completed results so a changed, added or deleted sidecar is discovered at run start.
@@ -81,7 +82,7 @@ private:
     enum class Mode { Incremental, Selected, Folder, Retry };
     bool beginFolder(const juce::String&, FolderPolicy, Mode);
     SampleRepository& repo;
-    const int workerCount;
+    std::atomic<int> workerLimit;
     struct PendingSample;
     bool publishSample(PendingSample&, const juce::String& catalogPath);
     juce::String folderScope;

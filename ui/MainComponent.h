@@ -213,6 +213,7 @@ public:
     // has stopped. False when another job is running or the scan could not start.
     bool startFullScan(const juce::String& folder);
     bool fullScanRunning() const;
+    void configureSpectralAnalysis();
     bool startFolderSpectra(const juce::String&);
     // The plugin scales its component tree, never JUCE's process-wide Desktop (the DAW).
     std::function<void(float)> onInterfaceScaleChanged;

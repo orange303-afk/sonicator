@@ -124,7 +124,7 @@ bool IndexingService::checkpoint()
 }
 void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, std::set<juce::String>* affected)
 {
-    const int workerCount = juce::jlimit(1, 4,
+    const int workerCount = juce::jlimit(1, scanWorkers,
         (int) juce::jmax(1u, std::thread::hardware_concurrency()));
     { std::lock_guard lock(stateMutex); state.workers = workerCount; }
     std::deque<AnalysisOutcome> completed;
@@ -285,6 +285,7 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
 }
 void IndexingService::run()
 {
+    scanWorkers = workerLimit.load();
     try
     {
         // The crash-recovery marker belongs to a single scan writer per catalog.

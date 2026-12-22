@@ -114,6 +114,19 @@ struct AppSettings
     // disk; existing entries are not moved when the choice changes, they are simply missed once.
     juce::String spectraFolder;
     int spectraLimitGB = 10;
+    enum class Load { Eco = 1, Balanced, Performance, Custom };
+    Load analysisLoad = Load::Balanced;
+    int customWorkers = 3;
+    int analysisWorkers() const
+    {
+        switch (analysisLoad)
+        {
+            case Load::Eco: return 1;
+            case Load::Performance: return 4;
+            case Load::Custom: return juce::jlimit(1, 8, customWorkers);
+            default: return 2;
+        }
+    }
     bool automaticCrashReports = false;
     // Skips the Save / Normalize confirmation dialogs and replaces the original file directly.
     // Formats without a writer still get a copy.

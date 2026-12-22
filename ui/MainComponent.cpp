@@ -1206,6 +1206,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         if (! embeddedUi && filter.ignoreSymlinks && ! readRepo->symlinkFlagsComplete())
             startSymlinkFlagRefresh();
         indexer = std::make_unique<IndexingService>(*writeRepo);
+        indexer->setWorkerLimit(appSettings.analysisWorkers());
         // Only a real application startup may register the user's system pack folders.
         if (persistSessionState)
         {
@@ -1223,7 +1224,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             appSettings.reasonPacksAdded=saved.reasonPacksAdded;
             appSettings.abletonPacksAdded=saved.abletonPacksAdded;
         }
-        smart = std::make_unique<SmartAnalysisService>(*writeRepo);
+        smart = std::make_unique<SmartAnalysisService>(*writeRepo, appSettings.analysisWorkers());
         smart->setCategoryInference(appSettings.soundDesignEnabled);
         tagging = std::make_unique<TaggingService>(*writeRepo);
         tagging->onTagsChanged = [safe = juce::Component::SafePointer<MainComponent>(this)](std::vector<int64_t> ids)
