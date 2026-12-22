@@ -1034,3 +1034,83 @@ TEST_CASE("Delete shortcuts in the file list restore files and catalog identity"
     CHECK_FALSE(source.exists());
     app.setVisible(false);
 }
+
+TEST_CASE("Deleting from the file list keeps its scroll position", "[ui][delete-undo][delete-scroll]")
+{
+    for (const bool virtualList : { false, true })
+    {
+        DYNAMIC_SECTION((virtualList ? "All rows" : "Paged rows"))
+        {
+            TestDirectory t;
+            const auto catalog = t.dir.getChildFile("catalog.sqlite");
+            std::vector<juce::File> sources;
+            {
+                Database db(catalog);
+                SampleRepository repo(db);
+                repo.createTables();
+                for (int i = 0; i < 80; ++i)
+                {
+                    const auto source = t.wave("sample-" + juce::String(100 + i) + ".wav", 220.0, 1, 200);
+                    sources.push_back(source);
+                    SampleRecord row;
+                    row.filePath = source.getFullPathName();
+                    row.fileName = source.getFileName();
+                    row.format = "WAV";
+                    row.peakLevel = 0.5;
+                    repo.upsert(row);
+                }
+                repo.addRoot(t.dir.getFullPathName());
+            }
+
+            MainComponent app(catalog, false, {}, t.dir.getChildFile("settings.json"));
+            app.setSize(1100, 700);
+            app.addToDesktop(0);
+            app.setVisible(true);
+            app.toFront(true);
+
+            auto* pageSize = dynamic_cast<juce::ComboBox*>(findDescendantWithID(app, "pageSize"));
+            REQUIRE(pageSize != nullptr);
+            pageSize->setSelectedId(virtualList ? 1000000 : 100, juce::sendNotificationSync);
+            auto* list = dynamic_cast<FileListPanel*>(findDescendantWithID(app, "library"));
+            REQUIRE(list != nullptr);
+            juce::TableListBox* table = nullptr;
+            for (auto* child : list->getChildren())
+                if (auto* candidate = dynamic_cast<juce::TableListBox*>(child)) table = candidate;
+            REQUIRE(table != nullptr);
+            table->grabKeyboardFocus();
+            REQUIRE(pumpUntil([&] { return table->hasKeyboardFocus(true) && list->getNumRows() == 80; }, 2000));
+
+            auto& viewport = *table->getViewport();
+            const int rowHeight = table->getRowHeight();
+            const int middle = 30 * rowHeight + 5;
+            list->selectRows({ 32 });
+            viewport.setViewPosition(0, middle);
+            REQUIRE(table->keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)));
+            CHECK_FALSE(sources[32].exists());
+            CHECK(list->getNumRows() == 79);
+            CHECK(viewport.getViewPositionY() == middle);
+            REQUIRE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+            REQUIRE(sources[32].existsAsFile());
+            REQUIRE(list->getNumRows() == 80);
+
+            list->selectRows({ 29, 30, 33 });
+            viewport.setViewPosition(0, middle);
+            const juce::KeyPress permanent(juce::KeyPress::deleteKey, juce::ModifierKeys::shiftModifier, 0);
+            REQUIRE(table->keyPressed(permanent));
+            for (const auto i : { 29, 30, 33 }) CHECK_FALSE(sources[(size_t) i].exists());
+            CHECK(list->getNumRows() == 77);
+            // The first surviving visible row (originally 31) now occupies row 29.
+            CHECK(viewport.getViewPositionY() == 29 * rowHeight + 5);
+
+            list->selectRows({ 75, 76 });
+            viewport.setViewPosition(0, 77 * rowHeight);
+            const int oldBottom = viewport.getViewPositionY();
+            REQUIRE(table->keyPressed(permanent));
+            CHECK_FALSE(sources[78].exists());
+            CHECK_FALSE(sources[79].exists());
+            CHECK(list->getNumRows() == 75);
+            CHECK(viewport.getViewPositionY() == oldBottom - 2 * rowHeight);
+            app.setVisible(false);
+        }
+    }
+}

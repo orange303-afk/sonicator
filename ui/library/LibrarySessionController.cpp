@@ -67,7 +67,7 @@ void LibrarySessionController::requestAsyncQuery(SampleRepository& readRepo,
         {
             const auto token = weakGen.lock();
             if (! token || token->load(std::memory_order_acquire) != expectedLife) return;
-            if (result.generation != expectedQuery) return;
+            if (result.generation != expectedQuery || expectedQuery != libraryQueryGeneration) return;
             if (cb) cb(std::move(result));
         });
 }

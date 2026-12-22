@@ -1619,13 +1619,7 @@ void MainComponent::performDeleteFromDisk(std::vector<SampleRecord> records)
     const auto count = (int)batch.files.size();
     if (batch.files.empty()) pendingDeletions.pop_back();
     saveDiskDeletions();
-    if (count != 0)
-    {
-        clearSampleSelection();
-        reloadLibrary();
-        requestFolderTreeRefresh();
-        refreshFavorites();
-    }
+    if (count != 0) refreshAfterDiskDeletion();
     auto message = count == 0 ? juce::String("No file was deleted")
                               : "Deleted " + juce::String(count) + " file(s). Undo is available in the file list.";
     if (!errors.isEmpty()) message << ". " << errors[0];
@@ -1680,10 +1674,7 @@ void MainComponent::permanentlyDeleteSelectedFiles()
             if (!hashes.isEmpty()) writeRepo->refreshDuplicateHashes(hashes);
         }
         catch (const std::exception& e) { errors.add("Catalog update failed: " + juce::String(e.what())); }
-        clearSampleSelection();
-        reloadLibrary();
-        requestFolderTreeRefresh();
-        refreshFavorites();
+        refreshAfterDiskDeletion();
     }
     auto message = removed.isEmpty() ? juce::String("No file was deleted")
                                     : "Permanently deleted " + juce::String(removed.size()) + " file(s)";
@@ -1691,6 +1682,16 @@ void MainComponent::permanentlyDeleteSelectedFiles()
     if (!errors.isEmpty()) message << ". " << errors[0];
     status.setText(message, juce::dontSendNotification);
     status.setTooltip(errors.isEmpty() ? message : errors.joinIntoString("\n"));
+}
+
+void MainComponent::refreshAfterDiskDeletion()
+{
+    const auto position = library.captureScrollPosition();
+    clearSampleSelection();
+    reloadLibrary();
+    library.restoreScrollPosition(position);
+    requestFolderTreeRefresh();
+    refreshFavorites();
 }
 
 void MainComponent::undoDiskDeletion()

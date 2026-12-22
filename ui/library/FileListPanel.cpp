@@ -216,6 +216,33 @@ int64_t FileListPanel::idAt(int row) const
     if (row < 0 || row >= total) return 0;
     return virtualMode ? virtualIds[(size_t) row] : visible[(size_t) row].id;
 }
+FileListPanel::ScrollPosition FileListPanel::captureScrollPosition() const
+{
+    const auto area = table.getViewport()->getViewArea();
+    const int rowHeight = table.getRowHeight();
+    const int rowCount = virtualMode ? (int) virtualIds.size() : (int) visible.size();
+    ScrollPosition position { area.getPosition(), {} };
+    for (int row = area.getY() / rowHeight; row < rowCount && row * rowHeight < area.getBottom(); ++row)
+        position.visibleIds.push_back(idAt(row));
+    return position;
+}
+void FileListPanel::restoreScrollPosition(const ScrollPosition& position)
+{
+    auto pixels = position.pixels;
+    const int rowHeight = table.getRowHeight();
+    const int rowCount = getNumRows();
+    // Keep the first surviving visible row at the top, even if rows above it were removed.
+    // JUCE clamps the original pixel position when there is no surviving visible row.
+    for (auto id : position.visibleIds)
+    {
+        int row = 0;
+        while (row < rowCount && idAt(row) != id) ++row;
+        if (row == rowCount) continue;
+        pixels.y = row * rowHeight + pixels.y % rowHeight;
+        break;
+    }
+    table.getViewport()->setViewPosition(pixels);
+}
 const SampleRecord* FileListPanel::recordAt(int row)
 {
     if (row < 0 || row >= getNumRows()) return nullptr;

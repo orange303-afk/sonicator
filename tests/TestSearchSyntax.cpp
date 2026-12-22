@@ -560,6 +560,14 @@ TEST_CASE("LibrarySessionController manages catalog lifecycle and supersedes sta
     CHECK(firstCount == 0);
     CHECK(secondCount == 1);
 
+    // A synchronous deletion refresh supersedes a query already queued for the same view.
+    bool staleArrived = false;
+    session.requestAsyncQuery(repo, false, 0, [&](LibraryQueryResult) { staleArrived = true; });
+    const auto snare = repo.query(session.filter, 10, 0).samples.front().filePath;
+    repo.removeByPaths({ snare });
+    CHECK(session.runSyncQuery(repo, false, 0).pageSamples.empty());
+    CHECK_FALSE(pumpUntil([&] { return staleArrived; }, 200));
+
     session.detachCatalog();
     CHECK_FALSE(session.hasAsyncQueryRunner());
 }

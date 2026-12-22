@@ -39,6 +39,13 @@ public:
         std::map<int64_t, juce::String> ucs;
     };
     using RowLoader = std::function<LoadedRows(const std::vector<int64_t>&)>;
+    struct ScrollPosition
+    {
+        juce::Point<int> pixels;
+        std::vector<int64_t> visibleIds;
+    };
+    ScrollPosition captureScrollPosition() const;
+    void restoreScrollPosition(const ScrollPosition&);
     // `ownerOrdered` says the rows already arrive in the requested order from the catalog query.
     // A page must then never be sorted again locally: its own order is a page, not a library.
     void setSamples(std::vector<SampleRecord>, bool ownerOrdered = false);

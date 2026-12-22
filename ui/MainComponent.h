@@ -555,6 +555,7 @@ private:
     // removes the catalog rows. Exports and container members are refused, never widened.
     void deleteFilesFromDisk(std::vector<SampleRecord> records, bool confirm = true);
     void performDeleteFromDisk(std::vector<SampleRecord> records);
+    void refreshAfterDiskDeletion();
     void permanentlyDeleteSelectedFiles();
     std::vector<SampleRecord> diskDeletionCandidates(const std::vector<SampleRecord>&) const;
     bool diskDeletionBlocked() const;
