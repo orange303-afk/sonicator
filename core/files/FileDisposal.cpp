@@ -85,12 +85,22 @@ juce::File fromNativePath(const fs::path& path)
 }
 
 #if JUCE_LINUX
+juce::StringArray mountRecords()
+{
+    juce::StringArray lines;
+    juce::File("/proc/self/mountinfo").readLines(lines);
+    // JUCE's addLines includes an empty final element for the terminating LF.
+    // Reject partial reads and leave malformed interior records for validation.
+    if (lines.isEmpty() || lines[lines.size() - 1].isNotEmpty()) return {};
+    lines.remove(lines.size() - 1);
+    return lines;
+}
+
 // A bind mount can start *inside* the protected tree. Its visible parents
 // then never include the protected directory, even after realpath().
 bool mountedBelow(const fs::path& ancestor, const fs::path& child)
 {
-    juce::StringArray lines;
-    juce::File("/proc/self/mountinfo").readLines(lines);
+    const auto lines = mountRecords();
     struct Location { juce::String device; fs::path path; size_t depth = 0; };
     Location parentLocation, childLocation;
     const auto decode = [](const juce::String& field)
@@ -324,13 +334,12 @@ DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, j
 
    #if JUCE_LINUX
     // Bind mounts can have the same device number as their parent.
-    juce::StringArray mountInfo;
-    juce::File("/proc/self/mountinfo").readLines(mountInfo);
+    const auto mountInfo = mountRecords();
     if (mountInfo.isEmpty()) return { false, "Cannot verify the folder's mount points.", folder };
     for (const auto& line : mountInfo)
     {
         const auto fields = juce::StringArray::fromTokens(line, " ", {});
-        if (fields.size() < 5) continue;
+        if (fields.size() < 5) return { false, "Cannot verify the folder's mount points.", folder };
         const juce::File mount(fields[4].replace("\\040", " ").replace("\\011", "\t")
                                       .replace("\\012", "\n").replace("\\134", "\\"));
         if (mount == folder || mount.isAChildOf(folder))
