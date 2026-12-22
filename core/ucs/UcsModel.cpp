@@ -102,6 +102,7 @@ bool AudioModel::load(const juce::String& json, juce::String* error)
         if (error) *error = "model threshold is outside 0..1";
         return false;
     }
+    std::lock_guard lock(mutex);
     mu = std::move(nextMu);
     sd = std::move(nextSd);
     labels = std::move(nextLabels);
@@ -113,13 +114,15 @@ bool AudioModel::load(const juce::String& json, juce::String* error)
 }
 juce::StringArray AudioModel::labelList() const
 {
+    std::lock_guard lock(mutex);
     juce::StringArray out;
     for (const auto& label : labels) out.add(label);
     return out;
 }
 std::optional<Prediction> AudioModel::predict(const std::vector<float>& features) const
 {
-    if (! loaded() || (int) features.size() != dims) return std::nullopt;
+    std::lock_guard lock(mutex);
+    if (labels.empty() || (int) features.size() != dims) return std::nullopt;
     Prediction best;
     for (size_t label = 0; label < labels.size(); ++label)
     {

@@ -42,7 +42,8 @@ bool categoryDismissesType(const ucs::Suggestion& category, const juce::String& 
 class SmartAnalysisService final : private juce::Thread
 {
 public:
-    explicit SmartAnalysisService(SampleRepository& r) : Thread("Smart analysis"), repo(r) {}
+    explicit SmartAnalysisService(SampleRepository& r, int workers = 2)
+        : Thread("Smart analysis"), repo(r), workerCount(juce::jlimit(1, 4, workers)) {}
     ~SmartAnalysisService() override;
     // Incremental pass: missing/stale/old-version results first, then fingerprint verification
     // of completed results so a changed, added or deleted sidecar is discovered at run start.
@@ -73,6 +74,9 @@ public:
 private:
     enum class Mode { Incremental, Selected, Folder };
     SampleRepository& repo;
+    const int workerCount;
+    struct PendingSample;
+    bool publishSample(PendingSample&, const juce::String& catalogPath);
     juce::String folderScope;
     FolderPolicy folderPolicy = FolderPolicy::Reanalyze;
     mutable std::mutex stateMutex;

@@ -483,3 +483,93 @@ TEST_CASE("Folder analysis reuses committed results after a process is killed", 
     for (size_t i = 0; i < ids.size(); ++i)
         CHECK(repo.smartRevision(ids[i]) == juce::jmax<int64_t>(1, revisions[i]));
 }
+
+TEST_CASE("Parallel extraction preserves ordered publications and metadata", "[smart][workers]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("workers.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    std::vector<int64_t> ids;
+    std::vector<SmartResult> expected;
+    for (int i = 0; i < 17; ++i)
+    {
+        const auto wav = t.wave("samples/tone_" + juce::String(i) + ".wav", 200.0 + 25 * i, 1, 12000 + i * 1200);
+        ids.push_back(repo.upsert(recordFor(wav)));
+    }
+    SmartAnalysisService serial(repo, 1);
+    for (const auto id : ids)
+    {
+        REQUIRE(serial.refreshSample(id));
+        expected.push_back(repo.smartResult(id).value());
+    }
+    SmartAnalysisService parallel(repo, 4);
+    REQUIRE(parallel.startSelected(ids));
+    REQUIRE(parallel.waitUntilFinished(30000));
+    REQUIRE(parallel.progress().failed == 0);
+    REQUIRE(parallel.progress().processed == (int)ids.size());
+    int64_t last = 0;
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+        const auto actual = repo.smartResult(ids[i]).value();
+        CHECK(actual.generation > last);
+        last = actual.generation;
+        CHECK(actual.revision == expected[i].revision + 1);
+        CHECK(actual.type == expected[i].type);
+        CHECK(actual.structure == expected[i].structure);
+        CHECK(actual.bpm == expected[i].bpm);
+        CHECK(actual.keyTonic == expected[i].keyTonic);
+        CHECK(actual.keyMode == expected[i].keyMode);
+        CHECK(actual.pitchMidi == expected[i].pitchMidi);
+        CHECK(actual.pitchCents == expected[i].pitchCents);
+        CHECK(actual.pipelineState == SmartPipelineState::Complete);
+    }
+}
+
+TEST_CASE("Parallel incremental analysis pauses publication and drains all batches", "[smart][workers]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("batches.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    std::vector<int64_t> ids;
+    for (int i = 0; i < 70; ++i)
+        ids.push_back(repo.upsert(recordFor(t.wave("hit_" + juce::String(i) + ".wav", 250 + i, 1, 16000))));
+    SmartAnalysisService smart(repo);
+    REQUIRE(smart.start());
+    smart.setPaused(true);
+    juce::Thread::sleep(100);
+    const auto paused = smart.progress();
+    CHECK(paused.running);
+    CHECK(paused.paused);
+    juce::Thread::sleep(100);
+    CHECK(smart.progress().processed == paused.processed);
+    smart.setPaused(false);
+    REQUIRE(smart.waitUntilFinished(30000));
+    CHECK(smart.progress().processed == (int)ids.size());
+    CHECK(smart.progress().failed == 0);
+    CHECK(smart.progress().verified == (int)ids.size());
+    for (auto id : ids) CHECK(repo.smartRevision(id) == 1);
+
+    // A verification-only run can finish while the inspector is submitting a request.
+    REQUIRE(smart.start());
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000;
+    while (smart.progress().running && smart.progress().stage != SmartStage::Verifying
+           && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::Thread::yield();
+    REQUIRE(smart.requestSample(ids.front()));
+    REQUIRE(smart.waitUntilFinished(15000));
+    CHECK(repo.smartRevision(ids.front()) == 2);
+
+    // Cancel with an unconsumed second batch. A stale queued ID must not swallow a retry.
+    REQUIRE(smart.startSelected(ids));
+    smart.setPaused(true);
+    smart.cancel();
+    REQUIRE(smart.waitUntilFinished(15000));
+    REQUIRE(smart.progress().cancelled);
+    const auto revision = repo.smartRevision(ids.back());
+    REQUIRE(smart.requestSample(ids.back()));
+    REQUIRE(smart.waitUntilFinished(15000));
+    CHECK(smart.progress().processed == 1);
+    CHECK(repo.smartRevision(ids.back()) == revision + 1);
+}

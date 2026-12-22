@@ -15,6 +15,8 @@
 #include "core/ucs/UcsModel.h"
 #include "core/smart/SampleClass.h"
 #include <algorithm>
+#include <chrono>
+#include <future>
 namespace sonicator {
 namespace {
 constexpr size_t selectedQueueLimit = 10000;
@@ -201,34 +203,37 @@ bool SmartAnalysisService::requestSample(int64_t sampleId)
     if (sampleId <= 0) return false;
     if (repo.visibleIds({ sampleId }).empty()) return false;
     if (const auto record = repo.findById(sampleId); record && record->isDiscEntry()) return false;
+    // The final drain holds the same lock through the transition to idle.
+    std::lock_guard queueLock(queueMutex);
     {
-        std::lock_guard lock(queueMutex);
+        std::lock_guard lock(stateMutex);
+        if (state.running && cancelled) return false;
         if (queued.count(sampleId) != 0) return true;
         if (queued.size() >= selectedQueueLimit) return false;
         queued.insert(sampleId);
         queue.push_back(sampleId);
+        if (state.running)
+        {
+            ++state.total;
+            return true;
+        }
     }
-    if (isThreadRunning()) return true;
-    // No job is running: start a selected job over the queue we just filled. start() cannot be
-    // reused here because it clears the queue and switches to incremental mode.
+    waitForThreadToExit(-1);
     cancelled = false;
     { std::lock_guard lock(pauseMutex); paused = false; }
-    int queuedCount = 0;
-    {
-        std::lock_guard lock(queueMutex);
-        mode = Mode::Selected;
-        queuedCount = (int) queue.size();
-    }
+    mode = Mode::Selected;
     {
         std::lock_guard lock(stateMutex);
         state = {};
         state.running = true;
         state.stage = SmartStage::Extracting;
-        state.total = queuedCount;
+        state.total = (int)queue.size();
         state.message = "Analyzing selected samples";
     }
     if (! startThread())
     {
+        queue.clear();
+        queued.clear();
         std::lock_guard lock(stateMutex);
         state.running = false;
         state.stage = SmartStage::Failed;
@@ -540,32 +545,152 @@ bool SmartAnalysisService::inputsDiffer(const std::vector<SmartInput>& stored,
             return true;
     return false;
 }
+namespace
+{
+// Only decoding and extraction run here. The service thread owns the catalog and
+// limits outstanding work, including completed results awaiting publication.
+class ExtractionPool
+{
+public:
+    using Task = std::packaged_task<SmartCollection()>;
+
+    ExtractionPool(std::mutex& m, std::condition_variable& cv) : pauseMutex(m), pauseCondition(cv) {}
+    bool stoppingWhileLocked() const { return stopping; }
+
+    void start(int count)
+    {
+        workers.reserve((size_t)count);
+        for (int i = 0; i < count; ++i)
+        {
+            auto worker = std::make_unique<Worker>(*this);
+            if (!worker->startThread(juce::Thread::Priority::low)) break;
+            workers.push_back(std::move(worker));
+        }
+    }
+
+    ~ExtractionPool()
+    {
+        {
+            // Also wake paused workers if the coordinator exits through an exception.
+            std::scoped_lock lock(mutex, pauseMutex);
+            stopping = true;
+            tasks.clear();
+        }
+        ready.notify_all();
+        pauseCondition.notify_all();
+        for (auto& worker : workers) worker->waitForThreadToExit(-1);
+    }
+
+    std::future<SmartCollection> submit(Task task)
+    {
+        auto result = task.get_future();
+        if (workers.empty()) task(); // Single-file work or unavailable worker threads.
+        else
+        {
+            {
+                std::lock_guard lock(mutex);
+                tasks.push_back(std::move(task));
+            }
+            ready.notify_one();
+        }
+        return result;
+    }
+
+private:
+    struct Worker final : juce::Thread
+    {
+        explicit Worker(ExtractionPool& p) : Thread("Smart extraction"), pool(p) {}
+        void run() override
+        {
+            for (;;)
+            {
+                Task task;
+                {
+                    std::unique_lock lock(pool.mutex);
+                    pool.ready.wait(lock, [&] { return pool.stopping || !pool.tasks.empty(); });
+                    if (pool.stopping) return;
+                    task = std::move(pool.tasks.front());
+                    pool.tasks.pop_front();
+                }
+                task(); // packaged_task forwards exceptions to the service thread.
+            }
+        }
+        ExtractionPool& pool;
+    };
+
+    std::vector<std::unique_ptr<Worker>> workers;
+    std::deque<Task> tasks;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::mutex& pauseMutex;
+    std::condition_variable& pauseCondition;
+    bool stopping = false;
+};
+}
+
+struct SmartAnalysisService::PendingSample
+{
+    int64_t id;
+    std::optional<SampleRecord> record;
+    std::vector<SmartInput> before;
+    int64_t revision = 0;
+    std::future<SmartCollection> result;
+
+    PendingSample(SmartAnalysisService& owner, int64_t sampleId, ExtractionPool& pool)
+        : id(sampleId), record(owner.repo.findById(id))
+    {
+        if (!record || record->isDiscEntry() || record->missing
+            || !juce::File(record->filePath).existsAsFile()) return;
+        {
+            std::lock_guard lock(owner.stateMutex);
+            owner.state.stage = SmartStage::Extracting;
+            owner.state.current = record->fileName;
+        }
+        before = currentInputs(*record);
+        revision = owner.repo.smartRevision(id);
+        result = pool.submit(ExtractionPool::Task([source = *record, &owner, &pool]
+        {
+            if (owner.isThreadRunning())
+            {
+                std::unique_lock lock(owner.pauseMutex);
+                owner.pauseCondition.wait(lock, [&]
+                {
+                    return !owner.paused || owner.cancelled || pool.stoppingWhileLocked();
+                });
+                if (owner.cancelled || pool.stoppingWhileLocked()) return SmartCollection{};
+            }
+            return collect(source, [&owner] { return owner.cancelled.load(); });
+        }));
+    }
+};
+
 bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& catalogPath)
 {
-    auto record = repo.findById(sampleId);
-    if (! record) return false;
-    // Disc contents have no real path to read; decoding them is a preview action, not a library
-    // analysis. Treat them as processed, not failed, if one ever reaches a queue.
-    if (record->isDiscEntry()) return true;
-    if (record->missing || !juce::File(record->filePath).existsAsFile()) return false;
+    ExtractionPool inlinePool(pauseMutex, pauseCondition);
+    PendingSample sample(*this, sampleId, inlinePool);
+    return publishSample(sample, catalogPath);
+}
+
+bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::String& catalogPath)
+{
+    auto& [sampleId, record, before, revision, result] = sample;
+    if (!result.valid()) return record && record->isDiscEntry();
     {
         std::lock_guard lock(stateMutex);
         state.stage = SmartStage::Extracting;
         state.current = record->fileName;
     }
-    const auto before = currentInputs(*record);
-    const auto revision = repo.smartRevision(sampleId);
     SmartCollection collection;
     try
     {
-        collection = collect(*record, [this] { return cancelled.load(); });
+        collection = result.get();
     }
     catch (const std::exception& e)
     {
         if (!cancelled) repo.markSmartError(sampleId, "extract-exception", juce::String::fromUTF8(e.what()));
         return false;
     }
-    if (cancelled) return false;
+    if (cancelled || (isThreadRunning() && checkpoint())) return false;
     const auto after = currentInputs(*record);
     if (!juce::File(record->filePath).existsAsFile() || inputsDiffer(before, after))
     {
@@ -703,40 +828,80 @@ bool SmartAnalysisService::refreshSample(int64_t sampleId)
 void SmartAnalysisService::run()
 {
     const auto catalogPath = repo.catalogPath();
-    const auto progressSample = [this]
-    {
-        std::lock_guard lock(stateMutex);
-        ++state.processed;
-    };
+    std::unique_lock finalDrain(queueMutex, std::defer_lock);
     try
     {
-        // Explicit requests are processed first and again between incremental batches, so a
-        // refresh from the inspector does not have to wait for a whole catalog pass.
-        const auto processQueued = [&]()
+        ExtractionPool pool(pauseMutex, pauseCondition);
+        bool started = false;
+        const auto processBatch = [&](const std::vector<int64_t>& ids, bool resume)
         {
-            int64_t queuedId = 0;
-            while (! cancelled && takeQueued(queuedId))
+            std::deque<PendingSample> pending;
+            const auto failed = [&](int64_t id, const std::exception& e)
             {
-                if (checkpoint()) return;
+                if (cancelled) return;
+                const auto message = juce::String::fromUTF8(e.what());
+                repo.markSmartError(id, "exception", message);
+                std::lock_guard lock(stateMutex);
+                ++state.processed;
+                ++state.failed;
+                state.lastError = message;
+            };
+            const auto publishNext = [&]
+            {
+                auto& item = pending.front();
                 try
                 {
-                    const bool ok = processSample(queuedId, catalogPath);
-                    if (cancelled) return;
-                    progressSample();
-                    if (! ok)
+                    const bool ok = publishSample(item, catalogPath);
+                    if (!cancelled)
                     {
                         std::lock_guard lock(stateMutex);
-                        ++state.failed;
+                        ++state.processed;
+                        if (!ok) ++state.failed;
                     }
                 }
-                catch (const std::exception& e)
+                catch (const std::exception& e) { failed(item.id, e); }
+                pending.pop_front();
+            };
+            for (auto id : ids)
+            {
+                if (checkpoint()) return;
+                // Don't keep a finished extraction waiting through thousands of cache hits.
+                if (resume && !pending.empty())
                 {
-                    repo.markSmartError(queuedId, "exception", juce::String::fromUTF8(e.what()));
-                    progressSample();
-                    std::lock_guard lock(stateMutex);
-                    ++state.failed;
-                    state.lastError = juce::String::fromUTF8(e.what());
+                    const auto& first = pending.front().result;
+                    if (!first.valid() || first.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                        publishNext();
                 }
+                try
+                {
+                    if (resume && canReuseFolderResult(id))
+                    {
+                        std::lock_guard lock(stateMutex);
+                        ++state.reused;
+                        continue;
+                    }
+                    if (!started && ids.size() > 1)
+                    {
+                        pool.start(workerCount);
+                        started = true;
+                    }
+                    pending.emplace_back(*this, id, pool);
+                }
+                catch (const std::exception& e) { failed(id, e); }
+                // Publish in input order and bound memory even behind a slow decoder.
+                if (pending.size() >= (size_t)workerCount * 2) publishNext();
+            }
+            while (!pending.empty() && !checkpoint()) publishNext();
+        };
+        const auto processQueued = [&]
+        {
+            while (!cancelled)
+            {
+                std::vector<int64_t> ids;
+                int64_t id = 0;
+                while (ids.size() < batchSize && takeQueued(id)) ids.push_back(id);
+                if (ids.empty()) break;
+                processBatch(ids, false);
             }
         };
         processQueued();
@@ -748,35 +913,7 @@ void SmartAnalysisService::run()
                 std::lock_guard lock(stateMutex);
                 state.total = (int) ids.size();
             }
-            for (auto id : ids)
-            {
-                if (cancelled || checkpoint()) break;
-                try
-                {
-                    if (folderPolicy == FolderPolicy::Resume && canReuseFolderResult(id))
-                    {
-                        std::lock_guard lock(stateMutex);
-                        ++state.reused;
-                        continue;
-                    }
-                    const bool ok = processSample(id, catalogPath);
-                    if (cancelled) break;
-                    progressSample();
-                    if (! ok)
-                    {
-                        std::lock_guard lock(stateMutex);
-                        ++state.failed;
-                    }
-                }
-                catch (const std::exception& e)
-                {
-                    repo.markSmartError(id, "exception", juce::String::fromUTF8(e.what()));
-                    progressSample();
-                    std::lock_guard lock(stateMutex);
-                    ++state.failed;
-                    state.lastError = juce::String::fromUTF8(e.what());
-                }
-            }
+            processBatch(ids, folderPolicy == FolderPolicy::Resume);
         }
         if (mode == Mode::Incremental && ! cancelled)
         {
@@ -795,29 +932,7 @@ void SmartAnalysisService::run()
                         std::lock_guard lock(stateMutex);
                         state.total += (int) ids.size();
                     }
-                    for (auto id : ids)
-                    {
-                        if (cancelled || checkpoint()) break;
-                        try
-                        {
-                            const bool ok = processSample(id, catalogPath);
-                            if (cancelled) break;
-                            progressSample();
-                            if (! ok)
-                            {
-                                std::lock_guard lock(stateMutex);
-                                ++state.failed;
-                            }
-                        }
-                        catch (const std::exception& e)
-                        {
-                            repo.markSmartError(id, "exception", juce::String::fromUTF8(e.what()));
-                            progressSample();
-                            std::lock_guard lock(stateMutex);
-                            ++state.failed;
-                            state.lastError = juce::String::fromUTF8(e.what());
-                        }
-                    }
+                    processBatch(ids, false);
                     lastId = ids.back();
                 }
                 if (pass == 1) break;
@@ -853,6 +968,15 @@ void SmartAnalysisService::run()
                 }
             }
         }
+        // Requests can arrive during verification or while a previous batch is publishing.
+        while (!cancelled)
+        {
+            processQueued();
+            if (cancelled) break;
+            finalDrain.lock();
+            if (queue.empty()) break;
+            finalDrain.unlock();
+        }
     }
     catch (const std::exception& e)
     {
@@ -861,6 +985,9 @@ void SmartAnalysisService::run()
         state.message = juce::String("Smart analysis stopped: ") + juce::String::fromUTF8(e.what());
         state.lastError = juce::String::fromUTF8(e.what());
     }
+    if (!finalDrain.owns_lock()) finalDrain.lock();
+    queue.clear();
+    queued.clear();
     std::lock_guard lock(stateMutex);
     state.running = false;
     state.current.clear();

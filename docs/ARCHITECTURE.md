@@ -416,7 +416,7 @@ tracker modules and disc images keep their previous drag behaviour.
 
 Measured library evidence (see `docs/superpowers/specs/2026-11-07-phase2-metadata-spike.md`) drives the semantics: `smpl`/`inst`/ACID/`basc` root notes are sampler roots, never musical keys; `IKEY` is usually keywords; ASD `UnbiasedTempoEstimate` was `0` in every `IsSet` sample; Apple Loops `basc` BPM and REX2 `GLOB` tempo matched file names in 100% of comparable cases.
 
-`SmartResolver` is a pure function: it picks by source priority, keeps disagreements as `conflicting`, and exposes an explanation string. `SmartAnalysisService` runs the extractors on a background thread with pause/cancel, writes each sample atomically, and stores input fingerprints for sidecar invalidation. It is started after an index run and can refresh a single sample synchronously.
+`SmartResolver` is a pure function: it picks by source priority, keeps disagreements as `conflicting`, and exposes an explanation string. `SmartAnalysisService` runs batch extraction on two low-priority workers by default. The coordinator keeps at most two outstanding samples per worker, including finished results waiting for earlier files. Only the coordinator writes to SQLite, in input order. It rechecks source and sidecar fingerprints before each revision-guarded publication. Pause stops dispatch, new decodes and publication while already running decodes can finish. Cancel discards unpublished results and joins the workers. It is started after an index run and can refresh a single sample synchronously.
 
 ## SoundFont 2 preview
 
