@@ -61,10 +61,11 @@ SpectrogramService::State SpectrogramService::state() const
     return current;
 }
 
-void SpectrogramService::publish(Phase phase, std::shared_ptr<const SpectrogramGrid> grid,
+void SpectrogramService::publish(std::uint64_t mine, Phase phase, std::shared_ptr<const SpectrogramGrid> grid,
                                  const juce::String& key, const juce::String& error)
 {
     const std::lock_guard<std::mutex> guard(lock);
+    if (generation.load() != mine) return;
     current.phase = phase;
     current.grid = std::move(grid);
     current.key = key;
@@ -87,6 +88,9 @@ void SpectrogramService::run()
         }
 
         const auto alive = [this, mine] { return generation.load() == mine; };
+        const auto cancelled = [&alive] { return !alive(); };
+        const auto cacheKey = request.cacheOverview && request.cacheSource != juce::File()
+            ? spectrumCacheKey(request.cacheSource) : juce::String();
         SpectrogramGrid grid;
         juce::String error;
 
@@ -127,7 +131,7 @@ void SpectrogramService::run()
                 const auto last = juce::jlimit<int64_t>(
                     first + 1, audio.frames, (int64_t) std::llround(request.endSeconds * rate));
                 grid = computeSpectrogram(read, audio.sampleRate, channels, first, last,
-                                          request.params);
+                                          request.params, cancelled);
             }
         }
         else if (request.file.existsAsFile())
@@ -149,8 +153,7 @@ void SpectrogramService::run()
                 {
                     if (! alive() || requestedChannels != channels) return false;
                     out.clear();
-                    readerPointer->read(&out, 0, count, start, channels >= 1, channels >= 2);
-                    return true;
+                    return readerPointer->read(&out, 0, count, start, channels >= 1, channels >= 2);
                 };
                 const auto rate = reader->sampleRate;
                 const auto first = juce::jlimit<int64_t>(
@@ -160,7 +163,7 @@ void SpectrogramService::run()
                     first + 1, reader->lengthInSamples,
                     (int64_t) std::llround(request.endSeconds * rate));
                 grid = computeSpectrogram(read, (int) std::lround(rate), channels, first, last,
-                                          request.params);
+                                          request.params, cancelled);
             }
         }
         else
@@ -174,13 +177,16 @@ void SpectrogramService::run()
         const auto target = cacheFolder != juce::File() ? cacheFolder : defaultSpectrumCacheFolder();
         if (error.isEmpty() && grid.valid() && request.cacheOverview
             && request.cacheSource.existsAsFile() && target != juce::File())
-            writeSpectrumCache(request.cacheSource, grid, target);
+            writeSpectrumCache(request.cacheSource, grid, target, [&]
+            {
+                return alive() && spectrumCacheKey(request.cacheSource) == cacheKey;
+            });
         if (error.isNotEmpty())
-            publish(Phase::failed, nullptr, request.key, error);
+            publish(mine, Phase::failed, nullptr, request.key, error);
         else if (! grid.valid())
-            publish(Phase::failed, nullptr, request.key, "The spectrum could not be computed");
+            publish(mine, Phase::failed, nullptr, request.key, "The spectrum could not be computed");
         else
-            publish(Phase::ready, std::make_shared<const SpectrogramGrid>(std::move(grid)),
+            publish(mine, Phase::ready, std::make_shared<const SpectrogramGrid>(std::move(grid)),
                     request.key, {});
     }
 }

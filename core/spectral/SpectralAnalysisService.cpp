@@ -36,7 +36,7 @@ SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& c
     params.minFrequency = 20.0;
     params.floorDb = -90.0;
     return computeSpectrogram(read, (int) std::lround(reader->sampleRate), channels, 0,
-                              reader->lengthInSamples, params);
+                              reader->lengthInSamples, params, [&cancel] { return cancel.load(); });
 }
 } // namespace
 
@@ -142,9 +142,13 @@ void SpectralAnalysisService::run(FileLoader load)
                         const auto key = spectrumCacheKey(file);
                         const auto grid = buildOverview(file, cancelling);
                         if (cancelling.load()) return;
-                        if (!grid.valid() || key != spectrumCacheKey(file)
-                            || !writeSpectrumCache(file, grid, folder) || !spectrumCacheIsFresh(file, folder))
+                        const auto canPublish = [&] { return !cancelling.load() && key == spectrumCacheKey(file); };
+                        if (!grid.valid() || !writeSpectrumCache(file, grid, folder, canPublish)
+                            || !spectrumCacheIsFresh(file, folder))
+                        {
+                            if (cancelling.load()) return;
                             ++failed;
+                        }
                     }
                 }
                 catch (...) { ++failed; }

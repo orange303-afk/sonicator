@@ -2,6 +2,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace sonicator
 {
@@ -50,7 +51,8 @@ int spectrogramFrameCount(int64_t rangeFrames, int hopFrames)
 }
 
 SpectrogramGrid computeSpectrogram(const SpectrogramFrameReader& read, int sampleRate, int channels,
-                                   int64_t firstFrame, int64_t lastFrame, const SpectrogramParams& params)
+                                   int64_t firstFrame, int64_t lastFrame, const SpectrogramParams& params,
+                                   const std::function<bool()>& cancelled)
 {
     SpectrogramGrid grid;
     if (! read || sampleRate <= 0 || channels <= 0 || lastFrame <= firstFrame) return grid;
@@ -123,7 +125,7 @@ SpectrogramGrid computeSpectrogram(const SpectrogramFrameReader& read, int sampl
             const auto* input = source.getReadPointer(channel);
             for (int i = 0; i < fftSize && i < available; ++i)
                 scratch[(size_t) i] = input[offset + i] * window[(size_t) i];
-            fft.performFrequencyOnlyForwardTransform(scratch.data());
+            fft.performFrequencyOnlyForwardTransform(scratch.data(), true);
             // A one-sided magnitude spectrum, squared and summed across channels: anti-phase
             // stereo still has energy here, exactly as the catalog analyzer expects.
             for (int bin = 0; bin < bins; ++bin)
@@ -151,23 +153,37 @@ SpectrogramGrid computeSpectrogram(const SpectrogramFrameReader& read, int sampl
         }
     };
 
-    // Blocks keep a whole-file view (large hop, many frames) from issuing thousands of small
-    // seeks. Overlapping hops stay one frame per read, where the ranges are short anyway.
-    const int framesPerBlock = hop >= fftSize ? juce::jlimit(1, 64, (1 << 20) / juce::jmax(1, hop)) : 1;
-    juce::AudioBuffer<float> block(channels, fftSize);
+    // Dense windows share most of their samples. Keep the overlap and only ask the
+    // decoder for new PCM, so compressed readers never seek back to an earlier block.
+    // Sparse overviews still skip large gaps rather than decoding the entire file.
+    const int framesPerBlock = juce::jlimit(1, 128, (1 << 18) / hop);
+    const int capacity = (juce::jmin(framesPerBlock, frameCount) - 1) * hop + fftSize;
+    juce::AudioBuffer<float> storage(channels, capacity);
+    int carried = 0;
     for (int blockStart = 0; blockStart < frameCount; blockStart += framesPerBlock)
     {
+        if (cancelled && cancelled()) return {};
         const int blockEnd = juce::jmin(frameCount, blockStart + framesPerBlock);
-        const int64_t readStart = firstFrame + (int64_t) blockStart * hop;
-        const int64_t readEnd = juce::jmin(lastFrame,
-            firstFrame + (int64_t) (blockEnd - 1) * hop + fftSize);
-        const int count = (int) juce::jmax<int64_t>(0, readEnd - readStart);
-        if (count <= 0) break;
-        block.setSize(channels, count, false, false, true);
-        block.clear();
-        if (! read(readStart, count, channels, block)) return {}; // cancelled or unreadable
+        const int64_t start = firstFrame + (int64_t) blockStart * hop;
+        const int count = (int) juce::jmin<int64_t>(lastFrame - start, (blockEnd - blockStart - 1) * hop + fftSize);
+        juce::AudioBuffer<float> block(storage.getArrayOfWritePointers(), channels, count);
+        if (count > carried)
+        {
+            juce::AudioBuffer<float> fresh(storage.getArrayOfWritePointers(), channels, carried, count - carried);
+            fresh.clear();
+            if (!read(start + carried, count - carried, channels, fresh)) return {};
+        }
         for (int frame = blockStart; frame < blockEnd; ++frame)
-            analyseFrame(frame, block, (int) ((int64_t) (frame - blockStart) * hop));
+            analyseFrame(frame, block, (frame - blockStart) * hop);
+
+        if (blockEnd < frameCount && hop < fftSize)
+        {
+            const int advance = framesPerBlock * hop;
+            carried = count - advance;
+            for (int channel = 0; channel < channels; ++channel)
+                std::memmove(storage.getWritePointer(channel), storage.getReadPointer(channel, advance),
+                             (size_t) carried * sizeof(float));
+        }
     }
 
     grid.columns = columns;

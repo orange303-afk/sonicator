@@ -78,6 +78,12 @@ grid in milliseconds and draws it immediately; a zoom then asks for a detail pas
 150 ms debounce, and that pass never touches the disk. A file whose size or modification time
 changed is simply a cache miss.
 
+Preview and bulk analysis decode overlapping FFT windows in sequential blocks. Each block
+retains the samples needed by the next one, avoiding repeated FLAC seeks with bounded memory.
+Workers compress the grid and encode an opaque RGB PNG independently. Before publishing, they
+check that the source still matches and the request is current. Existing cache entries remain
+readable at the same resolution.
+
 `Spectral analysis (N)…` in the sample context menu (Processing) and in the folder menu precomputes
 the same cache for a selection or a folder: two workers, progress in the status line, cancel, and a
 summary with skipped and failed counts. The plug-in hides it with the other processing jobs.

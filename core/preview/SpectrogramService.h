@@ -57,7 +57,7 @@ public:
 
 private:
     void run();
-    void publish(Phase, std::shared_ptr<const SpectrogramGrid>, const juce::String& key,
+    void publish(std::uint64_t, Phase, std::shared_ptr<const SpectrogramGrid>, const juce::String& key,
                  const juce::String& error);
 
     mutable std::mutex lock;
@@ -66,7 +66,7 @@ private:
     std::atomic<std::uint64_t> generation { 0 };
     State current;
     juce::File cacheFolder;
-    std::thread worker;
     bool stopping = false;
+    std::thread worker;
 };
 } // namespace sonicator

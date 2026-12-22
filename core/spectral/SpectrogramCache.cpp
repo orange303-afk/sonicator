@@ -109,33 +109,30 @@ juce::Colour spectrumPngColour(float level)
 juce::Image renderSpectrumPng(const SpectrogramGrid& grid)
 {
     if (! grid.valid()) return {};
-    juce::Image image(juce::Image::ARGB, grid.columns, grid.rows, true);
+    // The heat ramp is opaque. Avoid encoding a redundant alpha channel.
+    juce::Image image(juce::Image::RGB, grid.columns, grid.rows, false, juce::SoftwareImageType{});
+    if (!image.isValid()) return {};
     juce::Image::BitmapData data(image, juce::Image::BitmapData::writeOnly);
     const auto span = (float) (0.0 - grid.floorDb);
     for (int row = 0; row < grid.rows; ++row)
     {
-        auto* line = reinterpret_cast<juce::PixelARGB*>(data.getLinePointer(grid.rows - 1 - row));
+        auto* line = reinterpret_cast<juce::PixelRGB*>(data.getLinePointer(grid.rows - 1 - row));
         for (int column = 0; column < grid.columns; ++column)
         {
             const auto level = span > 0.0f
                 ? (grid.at(row, column) - (float) grid.floorDb) / span : 0.0f;
-            line[column] = spectrumPngColour(level).getPixelARGB();
+            line[column].set(spectrumPngColour(level).getPixelARGB());
         }
     }
     return image;
 }
 
-static bool storeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid,
-                        const juce::File& folder)
+static bool encodeSpectrumGrid(const juce::String& key, const SpectrogramGrid& grid,
+                               juce::MemoryOutputStream& out)
 {
-    if (! source.existsAsFile() || ! grid.valid()) return false;
-    const auto sps = spectrumCacheFile(source, ".sps", folder);
-    if (! ensureDirectory(sps.getParentDirectory())) return false;
-
-    juce::MemoryOutputStream out;
     out.write(magic, 4);
     out.writeInt(cacheVersion);
-    out.writeString(spectrumCacheKey(source));
+    out.writeString(key);
     out.writeInt(grid.rows);
     out.writeInt(grid.columns);
     out.writeInt(2048);
@@ -170,27 +167,19 @@ static bool storeSpectrumCache(const juce::File& source, const SpectrogramGrid& 
     }
     else out.write(quantized.data(), quantized.size());
 
-    juce::TemporaryFile part(sps);
+    return true;
+}
+
+static bool publishCacheFile(const juce::File& target, const juce::MemoryOutputStream& data)
+{
+    juce::TemporaryFile part(target);
     {
         auto stream = part.getFile().createOutputStream();
-        if (!stream || !stream->write(out.getData(), out.getDataSize())) return false;
+        if (!stream || !stream->write(data.getData(), data.getDataSize())) return false;
         stream->flush();
-        if (stream->failedToOpen() || stream->getStatus().failed()) return false;
+        if (stream->getStatus().failed()) return false;
     }
-    if (!part.overwriteTargetFileWithTemporary()) return false;
-
-    const auto png = spectrumCacheFile(source, ".png", folder);
-    const auto image = renderSpectrumPng(grid);
-    if (! image.isValid()) return true; // the grid still helps; the batch action can fill the PNG
-    juce::TemporaryFile pngPart(png);
-    {
-        auto stream = pngPart.getFile().createOutputStream();
-        if (!stream || !juce::PNGImageFormat().writeImageToStream(image, *stream)) return true;
-        stream->flush();
-        if (stream->getStatus().failed()) return true;
-    }
-    pngPart.overwriteTargetFileWithTemporary();
-    return true;
+    return part.overwriteTargetFileWithTemporary();
 }
 
 std::optional<SpectralOverview> readSpectrumCache(const juce::File& source, const juce::File& folder)
@@ -366,15 +355,29 @@ void pruneSpectrumCache(const juce::File& folder, int keep, juce::int64 maxBytes
     publishStats();
 }
 
-bool writeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid, const juce::File& folder)
+bool writeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid, const juce::File& folder,
+                        const std::function<bool()>& canPublish)
 {
+    if (!source.existsAsFile() || !grid.valid() || (canPublish && !canPublish())) return false;
+    const auto key = spectrumCacheKey(source);
+    // Compression and colour mapping are independent across workers. Only the
+    // file replacements and the shared LRU index need to be serialized.
+    juce::MemoryOutputStream encoded, imageData;
+    if (!encodeSpectrumGrid(key, grid, encoded)) return false;
+    const auto image = renderSpectrumPng(grid);
+    const bool haveImage = image.isValid() && juce::PNGImageFormat().writeImageToStream(image, imageData);
+
     const std::lock_guard lock(maintenanceMutex);
     const auto file = spectrumCacheFile(source, ".sps", folder);
+    if (!source.existsAsFile() || spectrumCacheKey(source) != key || (canPublish && !canPublish())) return false;
+    const auto png = file.withFileExtension(".png");
     const bool newRoot = !folder.isDirectory();
     const bool replacing = file.existsAsFile();
-    if (file.getParentDirectory().isSymbolicLink() || file.isSymbolicLink()
-        || file.withFileExtension(".png").isSymbolicLink()) return false;
-    const bool ok = storeSpectrumCache(source, grid, folder);
+    if (file.getParentDirectory().isSymbolicLink() || file.isSymbolicLink() || png.isSymbolicLink()
+        || !ensureDirectory(file.getParentDirectory())) return false;
+    const bool ok = publishCacheFile(file, encoded);
+    // A valid grid remains useful even when its optional PNG cannot be written.
+    if (ok && haveImage) publishCacheFile(png, imageData);
     if (newRoot || indexState.folder != folder
         || (!indexState.oldest.empty() && !indexState.oldest.begin()->second.gridFile.existsAsFile())
         || juce::Time::getMillisecondCounterHiRes() - indexState.lastScan > 300000)

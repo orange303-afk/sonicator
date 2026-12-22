@@ -34,7 +34,8 @@ juce::File spectrumCacheFile(const juce::File& source, const juce::String& exten
 bool spectrumCacheIsFresh(const juce::File& source,
                           const juce::File& folder = defaultSpectrumCacheFolder());
 bool writeSpectrumCache(const juce::File& source, const SpectrogramGrid& grid,
-                        const juce::File& folder = defaultSpectrumCacheFolder());
+                        const juce::File& folder = defaultSpectrumCacheFolder(),
+                        const std::function<bool()>& canPublish = {});
 std::optional<SpectralOverview> readSpectrumCache(
     const juce::File& source, const juce::File& folder = defaultSpectrumCacheFolder());
 

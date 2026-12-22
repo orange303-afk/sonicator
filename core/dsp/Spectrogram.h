@@ -57,7 +57,8 @@ double spectrogramFrequencyPosition(const SpectrogramGrid&, double frequencyHz);
 int spectrogramFrameCount(int64_t rangeFrames, int hopFrames);
 
 SpectrogramGrid computeSpectrogram(const SpectrogramFrameReader& read, int sampleRate, int channels,
-                                   int64_t firstFrame, int64_t lastFrame, const SpectrogramParams&);
+                                   int64_t firstFrame, int64_t lastFrame, const SpectrogramParams&,
+                                   const std::function<bool()>& cancelled = {});
 
 // Convenience for sources already decoded in memory (containers, edits, sampler sources).
 SpectrogramGrid computeSpectrogram(const SampleAudio& audio, const SpectrogramParams&);

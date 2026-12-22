@@ -139,3 +139,56 @@ TEST_CASE("A short source at a long range still produces columns", "[spectrogram
     REQUIRE(grid.columns == 512);
     REQUIRE(grid.endSeconds > grid.startSeconds);
 }
+
+TEST_CASE("Dense spectrum reads each source frame once and retains overlapping windows", "[spectrogram]")
+{
+    const int64_t first = 715;
+    for (const int length : { 17, 2051, 176400, 500003 })
+    {
+        int64_t next = first;
+        int reads = 0;
+        const auto read = [&](int64_t start, int count, int channels, juce::AudioBuffer<float>& dest)
+        {
+            REQUIRE(start == next);
+            REQUIRE(count == dest.getNumSamples());
+            REQUIRE(count <= 270336);
+            REQUIRE(channels == 2);
+            ++reads;
+            next += count;
+            dest.clear();
+            // The final sample must also reach frames that only use carried data.
+            if (next == first + length) dest.setSample(1, count - 1, 1.0f);
+            return true;
+        };
+        auto params = gridParams(16, 512);
+        // Keep the last impulse visible even two samples into the Hann window.
+        params.floorDb = -120.0;
+        const auto grid = computeSpectrogram(read, 44100, 2, first, first + length, params);
+        REQUIRE(grid.valid());
+        CHECK(next == first + length);
+        CHECK(reads < 16);
+        // With fewer samples than columns the last FFT window starts at the
+        // impulse itself, where the Hann window is zero.
+        const int column = length == 17 ? 15 * grid.columns / 17 : grid.columns - 1;
+        CHECK(grid.at(0, column) > grid.floorDb);
+    }
+}
+
+TEST_CASE("A failed block aborts the spectrum without publishing a partial grid", "[spectrogram]")
+{
+    int reads = 0;
+    const auto read = [&](int64_t, int, int, juce::AudioBuffer<float>&) { return ++reads < 2; };
+    const auto grid = computeSpectrogram(read, 44100, 1, 0, 176400, gridParams(32, 8192));
+    CHECK_FALSE(grid.valid());
+    CHECK(reads == 2);
+}
+
+TEST_CASE("A short source can cancel while reusing the last block", "[spectrogram]")
+{
+    int reads = 0;
+    const auto read = [&](int64_t, int, int, juce::AudioBuffer<float>&) { ++reads; return true; };
+    const auto grid = computeSpectrogram(read, 44100, 1, 0, 2048, gridParams(32, 8192),
+                                         [&] { return reads > 0; });
+    CHECK_FALSE(grid.valid());
+    CHECK(reads == 1);
+}

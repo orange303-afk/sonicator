@@ -87,6 +87,12 @@ TEST_CASE("A cached spectrogram round-trips its grid and PNG", "[spectral][cache
     REQUIRE(cached->grid.startSeconds == Approx(grid.startSeconds));
     REQUIRE(cached->grid.endSeconds == Approx(grid.endSeconds));
     REQUIRE(cached->image.isValid());
+    for (int row = 0; row < grid.rows; row += 7)
+        for (int column = 0; column < grid.columns; column += 17)
+        {
+            const auto level = (grid.at(row, column) - (float)grid.floorDb) / (float)-grid.floorDb;
+            CHECK(cached->image.getPixelAt(column, grid.rows - 1 - row) == spectrumPngColour(level));
+        }
     // Stored as uint8 dB; the loudest bin still reads as the loudest.
     float originalPeak = -1000.0f, cachedPeak = -1000.0f;
     for (float value : grid.db) originalPeak = juce::jmax(originalPeak, value);
@@ -184,4 +190,17 @@ TEST_CASE("A cache hit protects the pair and foreign files survive even a clear"
     pruneSpectrumCache(folder, 100, 1);
     CHECK_FALSE(first.existsAsFile());
     CHECK(foreign.existsAsFile());
+}
+
+TEST_CASE("A superseded overview cannot publish after compression", "[spectral][cache]")
+{
+    TestDirectory t;
+    const auto folder = t.dir.getChildFile("spectra");
+    const auto file = t.wave("tone.wav");
+    const auto grid = computeSpectrogram(tone(), {});
+    int checks = 0;
+    CHECK_FALSE(writeSpectrumCache(file, grid, folder, [&] { return ++checks == 1; }));
+    CHECK(checks == 2);
+    CHECK_FALSE(spectrumCacheFile(file, ".sps", folder).exists());
+    CHECK_FALSE(spectrumCacheFile(file, ".png", folder).exists());
 }
