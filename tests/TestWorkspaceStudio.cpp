@@ -939,7 +939,7 @@ TEST_CASE("A file without a tempo still shows the tempo field", "[ui][studio][bp
     REQUIRE(half->isEnabled());
 }
 
-TEST_CASE("Full scan indexes a folder, then analyzes metadata and builds spectrograms",
+TEST_CASE("Full scan indexes and analyzes metadata while folder spectra stay opt-in",
           "[ui][folder][scan]")
 {
     TestDirectory t;
@@ -954,14 +954,13 @@ TEST_CASE("Full scan indexes a folder, then analyzes metadata and builds spectro
 
     REQUIRE(app.startFullScan(folder.getFullPathName()));
     CHECK(app.fullScanRunning());
-    // The chain runs index -> metadata -> spectrograms and reports itself finished.
+    CHECK_FALSE(app.startFolderSpectra(folder.getFullPathName()));
     REQUIRE(pumpUntil([&app] { return ! app.fullScanRunning(); }, 180000));
 
     auto* library = dynamic_cast<FileListPanel*>(findDescendantWithID(app, "library"));
     REQUIRE(library != nullptr);
     CHECK(library->getNumRows() == 2);
-    // One .sps per file: the last stage really ran, not just the scan.
-    CHECK(spectrumCacheFileCount(cache) == 2);
+    CHECK(cache.findChildFiles(juce::File::findFiles, true, "*.sps").isEmpty());
 
     Database verifyDb(t.dir.getChildFile("full-scan.sqlite"));
     SampleRepository verify(verifyDb);
@@ -1007,15 +1006,20 @@ TEST_CASE("Full scan indexes a folder, then analyzes metadata and builds spectro
     REQUIRE(pumpUntil([&] { return !app.fullScanRunning(); }, 30000));
     CHECK(label->getText().contains("Completed with errors"));
 
-    t.wave("lib/new.wav");
+    CHECK(cache.findChildFiles(juce::File::findFiles, true, "*.sps").isEmpty());
+    for (int i = 0; i < 12; ++i) t.wave("lib/new" + juce::String(i) + ".wav");
     REQUIRE(app.startFullScan(folder.getFullPathName()));
-    REQUIRE(pumpUntil([&] { return label->getText().startsWith("Spectral analysis:"); }, 30000));
+    REQUIRE(pumpUntil([&] { return app.fullScanRunning() && buttonWithText(app, "Cancel")
+                                    && buttonWithText(app, "Cancel")->isEnabled(); }, 30000));
     auto* cancel = buttonWithText(app, "Cancel");
     REQUIRE(cancel != nullptr);
     REQUIRE(cancel->isEnabled());
     cancel->onClick();
     REQUIRE(pumpUntil([&] { return !app.fullScanRunning(); }, 30000));
     CHECK(label->getText().contains("Full scan: Cancelled"));
+    CHECK(cache.findChildFiles(juce::File::findFiles, true, "*.sps").isEmpty());
+    REQUIRE(app.startFolderSpectra(folder.getFullPathName()));
+    REQUIRE(pumpUntil([&] { return spectrumCacheIsFresh(folder.getChildFile("b.wav"), cache); }, 30000));
     setSpectrumCacheFolderForTest({});
 }
 

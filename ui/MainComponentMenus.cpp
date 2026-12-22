@@ -781,9 +781,9 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
                      smart != nullptr && ! smart->progress().running && ! splitBusy
                          && (indexer == nullptr || ! indexer->progress().running));
         menu.addItem(7016, "Spectral analysis (" + juce::String(catalogued) + ")...",
-                     catalogued > 0 && ! splitBusy && ! isBatchRunning()
+                     catalogued > 0 && ! fullScanRunning() && ! splitBusy && ! isBatchRunning()
                          && (spectralAnalysis == nullptr || ! spectralAnalysis->isRunning()));
-        menu.addItem(7017, "Full scan (index, metadata, spectrograms)",
+        menu.addItem(7017, "Full scan (index, metadata)",
                      available && ! splitBusy && ! isBatchRunning()
                          && ! (indexer && indexer->progress().running)
                          && ! (smart && smart->progress().running)

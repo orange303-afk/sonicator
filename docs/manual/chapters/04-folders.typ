@@ -101,12 +101,11 @@ The folder menu carries the actions that make sense for a subtree:
 During discovery, the status area shows the current folder and counts of visited folders and found
 files. The progress bar shows activity until the total is known, then advances during catalog
 checks and audio analysis. Pause and Cancel stay available while the scan runs.
-- *Full scan (index, metadata, spectrograms)* prepares a folder for browsing in one chain: it scans
-  the subtree, then runs smart metadata, then writes the spectrogram cache. Each stage starts only
-  after the previous one stops, each keeps its own progress and its own *Cancel*, and cancelling a
-  stage abandons the rest of the chain instead of starting the next one. Run Full scan again to
-  continue. Saved metadata with current analyzer versions is reused while the file and sidecar
-  are unchanged. Existing, current spectrograms are reused when still in the cache.
+- *Full scan (index, metadata)* indexes the folder and its subfolders, then runs smart metadata.
+  Each stage has its own progress and *Cancel* button. Run Full scan again to continue.
+  Saved metadata is reused if the analyzer version, source and sidecar are unchanged.
+  Choose *Spectral analysis* separately to prepare spectrograms in bulk, or open the Spectrum
+  tab to generate one for the selected file on demand.
 - *Analyze smart metadata* re-runs the metadata pipeline for catalogued files below the folder
   without hashing or importing anything. Use it to refresh metadata under changed options, such
   as enabling Sound Design.

@@ -2274,23 +2274,6 @@ bool MainComponent::startFullScan(const juce::String& folder)
             return p.cancelled || fullScanFailed;
         }, {}
     });
-    steps.push_back({
-        "spectra",
-        [this]
-        {
-            if (!fullScanFailed) fullScanFailed = !startFolderSpectra(fullScanFolder);
-            return !fullScanFailed;
-        },
-        [this] { return jobs.isRunning(JobId::SpectralAnalysis); },
-        [this]
-        {
-            if (!spectralAnalysis) return true;
-            const auto p = spectralAnalysis->progress();
-            fullScanErrors += p.failed;
-            fullScanFailed = p.fatalError;
-            return p.cancelled || fullScanFailed;
-        }, {}
-    });
     if (!jobs.startPipeline(std::move(steps), [this](bool cancelled)
         {
             const juce::String result = fullScanFailed ? "Failed" : cancelled ? "Cancelled"
@@ -2314,7 +2297,7 @@ void MainComponent::pollFullScan()
 
 bool MainComponent::startFolderSpectra(const juce::String& path)
 {
-    if (embeddedUi || !readRepo || (spectralAnalysis && spectralAnalysis->isRunning())) return false;
+    if (embeddedUi || fullScanRunning() || !readRepo || (spectralAnalysis && spectralAnalysis->isRunning())) return false;
     if (!spectralAnalysis) spectralAnalysis = std::make_unique<SpectralAnalysisService>();
     spectralAnalysis->startLoading([catalog = dbPath, path](const auto& cancel)
     {

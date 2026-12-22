@@ -585,3 +585,24 @@ TEST_CASE("Preview replaces legacy overviews wider than the source frame count",
     REQUIRE(updated);
     CHECK(updated->grid.columns == 1024);
 }
+
+TEST_CASE("Only opening Spectrum or selecting a file there builds its preview cache", "[spectral][ui]")
+{
+    TestDirectory t;
+    const auto cache = t.dir.getChildFile("spectra");
+    CacheFolderScope scope(cache);
+    const auto first = t.wave("first.wav", 440.0);
+    const auto second = t.wave("second.wav", 880.0);
+    WaveformDisplay display(t.dir.getChildFile("waveforms"));
+    display.setSize(480, 160);
+    display.setFile(first);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(250);
+    CHECK_FALSE(spectrumCacheIsFresh(first, cache));
+    display.setRenderMode(WaveformDisplay::RenderMode::spectrum);
+    REQUIRE(pumpUntil([&] { return display.spectrumImageReadyForTest()
+                                  && spectrumCacheIsFresh(first, cache); }, 8000));
+    CHECK_FALSE(spectrumCacheIsFresh(second, cache));
+    display.setFile(second);
+    REQUIRE(pumpUntil([&] { return display.spectrumImageReadyForTest()
+                                  && spectrumCacheIsFresh(second, cache); }, 8000));
+}
