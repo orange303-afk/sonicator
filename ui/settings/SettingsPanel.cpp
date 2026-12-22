@@ -74,6 +74,7 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
              &contributionNote, &resetLayout, &overwriteDisposalLabel, &overwriteDisposalBox })
         generalContent.addAndMakeVisible(c);
     generalContent.addAndMakeVisible(contributionPreview);
+    generalContent.addAndMakeVisible(permanentDeletionWarning);
     generalContent.addAndMakeVisible(contributionDelete);
     contributionStatus.setFont(noteFont());
     contributionStatus.setJustificationType(juce::Justification::centredLeft);
@@ -318,12 +319,18 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
         initial.overwriteOriginalDisposal == files::DisposalPolicy::DeletePermanently ? 2 : 1,
         juce::dontSendNotification);
     overwriteDisposalBox.setEnabled(initial.alwaysOverwriteOriginalFiles);
-    overwriteDisposalBox.setTooltip("Delete permanently is not recoverable through Trash. "
-                                    "Delete from disk and duplicate cleanup always ask separately.");
+    overwriteDisposalBox.setTooltip("Delete permanently is not recoverable through Trash.");
     overwriteDisposalBox.onChange = [this]
     {
         current.overwriteOriginalDisposal = overwriteDisposalBox.getSelectedId() == 2
             ? files::DisposalPolicy::DeletePermanently : files::DisposalPolicy::Trash;
+        notifySettings();
+    };
+    permanentDeletionWarning.setComponentID("settingsPermanentDeletionWarning");
+    setPermanentDeletionWarning(initial.confirmPermanentDeletion);
+    permanentDeletionWarning.onClick = [this]
+    {
+        current.confirmPermanentDeletion = permanentDeletionWarning.getToggleState();
         notifySettings();
     };
     privacyHeading.setText("PRIVACY & DATA", juce::dontSendNotification);
@@ -850,6 +857,18 @@ void SettingsPanel::showUpdateResult(const updates::Release& release)
     resized();
 }
 
+void SettingsPanel::setPermanentDeletionWarning(bool enabled)
+{
+    current.confirmPermanentDeletion = enabled;
+    permanentDeletionWarning.setToggleState(enabled, juce::dontSendNotification);
+}
+
+void SettingsPanel::hidePermanentDeletionWarning()
+{
+    permanentDeletionWarning.setVisible(false);
+    resized();
+}
+
 void SettingsPanel::setContributionEnabled(bool enabled)
 {
     contributeDataToggle.setToggleState(enabled, juce::dontSendNotification);
@@ -1039,6 +1058,9 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
         overwriteDisposalLabel.setBounds(area.removeFromLeft(labelColumn));
         overwriteDisposalBox.setBounds(area.removeFromLeft(220));
     });
+    if (permanentDeletionWarning.isVisible())
+        add(26, studio::spacingTight, [this](juce::Rectangle<int> area)
+        { permanentDeletionWarning.setBounds(area.withTrimmedLeft(labelColumn)); });
 
     section(workspaceHeading, studio::spacingSection);
     add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)

@@ -635,25 +635,48 @@ void MainComponent::showEditTagsMenu()
             safe->reloadLibrary();
         });
 }
+namespace
+{
+constexpr int moveFolderToTrash = 7020;
+constexpr int deleteFolderCompletely = 7021;
+
+void addFolderDeletionItems(juce::PopupMenu& menu)
+{
+    menu.addSeparator();
+    menu.addColouredItem(moveFolderToTrash, "Move to trash", theme::danger);
+    menu.addColouredItem(deleteFolderCompletely, "Delete completely", theme::danger);
+}
+}
+
 void MainComponent::showFavoriteContextMenu(const juce::String& path, juce::Point<int> screenPosition)
 {
-    // Only favorite roots get the menu; children are already covered by their root.
-    if (path.isEmpty() || ! isFavoriteFolder(path)) return;
+    if (path.isEmpty()) return;
+    const juce::File folder(path);
+    const bool favoriteRoot = isFavoriteFolder(path);
+    const bool canDelete = canDeleteFolderFromDisk(folder);
+    if (!favoriteRoot && !canDelete) return;
     juce::PopupMenu menu;
     menu.setLookAndFeel(&look);
-    menu.addItem(7201, "Remove from favorites");
-    menu.addItem(7202, "Rename folder...");
-    if (! embeddedUi) menu.addItem(7203, "Find duplicates...");
+    if (favoriteRoot)
+    {
+        menu.addItem(7201, "Remove from favorites");
+        menu.addItem(7202, "Rename folder...");
+        if (! embeddedUi) menu.addItem(7203, "Find duplicates...");
+    }
+    if (canDelete) addFolderDeletionItems(menu);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&favorites).withTargetScreenArea(
                            { screenPosition.x, screenPosition.y, 1, 1 })
                            .withMaximumNumColumns(1)
                            .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::downwards),
-        [safe = juce::Component::SafePointer<MainComponent>(this), path](int result)
+        [safe = juce::Component::SafePointer<MainComponent>(this), path, catalog = dbPath](int result)
         {
-            if (safe == nullptr) return;
+            if (safe == nullptr || safe->dbPath != catalog) return;
             if (result == 7201) safe->toggleFavoriteFolder(path);
             else if (result == 7202) safe->promptRenameFolder(path);
             else if (result == 7203) safe->openDuplicateCleanup(path);
+            else if (result == moveFolderToTrash || result == deleteFolderCompletely)
+                safe->confirmFolderDeletion(juce::File(path), result == moveFolderToTrash
+                    ? files::DisposalPolicy::Trash : files::DisposalPolicy::DeletePermanently);
         });
 }
 void MainComponent::promptRenameFolder(const juce::String& path)
@@ -789,6 +812,7 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
         menu.addSeparator();
         menu.addItem(7008, "Remove from library...", autoTagIdle && ! embeddedUi);
     }
+    if (canDeleteFolderFromDisk(folder)) addFolderDeletionItems(menu);
     const juce::String folderPath = path;
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&folders).withTargetScreenArea(
                            { screenPosition.x, screenPosition.y, 1, 1 })
@@ -798,6 +822,12 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
          catalogPath = dbPath, genreNames, screenPosition](int result)
         {
             if (safe == nullptr || result == 0 || safe->dbPath != catalogPath) return;
+            if (result == moveFolderToTrash || result == deleteFolderCompletely)
+            {
+                safe->confirmFolderDeletion(juce::File(folderPath), result == moveFolderToTrash
+                    ? files::DisposalPolicy::Trash : files::DisposalPolicy::DeletePermanently);
+                return;
+            }
             if (result == 7014)
             {
                 safe->showRoundTagMenuForFolder(folderPath,
@@ -841,16 +871,8 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
             }
             if (result == 7016)
             {
-                std::vector<juce::File> spectralFiles;
-                if (safe->readRepo != nullptr)
-                {
-                    for (const auto& record : safe->readRepo->pageInFolder(folderPath, 100000))
-                    {
-                        const juce::File file(record.filePath);
-                        if (file.existsAsFile()) spectralFiles.push_back(file);
-                    }
-                }
-                safe->startSpectralAnalysis(std::move(spectralFiles));
+                if (safe->dbPath == catalogPath && !safe->fullScanRunning())
+                    safe->startFolderSpectra(folderPath);
                 return;
             }
             try
@@ -1013,7 +1035,6 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
         existingFiles.push_back(file);
         if (! FileScanner::isMetadataOnlyFormat(file)) splitCandidates.push_back(file);
     }
-    const auto deleteCandidates = diskDeletionCandidates(selection);
     // Embedded banks and disc images are metadata-only for scanning, and a disc sample row has a
     // synthetic path, so they are collected from the records rather than from the file list.
     const auto extractCandidates = collectExtractCandidates(selection,
@@ -1297,8 +1318,21 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
     if (! embeddedUi)
     {
         menu.addSeparator();
-        menu.addColouredItem(9028, "Delete from disk...", theme::danger,
-                             ! deleteCandidates.empty(), false, juce::Image());
+        const bool canDelete = !diskDeletionCandidates(selection).empty();
+        const auto addDeleteAction = [&](int id, const juce::String& commandId)
+        {
+            const auto* command = commands.find(commandId);
+            jassert(command != nullptr);
+            if (command == nullptr) return;
+            juce::PopupMenu::Item item(command->name);
+            item.itemID = id;
+            item.isEnabled = canDelete;
+            item.colour = theme::danger;
+            item.shortcutKeyDescription = formatShortcuts(effectiveShortcuts(*command, shortcutProfile));
+            menu.addItem(std::move(item));
+        };
+        addDeleteAction(9028, "library.deleteFromDisk");
+        addDeleteAction(9032, "library.deletePermanently");
         // Duplicate cleanup is a whole-catalog action; it lives in the library menu and here.
         menu.addItem(9029, "Find duplicates...", ! isSplitRunning() && ! isExtractRunning()
                                                    && ! isNormalizeRunning() && ! isBatchRunning());
@@ -1315,7 +1349,7 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                            .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::downwards),
         [safe = juce::Component::SafePointer<MainComponent>(this), ids, allStarred, allHave, recent,
          files = selection, leadRef = lead, leadPath = lead.filePath, leadHash = lead.fileHash,
-         deleteCandidates, ignoredPaths, allIgnored, anyInherited, splitCandidates,
+         ignoredPaths, allIgnored, anyInherited, splitCandidates,
          extractCandidates, customList,
           standardTypes, normalizeRecords, genreNames, catalogPath = dbPath,
           roundTagPillCentre](int result)
@@ -1331,7 +1365,7 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
             // Defence in depth: the plugin hides these items, and no path may start them either.
             if (safe->embeddedUi && (result == 9005 || result == 9006 || result == 9007
                                      || result == 9008 || result == 9010 || result == 9025
-                                     || result == 9028 || result == 9029 || result == 9031))
+                                     || result == 9028 || result == 9029 || result == 9031 || result == 9032))
                 return;
             if ((safe->isSplitRunning() || safe->isExtractRunning())
                 && result != 9000 && result != 9002 && result != 9004)
@@ -1343,7 +1377,12 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
             {
                 if (result == 9028)
                 {
-                    safe->deleteFilesFromDisk(deleteCandidates);
+                    safe->deleteFilesFromDisk(files);
+                    return;
+                }
+                if (result == 9032)
+                {
+                    safe->deleteFilesPermanently(files);
                     return;
                 }
                 if (result == 9029)

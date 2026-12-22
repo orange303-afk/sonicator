@@ -12,7 +12,7 @@ enum class IndexingStage { Discovering, Checking, Analyzing, Finalizing };
 
 struct IndexingProgress
 {
-    bool running = false, paused = false, cancelled = false, finalizing = false;
+    bool running = false, paused = false, cancelled = false, finalizing = false, fatalError = false;
     IndexingStage stage = IndexingStage::Discovering;
     size_t foldersVisited = 0, filesFound = 0, checked = 0;
     int total = 0, processed = 0, analyzed = 0, skipped = 0, failed = 0, duplicates = 0;

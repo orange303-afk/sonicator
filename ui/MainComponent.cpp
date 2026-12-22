@@ -187,12 +187,14 @@ void MainComponent::registerCommands()
     {
         CommandSpec remove;
         remove.id = "library.deleteFromDisk";
-        remove.name = "Delete from disk...";
+        remove.name = "Move to trash";
         remove.description = "Delete selected files with Undo until Sonicator closes";
         remove.category = "Library";
         remove.scope = CommandScope::library;
-        remove.defaults = { juce::KeyPress(juce::KeyPress::deleteKey),
-                            juce::KeyPress(juce::KeyPress::backspaceKey) };
+        remove.defaults = { juce::KeyPress(juce::KeyPress::backspaceKey) };
+#if !JUCE_MAC
+        remove.defaults.insert(remove.defaults.begin(), juce::KeyPress(juce::KeyPress::deleteKey));
+#endif
         remove.destructive = true;
         auto deletionState = [this]
         {
@@ -202,17 +204,23 @@ void MainComponent::registerCommands()
                 : CommandState::ready();
         };
         addCommand(std::move(remove), deletionState,
-                   [this] { deleteFilesFromDisk(library.getSelectedSamples(), false); });
+                   [this] { deleteFilesFromDisk(library.getSelectedSamples()); });
 
         CommandSpec permanent;
         permanent.id = "library.deletePermanently";
-        permanent.name = "Delete selected files permanently";
-        permanent.description = "Delete from disk without confirmation or undo";
+        permanent.name = "Delete completely";
+        permanent.description = "Permanently delete selected files";
         permanent.category = "Library";
         permanent.scope = CommandScope::library;
-        permanent.defaults = { juce::KeyPress(juce::KeyPress::deleteKey, juce::ModifierKeys::shiftModifier, 0) };
+#if JUCE_MAC
+        const auto permanentKey = juce::KeyPress::backspaceKey;
+#else
+        const auto permanentKey = juce::KeyPress::deleteKey;
+#endif
+        permanent.defaults = { juce::KeyPress(permanentKey, juce::ModifierKeys::shiftModifier, 0) };
         permanent.destructive = true;
-        addCommand(std::move(permanent), std::move(deletionState), [this] { permanentlyDeleteSelectedFiles(); });
+        addCommand(std::move(permanent), std::move(deletionState),
+                   [this] { deleteFilesPermanently(library.getSelectedSamples()); });
 
         CommandSpec undo;
         undo.id = "library.undoDeleteFromDisk";
@@ -1037,11 +1045,13 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     };
     cancel.onClick = [this]
     {
+        if (fullScanRunning()) jobs.cancelPipeline();
+        if (spectralAnalysis && spectralAnalysis->isRunning()) { spectralAnalysis->cancel(); return; }
         if (splitter && splitter->progress().running) splitter->cancel();
         else if (indexer && indexer->progress().running) indexer->cancel();
         else if (smart && smart->progress().running) smart->cancel();
         else if (tagging && tagging->progress().running) tagging->cancel();
-        else if (autoTag) autoTag->cancel();
+        else if (autoTag && autoTag->progress().running) autoTag->cancel();
         else if (normalizer && normalizer->progress().running) normalizer->cancel();
         else if (vectorPass != nullptr && vectorPass->isRunning()) vectorPass->cancel();
     };
@@ -1339,6 +1349,8 @@ MainComponent::~MainComponent()
     session.detachCatalog();
     if (cleanupCatalogWork.valid()) cleanupCatalogWork.wait();
     if (folderGenreWork.valid()) folderGenreWork.wait();
+    if (folderDeletionWork.valid()) folderDeletionWork.wait();
+    folderDeletionProgress.deleteAndZero();
     if (cloudBuilder) cloudBuilder.reset(); // stops and waits for the layout worker
     if (hoverPool) { hoverPool->removeAllJobs(true, -1); hoverPool.reset(); }
     ++(*cloudHoverGeneration);
@@ -2403,6 +2415,11 @@ void MainComponent::setSelectedBpm(double bpm)
 
 void MainComponent::prepareForQuit(std::function<void(bool)> done)
 {
+    if (folderDeletionWork.valid())
+    {
+        done(false);
+        return;
+    }
     preview.withUnsavedEditsConfirmed(std::move(done));
 }
 
@@ -2968,11 +2985,11 @@ void MainComponent::filesDropped(const juce::StringArray& files, int, int)
 }
 void MainComponent::timerCallback()
 {
+    finishFolderDeletion();
+    if (folderDeletionWork.valid()) return;
     engine.servicePendingHostActions();
     pollMatchBatch();
-    pollSpectralAnalysis();
     pollSimilarSearch();
-    pollFullScan();
     pollCloudBuild();
     if (cloudVisible && cloudPanel != nullptr && cloudBuilder != nullptr)
     {
@@ -3046,7 +3063,7 @@ void MainComponent::timerCallback()
     const bool previewRunning = batchPreview != nullptr && batchPreview->isRunning();
     const bool describeRunning = vectorPass != nullptr && vectorPass->isRunning();
     const auto snap = jobs.busySnapshot();
-    const bool busy = snap.anyBusy;
+    const bool busy = snap.anyBusy || fullScanRunning();
     activityDot.setActive(busy);
     pause.setEnabled(! snap.splitRunning && snap.anyPausable);
     cancel.setEnabled(! snap.batchRunning && busy && ! snap.folderGenreRunning);
@@ -3261,11 +3278,13 @@ void MainComponent::timerCallback()
         }
         reloadLibrary(); requestFolderTreeRefresh(); refreshFavorites();
         // New or changed audio invalidates its smart result; rebuild metadata in the background.
-        if (! p.cancelled && smart && ! smart->progress().running) smart->start();
+        if (!fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running) smart->start();
     }
     wasRunning = p.running;
     if (smartWasRunning && ! smartRunning) reloadLibrary();
     smartWasRunning = smartRunning;
+    pollSpectralAnalysis();
+    pollFullScan();
     if (taggingWasRunning && ! taggingRunning) reloadLibrary();
     taggingWasRunning = taggingRunning;
     if (autoTagPreparing && autoTagWasRunning && ! autoTagRunning)
@@ -3290,7 +3309,7 @@ void MainComponent::timerCallback()
     extractWasRunning = extractRunning;
     if (normalizeWasRunning && ! normalizeRunning) finishNormalize();
     normalizeWasRunning = normalizeRunning;
-    if (! pendingSplitScan.isEmpty() && splitScanApproved && indexer && ! indexer->progress().running
+    if (!fullScanRunning() && ! pendingSplitScan.isEmpty() && splitScanApproved && indexer && ! indexer->progress().running
         && ! (smart && smart->progress().running)
         && ! (tagging && tagging->progress().running)
         && ! (autoTag && autoTag->progress().running)
@@ -3308,7 +3327,7 @@ void MainComponent::timerCallback()
             pendingSplitScan = folders;
         }
     }
-    if (! pendingExtractScan.isEmpty() && ! isExtractRunning() && indexer != nullptr
+    if (!fullScanRunning() && ! pendingExtractScan.isEmpty() && ! isExtractRunning() && indexer != nullptr
         && ! indexer->progress().running && ! (smart && smart->progress().running)
         && ! (tagging && tagging->progress().running)
         && ! (autoTag && autoTag->progress().running) && ! isSplitRunning())

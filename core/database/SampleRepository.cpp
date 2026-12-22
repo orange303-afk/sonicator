@@ -1958,13 +1958,33 @@ std::vector<PathEntry> SampleRepository::physicalPathsInFolder(const juce::Strin
         out.push_back({ s.integer(0), s.text(1), s.integer(2) != 0, s.text(3) });
     return out;
 }
-std::vector<int64_t> SampleRepository::idsInFolder(const juce::String& folder, bool includeDiscContents) const{
+std::vector<juce::File> SampleRepository::spectralFilesInFolder(
+    const juce::String& folder, const std::function<bool()>& cancel) const
+{
+    std::vector<juce::File> files;
+    if (folder.isEmpty()) return files;
+    std::lock_guard lock(db.mutex);
+    auto [lower, upper] = folderRange(folder);
+    FilterSql parts;
+    parts.where += " AND samples.path>=? AND samples.path<? AND COALESCE(samples.missing,0)=0 AND samples.container_path=''";
+    parts.params.emplace_back(lower);
+    parts.params.emplace_back(upper);
+    appendIgnore(parts, ignoredPathsLocked());
+    appendStereoVisibility(parts);
+    detail::Statement rows(db.handle, ("SELECT samples.path FROM samples" + parts.where).toRawUTF8());
+    bindFilter(rows, parts);
+    while (!cancel() && rows.step()) files.emplace_back(rows.text(0));
+    return files;
+}
+
+std::vector<int64_t> SampleRepository::idsInFolder(const juce::String& folder, bool includeDiscContents, bool availableOnly) const{
     std::vector<int64_t> out;
     if (folder.isEmpty()) return out;
     std::lock_guard lock(db.mutex);
     auto [lower, upper] = folderRange(folder);
     FilterSql parts;
     parts.where += " AND samples.path>=? AND samples.path<?";
+    if (availableOnly) parts.where += " AND COALESCE(samples.missing,0)=0";
     if (! includeDiscContents) parts.where += " AND samples.container_path=''";
     parts.params.emplace_back(lower); parts.params.emplace_back(upper);
     appendIgnore(parts, ignoredPathsLocked());

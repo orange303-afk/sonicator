@@ -56,6 +56,8 @@ TEST_CASE("Three hundred thousand rows finalize quickly with correct missing fla
             if (detail.containsIgnoreCase("TEMP B-TREE")) pageTempSort = true;
         }
         sqlite3_finalize(s); sqlite3_close(raw);
+        CHECK(repo.spectralFilesInFolder(audio.getFullPathName(), [] { return false; }).size() == 300000);
+        CHECK(repo.spectralFilesInFolder(audio.getFullPathName(), [] { return true; }).empty());
         REQUIRE_FALSE(tempSort);
         REQUIRE(usesSortIndex);
         REQUIRE_FALSE(pageTempSort);

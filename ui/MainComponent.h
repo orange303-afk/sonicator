@@ -331,6 +331,9 @@ private:
     // Full scan of one folder: index, then metadata, then spectrograms, each stage after the last
     // has stopped. The stages are the existing services, so their own progress and cancel apply.
     juce::String fullScanFolder;
+    bool fullScanFailed = false;
+    int fullScanErrors = 0;
+    bool startFolderSpectra(const juce::String&);
     void pollFullScan();
     std::unique_ptr<search::SimilarityService> similarSearch;
     // The whole-library description pass behind Find similar: started explicitly, resumable, and
@@ -553,12 +556,22 @@ private:
     void showFolderContextMenu(const juce::String& path, bool allSamples, juce::Point<int> screenPosition);
     // Physical deletion of the selected rows' files. Confirms first, moves to Trash only, then
     // removes the catalog rows. Exports and container members are refused, never widened.
-    void deleteFilesFromDisk(std::vector<SampleRecord> records, bool confirm = true);
-    void performDeleteFromDisk(std::vector<SampleRecord> records);
+    bool canStartDiskDeletion(const std::vector<SampleRecord>&);
+    void deleteFilesFromDisk(const std::vector<SampleRecord>& records);
     void refreshAfterDiskDeletion();
-    void permanentlyDeleteSelectedFiles();
+    void deleteFilesPermanently(const std::vector<SampleRecord>& records);
+    void performPermanentDeletion(const std::vector<SampleRecord>& records,
+                                  const std::map<juce::String, juce::uint64>& fileIds,
+                                  size_t requested, bool skipWarning);
     std::vector<SampleRecord> diskDeletionCandidates(const std::vector<SampleRecord>&) const;
     bool diskDeletionBlocked() const;
+    bool canDeleteFolderFromDisk(const juce::File&) const;
+    void confirmFolderDeletion(const juce::File&, files::DisposalPolicy);
+    void finishFolderDeletion();
+    std::future<files::DisposalOutcome> folderDeletionWork;
+    juce::Component::SafePointer<juce::AlertWindow> folderDeletionProgress;
+    juce::File deletingFolder;
+    files::DisposalPolicy folderDeletionPolicy = files::DisposalPolicy::Trash;
     void explainDiskDeletionBlocked(bool restoring);
     void undoDiskDeletion();
     void finishDiskDeletions() noexcept;

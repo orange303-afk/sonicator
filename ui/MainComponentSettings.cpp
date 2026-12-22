@@ -566,6 +566,7 @@ void MainComponent::applySettings(const AppSettings& next)
     appSettings.scalePercent = AppSettings::clampScale(next.scalePercent);
     appSettings.language = next.language;
     appSettings.alwaysOverwriteOriginalFiles = next.alwaysOverwriteOriginalFiles;
+    if (!embeddedUi) appSettings.confirmPermanentDeletion = next.confirmPermanentDeletion;
     appSettings.overwriteOriginalDisposal = next.overwriteOriginalDisposal;
     appSettings.roundTagMenu = next.roundTagMenu;
     appSettings.soundDesignEnabled = next.soundDesignEnabled;
@@ -634,6 +635,7 @@ void MainComponent::applySettings(const AppSettings& next)
             if (!embeddedUi)
             {
                 saved.automaticCrashReports = appSettings.automaticCrashReports;
+                saved.confirmPermanentDeletion = appSettings.confirmPermanentDeletion;
                 saved.spectraLimitGB = appSettings.spectraLimitGB;
             }
             saved.spectralCache = appSettings.spectralCache;
@@ -649,6 +651,7 @@ void MainComponent::showEmbeddedSettings()
 {
     if (embeddedSettingsHost != nullptr) { embeddedSettingsHost->toFront(true); return; }
     auto panel = std::make_unique<SettingsPanel>(appSettings,dbPath,indexer && indexer->progress().running);
+    if (embeddedUi) panel->hidePermanentDeletionWarning();
     panel->setComponentID("settingsPanel");
     panel->onSettingsChanged = [this](AppSettings next) { applySettings(next); };
     wireContributionPanel(*panel);
@@ -839,6 +842,11 @@ void MainComponent::showSettings()
 bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, juce::String& error)
 {
     error.clear();
+    if (folderDeletionWork.valid())
+    {
+        error = "Wait for the folder removal to finish.";
+        return false;
+    }
     if (folderGenreWork.valid())
     {
         error = "Wait for folder genre assignment to finish before switching catalogs.";

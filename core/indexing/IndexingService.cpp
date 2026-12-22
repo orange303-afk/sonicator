@@ -119,8 +119,8 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
     { std::lock_guard lock(stateMutex); state.workers = workerCount; }
     std::deque<AnalysisOutcome> completed;
     std::atomic<size_t> nextIndex { 0 };
-    // Bumped before a worker starts, so a fast first file cannot decrement before the increment.
-    std::atomic<int> runningWorkers { 0 };
+    // Reserve every slot before launching so early exits cannot signal premature completion.
+    std::atomic<int> runningWorkers { workerCount };
     // Set when the writer cannot continue (a catalog write threw). Unlike Cancel it drops every
     // unqueued result but must still release the workers: they are joined before the rethrow.
     std::atomic<bool> abort { false };
@@ -128,6 +128,13 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
     // Bounded, so a fast analyzer cannot pile thousands of records up in memory.
     const size_t maxPending = (size_t) workerCount * 2 + 1;
     const auto stopRequested = [this, &abort] { return cancelled.load() || abort.load(); };
+
+    const auto workerCheckpoint = [this, &stopRequested]
+    {
+        std::unique_lock lock(pauseMutex);
+        pauseCondition.wait(lock, [&] { return !paused || stopRequested(); });
+        return stopRequested();
+    };
 
     struct WorkerDone
     {
@@ -148,7 +155,7 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
     };
 
     auto body = [this, &pending, &completed, &nextIndex, &runningWorkers, &allWorkersDone,
-                 maxPending, &stopRequested]
+                 maxPending, &stopRequested, &workerCheckpoint]
     {
         WorkerDone done { runningWorkers, allWorkersDone, pipelineMutex, pipelineChanged };
         for (;;)
@@ -156,15 +163,15 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
             if (stopRequested()) break;
             const size_t index = nextIndex.fetch_add(1);
             if (index >= pending.size()) break;
-            if (checkpoint()) break; // pause and cancel are honoured between files
+            if (workerCheckpoint()) break; // pause and cancel are honoured between files
             const auto& entry = pending[index];
             { std::lock_guard lock(stateMutex); state.current = entry.file.getFileName(); }
             SampleRecord result;
             try
             {
                 result = FileScanner::isMetadataOnlyFormat(entry.file)
-                    ? analyzeMetadataAsset(entry.file, [this] { return checkpoint(); })
-                    : BasicAnalyzer().analyzeAndHash(entry.file, [this] { return checkpoint(); });
+                    ? analyzeMetadataAsset(entry.file, workerCheckpoint)
+                    : BasicAnalyzer().analyzeAndHash(entry.file, workerCheckpoint);
             }
             catch (const std::exception& e)
             {
@@ -200,7 +207,6 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
     std::vector<std::unique_ptr<AnalysisWorker>> workers;
     for (int i = 0; i < workerCount; ++i)
     {
-        ++runningWorkers;
         auto worker = std::make_unique<AnalysisWorker>(body);
         if (worker->start())
         {
@@ -215,6 +221,7 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
         }
     }
 
+    if (workers.empty()) throw std::runtime_error("Cannot start analysis workers");
     // The service thread is the only writer, so SQLite sees one connection and one order.
     try
     {
@@ -252,6 +259,7 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
             std::lock_guard lock(pipelineMutex);
             abort = true;
         }
+        setPaused(false);
         pipelineChanged.notify_all();
         pipelineSpace.notify_all();
         for (auto& worker : workers) worker->join();
@@ -394,7 +402,7 @@ void IndexingService::run()
     }
     catch (const std::exception& e)
     {
-        std::lock_guard lock(stateMutex); state.message = juce::String::fromUTF8(e.what()); state.finalizing = false;
+        std::lock_guard lock(stateMutex); state.fatalError = true; state.message = juce::String::fromUTF8(e.what()); state.finalizing = false;
     }
     std::lock_guard lock(stateMutex);
     state.running = false; state.paused = false; state.cancelled = cancelled;

@@ -9,6 +9,9 @@
  #include <sys/syscall.h>
  #include <unistd.h>
 #endif
+#if JUCE_MAC || JUCE_LINUX
+ #include <sys/stat.h>
+#endif
 
 namespace sonicator::files
 {
@@ -86,11 +89,11 @@ DisposalOutcome restoreStagedDeletion(const juce::File& staged, const juce::File
     return { true, {}, {} };
 }
 
-DisposalOutcome recycleStagedDeletion(const juce::File& staged)
+namespace
+{
+DisposalOutcome moveToSystemTrash(const juce::File& path)
 {
    #if JUCE_WINDOWS
-    if (!staged.existsAsFile() || staged.isSymbolicLink() || staged.getParentDirectory().isSymbolicLink())
-        return { false, "Cannot recycle staged file: " + staged.getFullPathName(), staged };
     const auto com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HRESULT result = com;
     BOOL aborted = TRUE;
@@ -102,7 +105,7 @@ DisposalOutcome recycleStagedDeletion(const juce::File& staged)
         result = operation->SetOperationFlags(FOFX_RECYCLEONDELETE | FOF_SILENT | FOF_NOERRORUI
                                               | FOFX_EARLYFAILURE | FOF_WANTNUKEWARNING);
     if (SUCCEEDED(result))
-        result = SHCreateItemFromParsingName(staged.getFullPathName().toWideCharPointer(), nullptr,
+        result = SHCreateItemFromParsingName(path.getFullPathName().toWideCharPointer(), nullptr,
                                             IID_PPV_ARGS(&item));
     if (SUCCEEDED(result)) result = operation->DeleteItem(item, nullptr);
     if (SUCCEEDED(result)) result = operation->PerformOperations();
@@ -110,11 +113,19 @@ DisposalOutcome recycleStagedDeletion(const juce::File& staged)
     if (item != nullptr) item->Release();
     if (operation != nullptr) operation->Release();
     if (SUCCEEDED(com)) CoUninitialize();
-    if (SUCCEEDED(result) && !aborted && !staged.exists()) return { true, {}, {} };
-    return { false, "Could not recycle staged file: " + staged.getFullPathName(), staged };
+    if (SUCCEEDED(result) && !aborted && !path.exists()) return { true, {}, {} };
    #else
-    return disposeFile(staged, DisposalPolicy::Trash);
+    if (path.moveToTrash() && !path.exists()) return { true, {}, {} };
    #endif
+    return { false, "Could not move to Trash: " + path.getFullPathName(), path };
+}
+}
+
+DisposalOutcome recycleStagedDeletion(const juce::File& staged)
+{
+    if (!staged.existsAsFile() || staged.isSymbolicLink() || staged.getParentDirectory().isSymbolicLink())
+        return { false, "Cannot recycle staged file: " + staged.getFullPathName(), staged };
+    return moveToSystemTrash(staged);
 }
 
 juce::String disposalPolicyToString(const DisposalPolicy policy)
@@ -153,6 +164,79 @@ DisposalOutcome disposeFile(const juce::File& file, const DisposalPolicy policy)
     }
     if (! file.deleteFile())
         return { false, "Could not delete the file: " + file.getFullPathName(), file };
+    return { true, {}, {} };
+}
+
+DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, juce::uint64 expectedId)
+{
+   #if JUCE_WINDOWS
+    const auto path = folder.getFullPathName();
+    if (path.startsWith("\\\\"))
+    {
+        auto segments = juce::StringArray::fromTokens(path, "\\", {});
+        segments.removeEmptyStrings();
+        if (segments.size() <= 2) return { false, "Cannot remove a network share root: " + path, folder };
+    }
+   #endif
+    const auto unchanged = [&]
+    {
+        return folder != folder.getParentDirectory() && folder.isDirectory() && !folder.isSymbolicLink()
+            && !hasLinkedParent(folder) && expectedId != 0 && folder.getFileIdentifier() == expectedId;
+    };
+    if (!unchanged()) return { false, "Folder is unavailable or has changed: " + folder.getFullPathName(), folder };
+
+   #if JUCE_LINUX
+    // Bind mounts can have the same device number as their parent.
+    juce::StringArray mountInfo;
+    juce::File("/proc/self/mountinfo").readLines(mountInfo);
+    if (mountInfo.isEmpty()) return { false, "Cannot verify the folder's mount points.", folder };
+    for (const auto& line : mountInfo)
+    {
+        const auto fields = juce::StringArray::fromTokens(line, " ", {});
+        if (fields.size() < 5) continue;
+        const juce::File mount(fields[4].replace("\\040", " ").replace("\\011", "\t")
+                                      .replace("\\012", "\n").replace("\\134", "\\"));
+        if (mount == folder || mount.isAChildOf(folder))
+            return { false, "Folder contains a mount point: " + mount.getFullPathName(), folder };
+    }
+   #endif
+
+   #if JUCE_MAC || JUCE_LINUX
+    const auto volume = [](const juce::File& path, struct stat& info)
+    {
+        return lstat(path.getFullPathName().toRawUTF8(), &info) == 0;
+    };
+    struct stat parentInfo {};
+    if (!volume(folder.getParentDirectory(), parentInfo))
+        return { false, "Cannot inspect the folder location: " + folder.getFullPathName(), folder };
+   #endif
+    std::vector<juce::File> directories { folder };
+    while (!directories.empty())
+    {
+        const auto directory = directories.back();
+        directories.pop_back();
+       #if JUCE_MAC || JUCE_LINUX
+        struct stat info {};
+        if (!volume(directory, info) || !S_ISDIR(info.st_mode) || info.st_dev != parentInfo.st_dev)
+            return { false, "Cannot remove a folder on a mounted volume: " + directory.getFullPathName(), folder };
+       #endif
+        if (directory.isSymbolicLink() || directory.getFileName().startsWithIgnoreCase(pendingDeletePrefix))
+            return { false, "Folder contains a link or pending Sonicator undo data: " + directory.getFullPathName(), folder };
+        for (const auto& entry : juce::RangedDirectoryIterator(directory, false, "*",
+                 juce::File::findFilesAndDirectories, juce::File::FollowSymlinks::no))
+        {
+            const auto& child = entry.getFile();
+            if (child.isSymbolicLink() || child.getFileName().startsWithIgnoreCase(pendingDeletePrefix))
+                return { false, "Folder contains a link or pending Sonicator undo data: " + child.getFullPathName(), folder };
+            if (entry.isDirectory()) directories.push_back(child);
+        }
+    }
+
+    if (!unchanged()) return { false, "Folder changed before removal: " + folder.getFullPathName(), folder };
+    if (policy == DisposalPolicy::Trash) return moveToSystemTrash(folder);
+    if (!folder.deleteRecursively(false) || folder.exists())
+        return { false, "Could not completely delete the folder: " + folder.getFullPathName()
+                        + ". Some items may have been deleted. Scan the folder to update the catalog.", folder };
     return { true, {}, {} };
 }
 } // namespace sonicator::files

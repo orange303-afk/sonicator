@@ -118,6 +118,7 @@ struct AppSettings
     // Skips the Save / Normalize confirmation dialogs and replaces the original file directly.
     // Formats without a writer still get a copy.
     bool alwaysOverwriteOriginalFiles = false;
+    bool confirmPermanentDeletion = true;
     // What happens to the file an overwrite replaces. Never applies to Delete from disk or to
     // duplicate cleanup, which always ask separately.
     files::DisposalPolicy overwriteOriginalDisposal = files::DisposalPolicy::Trash;

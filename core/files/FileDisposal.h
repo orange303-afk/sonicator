@@ -32,4 +32,6 @@ DisposalOutcome recycleStagedDeletion(const juce::File& staged);
 DisposalOutcome restoreStagedDeletion(const juce::File& staged, const juce::File& original);
 
 DisposalOutcome disposeFile(const juce::File& file, DisposalPolicy policy);
+// Disposes a whole directory. Refuses links, mounted volumes and pending Sonicator undo data.
+DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, juce::uint64 expectedId);
 } // namespace sonicator::files

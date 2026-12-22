@@ -5,12 +5,18 @@ symbolic link, and nothing is deleted permanently unless the person chose that e
 
 ## Delete from disk
 
-With focus in the file list, Delete or Backspace removes the selected files immediately. The red
-Delete from disk menu action still asks for confirmation. Ctrl+Z on Windows and Linux or Command+Z
-on macOS restores the latest batch to its original locations, with its catalog rows and tags.
-Shift+Delete permanently removes the selection without confirmation. Undo cannot restore it.
+Use **Move to trash** in the file menu or press Backspace in the file list to remove the selection.
+Delete also works on Windows and Linux. Ctrl+Z on Windows and Linux or Command+Z on macOS restores the latest batch to its
+original locations, with its catalog rows and tags.
+
+**Delete completely** (Shift+Backspace on macOS, Shift+Delete on Windows and Linux) bypasses the Trash and cannot be undone. The warning
+appears before deletion unless you choose **Don't show again** and confirm. To bring it back,
+enable **Warn before permanently deleting files** in Settings → General → Editing. Both menu
+items display their current shortcuts.
 
 - Embedded entries, symbolic links, exports and files with unsaved edits are protected.
+- Permanent deletion requires a stable file identifier. If another application prevents
+  verification, close the file in that application and retry.
 - A scan, analysis or batch job blocks deletion and restoration. A dialog tells the user to wait
   for the job to finish or cancel it.
 - Pending files stay on their original volume in staging folders alongside their sources. The
@@ -21,6 +27,18 @@ Shift+Delete permanently removes the selection without confirmation. Undo cannot
   Ordinary Delete and Backspace never fall back to permanent deletion.
 
 Implementation lives in `ui/MainComponentJobs.cpp` and `core/files/FileDisposal.cpp`.
+
+## Folder removal
+
+The Folders and Favorites menus offer **Move to trash** and **Delete completely** for directories.
+Both confirm the full path and apply to the entire directory, including uncatalogued files. Restore
+a trashed folder from the system Trash and add it to Sonicator again. Permanent removal bypasses
+the Trash. The file-list shortcuts apply to selected files.
+
+Sonicator refuses linked folders, trees containing links or mounted volumes, folders containing
+pending Undo data, and directories that contain the current catalog, settings or protected exports.
+These checks include the resolved locations of redirected folders.
+The catalog is updated after the folder leaves its original location.
 
 ## Duplicate review and cleanup
 
@@ -90,8 +108,8 @@ disposal fails, the save is still reported as successful and the retained copy's
 
 Even with `Always overwrite original files` on, a permanent disposal still shows one explicit
 warning before the file is replaced; the overwrite shortcut never hides an irreversible delete.
-The setting never applies to `Delete from disk...` or to duplicate cleanup, which carry their own
-confirmation. New and existing profiles default to Trash.
+The overwrite setting controls replacement of originals. The file list and duplicate cleanup
+have their own deletion commands. New and existing profiles default to Trash for replacements.
 
 Implementation: `core/edit/AudioEditWriter.cpp` (`publishReplacement`), `NormalizeService.cpp`,
 `ui/settings/SettingsPanel.cpp`, `core/settings/AppSettings.h`.

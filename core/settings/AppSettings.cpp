@@ -208,6 +208,7 @@ AppSettings SettingsStore::load() const
     settings.spectraFolder = object->getProperty("spectraFolder").toString();
     settings.alwaysOverwriteOriginalFiles = readBool("alwaysOverwriteOriginalFiles",
                                                     settings.alwaysOverwriteOriginalFiles);
+    settings.confirmPermanentDeletion = readBool("confirmPermanentDeletion", settings.confirmPermanentDeletion);
     settings.overwriteOriginalDisposal = files::disposalPolicyFromString(
         object->getProperty("overwriteOriginalDisposal").toString(),
         settings.overwriteOriginalDisposal);
@@ -304,6 +305,7 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("automaticCrashReports", settings.automaticCrashReports);
     object->setProperty("spectraFolder", settings.spectraFolder);
     object->setProperty("alwaysOverwriteOriginalFiles", settings.alwaysOverwriteOriginalFiles);
+    object->setProperty("confirmPermanentDeletion", settings.confirmPermanentDeletion);
     object->setProperty("overwriteOriginalDisposal",
                         files::disposalPolicyToString(settings.overwriteOriginalDisposal));
     object->setProperty("contributeTrainingData", settings.contributeTrainingData);

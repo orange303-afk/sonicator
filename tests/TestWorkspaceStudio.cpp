@@ -1,5 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#if JUCE_WINDOWS
+ #include <share.h>
+#endif
+#if JUCE_MAC
+ #include <filesystem>
+#endif
 #include "ui/MainComponent.h"
 #include "ui/analysis/AnalysisCard.h"
 #include "ui/analysis/KeyBpmBlock.h"
@@ -28,6 +34,15 @@ juce::Button* buttonWithText(juce::Component& parent, const juce::String& text)
         if (auto* button = dynamic_cast<juce::Button*>(child))
             if (button->getButtonText() == text) return button;
     return nullptr;
+}
+
+juce::KeyPress permanentDeletionShortcut()
+{
+#if JUCE_MAC
+    return { juce::KeyPress::backspaceKey, juce::ModifierKeys::shiftModifier, 0 };
+#else
+    return { juce::KeyPress::deleteKey, juce::ModifierKeys::shiftModifier, 0 };
+#endif
 }
 }
 
@@ -975,6 +990,32 @@ TEST_CASE("Full scan indexes a folder, then analyzes metadata and builds spectro
     const auto input = verify.smartInputs(changed->id);
     REQUIRE(input.size() == 1);
     CHECK(input.front().size == changed->fileSize);
+    REQUIRE(folder.getChildFile("a.wav").deleteFile());
+    REQUIRE(app.startFullScan(folder.getFullPathName()));
+    REQUIRE(pumpUntil([&] { return !app.fullScanRunning(); }, 30000));
+    CHECK(verify.smartRevision(a->id) == revisionA);
+    CHECK(verify.spectralFilesInFolder(folder.getFullPathName(), [] { return false; }).size() == 1);
+    auto* label = dynamic_cast<juce::Label*>(findDescendantWithID(app, "importStatus"));
+    REQUIRE(label);
+    CHECK(label->getText().contains("Full scan: Completed"));
+    REQUIRE(app.startFullScan(t.dir.getChildFile("unavailable").getFullPathName()));
+    REQUIRE(pumpUntil([&] { return !app.fullScanRunning(); }, 30000));
+    CHECK(label->getText().contains("Full scan: Failed"));
+
+    REQUIRE(folder.getChildFile("bad.wav").replaceWithText("not audio"));
+    REQUIRE(app.startFullScan(folder.getFullPathName()));
+    REQUIRE(pumpUntil([&] { return !app.fullScanRunning(); }, 30000));
+    CHECK(label->getText().contains("Completed with errors"));
+
+    t.wave("lib/new.wav");
+    REQUIRE(app.startFullScan(folder.getFullPathName()));
+    REQUIRE(pumpUntil([&] { return label->getText().startsWith("Spectral analysis:"); }, 30000));
+    auto* cancel = buttonWithText(app, "Cancel");
+    REQUIRE(cancel != nullptr);
+    REQUIRE(cancel->isEnabled());
+    cancel->onClick();
+    REQUIRE(pumpUntil([&] { return !app.fullScanRunning(); }, 30000));
+    CHECK(label->getText().contains("Full scan: Cancelled"));
     setSpectrumCacheFolderForTest({});
 }
 
@@ -998,7 +1039,9 @@ TEST_CASE("Delete shortcuts in the file list restore files and catalog identity"
         repo.addRoot(t.dir.getFullPathName());
     }
 
-    MainComponent app(catalog, false, {}, t.dir.getChildFile("settings.json"));
+    const auto settingsFile = t.dir.getChildFile("settings.json");
+    const SettingsStore settings(settingsFile);
+    MainComponent app(catalog, false, settings.load(), settingsFile);
     app.setSize(1100, 700);
     app.addToDesktop(0);
     app.setVisible(true);
@@ -1011,7 +1054,11 @@ TEST_CASE("Delete shortcuts in the file list restore files and catalog identity"
     REQUIRE(table != nullptr);
     table->grabKeyboardFocus();
     REQUIRE(pumpUntil([&] { return table->hasKeyboardFocus(true); }, 2000));
-    for (auto key : { juce::KeyPress::deleteKey, juce::KeyPress::backspaceKey })
+    std::vector<int> trashKeys { juce::KeyPress::backspaceKey };
+#if !JUCE_MAC
+    trashKeys.push_back(juce::KeyPress::deleteKey);
+#endif
+    for (auto key : trashKeys)
     {
         list->selectRows({0});
         REQUIRE(table->keyPressed(juce::KeyPress(key)));
@@ -1026,13 +1073,211 @@ TEST_CASE("Delete shortcuts in the file list restore files and catalog identity"
     CHECK(row->id == id);
     CHECK_FALSE(repo.hasExactIgnore(source.getFullPathName()));
 
-    list->selectRows({0});
-    REQUIRE(table->keyPressed(juce::KeyPress(juce::KeyPress::deleteKey, juce::ModifierKeys::shiftModifier, 0)));
+    const auto confirm = [&]()
+    {
+        table->grabKeyboardFocus();
+        list->selectRows({0});
+        REQUIRE(table->keyPressed(permanentDeletionShortcut()));
+        auto* warning = dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+        REQUIRE(warning != nullptr);
+        REQUIRE(source.existsAsFile());
+        return warning;
+    };
+    const auto optOut = [](juce::AlertWindow& warning)
+    {
+        auto* toggle = dynamic_cast<juce::ToggleButton*>(findDescendantWithID(warning, "skipPermanentDeletionWarning"));
+        REQUIRE(toggle != nullptr);
+        CHECK_FALSE(toggle->getToggleState());
+        toggle->setToggleState(true, juce::dontSendNotification);
+    };
+    const auto click = [](juce::AlertWindow& warning, const juce::String& button)
+    {
+        juce::Component::SafePointer<juce::AlertWindow> safe(&warning);
+        REQUIRE(warning.getButton(button) != nullptr);
+        warning.triggerButtonClick(button);
+        REQUIRE(pumpUntil([&] { return safe == nullptr; }));
+    };
+    auto* warning = confirm();
+    optOut(*warning);
+    click(*warning, "Cancel");
+    CHECK(source.existsAsFile());
+    CHECK(settings.load().confirmPermanentDeletion);
+
+   #if JUCE_WINDOWS
+    {
+        auto* preview = dynamic_cast<PreviewPanel*>(findDescendantWithID(app, "preview"));
+        REQUIRE(preview != nullptr);
+        preview->clearSource();
+        std::unique_ptr<FILE, decltype(&fclose)> handle(
+            _wfsopen(source.getFullPathName().toWideCharPointer(), L"r+b", _SH_DENYNO), fclose);
+        REQUIRE(handle);
+        REQUIRE(source.getFileIdentifier() == 0);
+        warning = confirm();
+        handle.reset();
+        click(*warning, "Delete completely");
+        REQUIRE(source.existsAsFile());
+    }
+   #endif
+    if (source.getFileIdentifier() != 0)
+    {
+        warning = confirm();
+        optOut(*warning);
+        auto* preview = dynamic_cast<PreviewPanel*>(findDescendantWithID(app, "preview"));
+        REQUIRE(preview != nullptr);
+        preview->clearSource();
+
+        const auto originalId = source.getFileIdentifier();
+        const auto modified = source.getLastModificationTime();
+        const auto bytes = source.getSize();
+        const auto replacement = t.wave("replacement.wav", 330.0);
+        const auto original = t.dir.getChildFile("original.wav");
+        REQUIRE(source.moveFileTo(original));
+        REQUIRE(replacement.moveFileTo(source));
+        REQUIRE(source.setLastModificationTime(modified));
+        REQUIRE(source.getSize() == bytes);
+        REQUIRE(source.getLastModificationTime() == modified);
+        REQUIRE(source.getFileIdentifier() != originalId);
+
+        click(*warning, "Delete completely");
+        REQUIRE(source.existsAsFile());
+        CHECK(settings.load().confirmPermanentDeletion);
+        REQUIRE(source.deleteFile());
+        REQUIRE(original.moveFileTo(source));
+    }
+
+    warning = confirm();
+    optOut(*warning);
+    click(*warning, "Delete completely");
     CHECK_FALSE(source.exists());
     CHECK_FALSE(repo.findByPath(source.getFullPathName()).has_value());
+    CHECK_FALSE(settings.load().confirmPermanentDeletion);
+    table->grabKeyboardFocus();
     CHECK_FALSE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+
+    const auto restoreFixture = [&]
+    {
+        t.wave("sample.wav");
+        repo.upsert(*row);
+        REQUIRE(app.refreshIfCatalogChanged());
+        REQUIRE(list->getNumRows() == 1);
+    };
+    restoreFixture();
+    table->grabKeyboardFocus();
+    list->selectRows({0});
+    REQUIRE(table->keyPressed(permanentDeletionShortcut()));
     CHECK_FALSE(source.exists());
+    CHECK(juce::Component::getCurrentlyModalComponent() == nullptr);
+
+    REQUIRE(app.commandRegistry().invoke("app.settings"));
+    auto* settingsDialog = juce::Component::getCurrentlyModalComponent();
+    REQUIRE(settingsDialog != nullptr);
+    auto* setting = dynamic_cast<juce::ToggleButton*>(findDescendantWithID(*settingsDialog, "settingsPermanentDeletionWarning"));
+    REQUIRE(setting != nullptr);
+    CHECK_FALSE(setting->getToggleState());
+    setting->setToggleState(true, juce::sendNotificationSync);
+    CHECK(settings.load().confirmPermanentDeletion);
+    juce::Component::SafePointer<juce::Component> openSettings(settingsDialog);
+    settingsDialog->exitModalState(0);
+    REQUIRE(pumpUntil([&] { return openSettings == nullptr; }));
+
+    restoreFixture();
+    const auto chooseMenuAction = [&](const juce::String& label)
+    {
+        list->selectRows({0});
+        const auto files = list->getSelectedSamples();
+        REQUIRE(files.size() == 1);
+        list->onContextMenu(files, files.front(), table->getScreenBounds().getCentre());
+        auto* menu = juce::Component::getCurrentlyModalComponent();
+        REQUIRE(menu != nullptr);
+        auto* accessibility = menu->getAccessibilityHandler();
+        REQUIRE(accessibility != nullptr);
+        const auto items = accessibility->getChildren();
+        const auto item = std::find_if(items.begin(), items.end(), [&](const auto* child)
+        {
+            return child->getTitle() == label;
+        });
+        REQUIRE(item != items.end());
+        REQUIRE((*item)->getActions().invoke(juce::AccessibilityActionType::press));
+    };
+    chooseMenuAction("Delete completely");
+    juce::AlertWindow* menuWarning = nullptr;
+    REQUIRE(pumpUntil([&]
+    {
+        menuWarning = dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+        return menuWarning != nullptr;
+    }));
+    click(*menuWarning, "Cancel");
+    CHECK(source.existsAsFile());
+    chooseMenuAction("Move to trash");
+    REQUIRE(pumpUntil([&] { return !source.exists(); }));
+    table->grabKeyboardFocus();
+    REQUIRE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+    CHECK(source.existsAsFile());
     app.setVisible(false);
+}
+
+TEST_CASE("Folder context menus confirm removal of whole directories", "[ui][folder-delete]")
+{
+    TestDirectory t;
+#if JUCE_MAC
+    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
+#endif
+    const auto catalog = t.dir.getChildFile("catalog.sqlite");
+    const auto source = t.wave("samples/sub/sample.wav");
+    const auto folder = t.dir.getChildFile("samples");
+    const auto uncatalogued = folder.getChildFile("sub/notes.txt");
+    REQUIRE(uncatalogued.replaceWithText("notes"));
+    Database db(catalog);
+    SampleRepository repo(db);
+    repo.createTables();
+    repo.addRoot(folder.getFullPathName());
+    repo.upsert(BasicAnalyzer().analyze(source));
+    AppSettings settings;
+    settings.favoriteFolders.add(folder.getFullPathName());
+    settings.confirmPermanentDeletion = false;
+    MainComponent app(catalog, false, settings, t.dir.getChildFile("settings.json"));
+    app.setSize(1100, 700);
+    app.addToDesktop(0);
+    app.setVisible(true);
+
+    const auto confirmAction = [&](const char* treeId, const juce::String& label)
+    {
+        auto* tree = dynamic_cast<FolderTree*>(findDescendantWithID(app, treeId));
+        REQUIRE(tree != nullptr);
+        tree->onContextMenu(folder.getFullPathName(), false, tree->getScreenBounds().getCentre());
+        auto* menu = juce::Component::getCurrentlyModalComponent();
+        REQUIRE(menu != nullptr);
+        auto* accessibility = menu->getAccessibilityHandler();
+        REQUIRE(accessibility != nullptr);
+        const auto items = accessibility->getChildren();
+        const auto item = std::find_if(items.begin(), items.end(), [&](const auto* child)
+        {
+            return child->getTitle() == label;
+        });
+        REQUIRE(item != items.end());
+        REQUIRE((*item)->getActions().invoke(juce::AccessibilityActionType::press));
+        juce::AlertWindow* confirmation = nullptr;
+        REQUIRE(pumpUntil([&]
+        {
+            confirmation = dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+            return confirmation != nullptr;
+        }));
+        return confirmation;
+    };
+
+    auto* confirmation = confirmAction("favoritesTree", "Move to trash");
+    CHECK(confirmation->getName() == "Move to trash?");
+    confirmation->triggerButtonClick("Cancel");
+    REQUIRE(pumpUntil([] { return juce::Component::getCurrentlyModalComponent() == nullptr; }));
+    CHECK(source.existsAsFile());
+    CHECK(uncatalogued.existsAsFile());
+
+    confirmation = confirmAction("folderTree", "Delete completely");
+    REQUIRE(folder.isDirectory());
+    confirmation->triggerButtonClick("Delete completely");
+    REQUIRE(pumpUntil([&] { return !folder.exists() && repo.roots().isEmpty(); }));
+    CHECK_FALSE(repo.findByPath(source.getFullPathName()).has_value());
+    CHECK_FALSE(uncatalogued.exists());
 }
 
 TEST_CASE("Deleting from the file list keeps its scroll position", "[ui][delete-undo][delete-scroll]")
@@ -1062,7 +1307,9 @@ TEST_CASE("Deleting from the file list keeps its scroll position", "[ui][delete-
                 repo.addRoot(t.dir.getFullPathName());
             }
 
-            MainComponent app(catalog, false, {}, t.dir.getChildFile("settings.json"));
+            AppSettings settings;
+            settings.confirmPermanentDeletion = false;
+            MainComponent app(catalog, false, settings, t.dir.getChildFile("settings.json"));
             app.setSize(1100, 700);
             app.addToDesktop(0);
             app.setVisible(true);
@@ -1085,7 +1332,7 @@ TEST_CASE("Deleting from the file list keeps its scroll position", "[ui][delete-
             const int middle = 30 * rowHeight + 5;
             list->selectRows({ 32 });
             viewport.setViewPosition(0, middle);
-            REQUIRE(table->keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)));
+            REQUIRE(table->keyPressed(juce::KeyPress(juce::KeyPress::backspaceKey)));
             CHECK_FALSE(sources[32].exists());
             CHECK(list->getNumRows() == 79);
             CHECK(viewport.getViewPositionY() == middle);
@@ -1095,7 +1342,7 @@ TEST_CASE("Deleting from the file list keeps its scroll position", "[ui][delete-
 
             list->selectRows({ 29, 30, 33 });
             viewport.setViewPosition(0, middle);
-            const juce::KeyPress permanent(juce::KeyPress::deleteKey, juce::ModifierKeys::shiftModifier, 0);
+            const auto permanent = permanentDeletionShortcut();
             REQUIRE(table->keyPressed(permanent));
             for (const auto i : { 29, 30, 33 }) CHECK_FALSE(sources[(size_t) i].exists());
             CHECK(list->getNumRows() == 77);

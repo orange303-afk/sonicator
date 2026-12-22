@@ -15,7 +15,7 @@ class SpectralAnalysisService
 public:
     struct Progress
     {
-        bool running = false;
+        bool running = false, cancelled = false, fatalError = false;
         int done = 0, total = 0, skipped = 0, failed = 0;
         juce::String current;
         juce::int64 bytes = 0;
@@ -27,6 +27,8 @@ public:
     SpectralAnalysisService& operator=(const SpectralAnalysisService&) = delete;
 
     void start(std::vector<juce::File> files);
+    using FileLoader = std::function<std::vector<juce::File>(const std::function<bool()>&)>;
+    void startLoading(FileLoader);
     void cancel();
     bool isRunning() const { return running.load(); }
     Progress progress() const;
@@ -34,10 +36,10 @@ public:
     bool takeFinished(Progress& summary);
 
 private:
-    void run(std::vector<juce::File> files);
+    void run(FileLoader);
     juce::File folder;
     std::thread worker;
-    std::atomic<bool> running { false }, cancelling { false };
+    std::atomic<bool> running { false }, cancelling { false }, fatalError { false };
     std::atomic<int> done { 0 }, total { 0 }, skipped { 0 }, failed { 0 };
     mutable std::mutex mutex;
     juce::String current;

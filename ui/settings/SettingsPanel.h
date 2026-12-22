@@ -58,6 +58,8 @@ public:
     std::function<void(SettingsSection)> onSectionChanged;
     std::function<void()> onResetLayout;
     void setContributionEnabled(bool);
+    void setPermanentDeletionWarning(bool enabled);
+    void hidePermanentDeletionWarning();
     void setContributionStatus(const juce::String&);
 
     // A check is in flight while the worker talks to GitHub.
@@ -120,6 +122,7 @@ private:
     juce::ToggleButton reduceMotionToggle { "Reduce motion" };
     juce::ToggleButton searchHistoryOnClickToggle { "Open search history on click" };
     juce::ToggleButton alwaysOverwriteToggle { "Always overwrite original files" };
+    juce::ToggleButton permanentDeletionWarning { "Warn before permanently deleting files" };
     juce::ToggleButton spectrumCacheToggle { "Cache spectrograms" };
     juce::TextButton clearSpectrumCache { "Clear cache" };
     // The spectra cache is bulk data; its location is the user's choice, not the system disk's.

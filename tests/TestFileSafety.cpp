@@ -9,6 +9,9 @@
 #include "TestHelpers.h"
 #include <algorithm>
 #include <cmath>
+#if JUCE_MAC
+ #include <filesystem>
+#endif
 
 using namespace sonicator;
 
@@ -113,6 +116,52 @@ TEST_CASE("Disposal removes a file and refuses links and missing paths", "[files
     const auto trashOutcome = files::disposeFile(trashed, files::DisposalPolicy::Trash);
     if (trashOutcome.ok) REQUIRE_FALSE(trashed.exists());
     else WARN("Trash is unavailable in this environment: " + trashOutcome.error);
+}
+
+TEST_CASE("Folder disposal checks identity and pending undo before touching descendants", "[files][folder-delete]")
+{
+    TestDirectory t;
+#if JUCE_MAC
+    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
+#endif
+    const auto folder = t.dir.getChildFile("samples");
+    const auto child = writeText(folder.getChildFile("nested/notes.txt"), "not catalogued");
+    const auto identifier = folder.getFileIdentifier();
+    REQUIRE(identifier != 0);
+    CHECK_FALSE(files::disposeFolder(folder, files::DisposalPolicy::DeletePermanently, 0).ok);
+    CHECK(child.existsAsFile());
+
+    const auto pending = writeText(folder.getChildFile("nested/.sonicator-undo-staged/take.wav"), "pending Undo");
+    for (auto policy : { files::DisposalPolicy::Trash, files::DisposalPolicy::DeletePermanently })
+    {
+        CHECK_FALSE(files::disposeFolder(folder, policy, identifier).ok);
+        CHECK(child.existsAsFile());
+        CHECK(pending.existsAsFile());
+    }
+
+    REQUIRE(pending.deleteFile());
+    REQUIRE(pending.getParentDirectory().deleteFile());
+    CHECK(files::disposeFolder(folder, files::DisposalPolicy::DeletePermanently, identifier).ok);
+    CHECK_FALSE(folder.exists());
+}
+
+TEST_CASE("Folder trash uses the system trash", "[files][folder-delete]")
+{
+    TestDirectory t;
+#if JUCE_MAC
+    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
+#endif
+    const auto folder = t.dir.getChildFile("trash-folder");
+    const auto child = writeText(folder.getChildFile("nested/notes.txt"), "not catalogued");
+    const auto result = files::disposeFolder(folder, files::DisposalPolicy::Trash, folder.getFileIdentifier());
+    if (!result.ok && result.error.startsWith("Could not move to Trash:"))
+    {
+        CHECK(child.existsAsFile());
+        SKIP("System Trash is unavailable: " + result.error);
+    }
+    INFO(result.error);
+    REQUIRE(result.ok);
+    CHECK_FALSE(folder.exists());
 }
 
 TEST_CASE("Normalize permanently disposes of a replaced original without staging files",

@@ -41,9 +41,11 @@ A conflicting user binding is dropped with a diagnostic instead of running two h
 
 #section("File deletion in the library")
 
-Press *Delete* or *Backspace* to remove selected files. *Ctrl+Z* on Windows and Linux or *Command+Z*
-on macOS restores the last batch. *Shift+Delete* deletes the selected files permanently without a
-confirmation. Undo cannot restore files deleted with that shortcut.
+Press *Backspace*, press *Delete* on Windows or Linux, or choose *Move to trash* in the file menu.
+*Ctrl+Z* on Windows and Linux or *Command+Z* on macOS restores the last batch.
+*Delete completely* (*Shift+Backspace* on macOS, *Shift+Delete* on Windows and Linux) bypasses the
+Trash and cannot be undone. To restore the warning after choosing
+*Don't show again*, enable *Warn before permanently deleting files* in Settings → General → Editing.
 
 #section("What keeps its own keys")
 

@@ -53,3 +53,25 @@ TEST_CASE("A file that cannot be read counts as failed, not as cached", "[spectr
     REQUIRE(spectrumCacheIsFresh(good));
     REQUIRE_FALSE(spectrumCacheIsFresh(missing));
 }
+
+TEST_CASE("Spectral queue cancellation and loader failures are distinct", "[spectral][scan]")
+{
+    TestDirectory t;
+    SpectralAnalysisService service(t.dir.getChildFile("cache"));
+    service.startLoading([](const auto& cancel)
+    {
+        while (!cancel()) juce::Thread::sleep(1);
+        return std::vector<juce::File>{};
+    });
+    service.cancel();
+    REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+    SpectralAnalysisService::Progress summary;
+    REQUIRE(service.takeFinished(summary));
+    CHECK(summary.cancelled);
+    CHECK_FALSE(summary.fatalError);
+    service.startLoading([](const auto&) -> std::vector<juce::File> { throw std::runtime_error("offline"); });
+    REQUIRE(pumpUntil([&] { return !service.isRunning(); }));
+    REQUIRE(service.takeFinished(summary));
+    CHECK_FALSE(summary.cancelled);
+    CHECK(summary.fatalError);
+}

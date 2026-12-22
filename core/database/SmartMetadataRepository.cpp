@@ -522,7 +522,7 @@ std::vector<int64_t> SmartMetadataRepository::samplesNeedingSmartAnalysis(
     const auto visibility = ignored.empty() ? juce::String() : juce::String(" AND s.ignored=0");
     const auto sql = juce::String(
         "SELECT s.id FROM samples s LEFT JOIN smart_results r ON r.sample_id=s.id"
-        " WHERE s.id>? AND s.container_path='' AND (r.sample_id IS NULL"
+        " WHERE s.id>? AND COALESCE(s.missing,0)=0 AND s.container_path='' AND (r.sample_id IS NULL"
         " OR r.pipeline_state IN ('stale','error','not_analyzed')"
         " OR r.extractor_version<>? OR r.resolver_version<>? OR r.dsp_version<>?"
         " OR r.revision<=0)") + visibility + " ORDER BY s.id LIMIT ?";
@@ -543,7 +543,7 @@ std::vector<int64_t> SmartMetadataRepository::samplesWithSmartResultAfterId(int6
     const auto visibility = ignored.empty() ? juce::String() : juce::String(" AND s.ignored=0");
     const auto sql = juce::String(
         "SELECT r.sample_id FROM smart_results r JOIN samples s ON s.id=r.sample_id"
-        " WHERE r.sample_id>? AND s.container_path='' AND r.pipeline_state='complete'") + visibility
+        " WHERE r.sample_id>? AND COALESCE(s.missing,0)=0 AND s.container_path='' AND r.pipeline_state='complete'") + visibility
         + " ORDER BY r.sample_id LIMIT ?";
     detail::Statement s(handle, sql.toRawUTF8());
     s.integer(1, afterId);

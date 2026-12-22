@@ -1,4 +1,5 @@
 #include "MainComponentInternal.h"
+#include <filesystem>
 
 namespace sonicator {
 using namespace ui_detail;
@@ -1345,7 +1346,7 @@ void MainComponent::registerBackgroundJobs()
         [this] { return spectralAnalysis != nullptr && spectralAnalysis->isRunning(); },
         {}, {}, {},
         [this] { if (spectralAnalysis) spectralAnalysis->cancel(); },
-        false, false, false, false, false
+        false, false, true, true, false
     });
 }
 
@@ -1475,13 +1476,30 @@ void MainComponent::finishNormalize()
     syncNormalizedCatalog();
 }
 
+namespace
+{
+// Also protect targets reached through redirected profile folders or junctions.
+bool intersectsProtectedPath(const juce::File& candidate, const juce::File& path, bool tree)
+{
+    if (path == juce::File()) return false;
+    const auto intersects = [&](const juce::File& target)
+    {
+        return candidate == target || target.isAChildOf(candidate) || (tree && candidate.isAChildOf(target));
+    };
+    if (intersects(path)) return true;
+    std::error_code error;
+    const auto resolved = std::filesystem::weakly_canonical(
+        std::filesystem::u8path(path.getFullPathName().toRawUTF8()), error).u8string();
+    return error || resolved.empty()
+        || intersects(juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(resolved.c_str()))));
+}
+}
+
 bool MainComponent::isProtectedExportPath(const juce::File& file) const
 {
-    // Exports (selection and drag caches) may be referenced by DAW projects. They are project
-    // media, not cleanup candidates.
-    if (file.isAChildOf(AudioExporter::defaultExportFolder())) return true;
     const auto testDirectory = AppSettings::testSettingsDirectory();
-    return testDirectory != juce::File() && file.isAChildOf(testDirectory.getChildFile("exports"));
+    return intersectsProtectedPath(file, AudioExporter::defaultExportFolder(), true)
+        || (testDirectory != juce::File() && intersectsProtectedPath(file, testDirectory.getChildFile("exports"), true));
 }
 std::vector<SampleRecord> MainComponent::diskDeletionCandidates(const std::vector<SampleRecord>& records) const
 {
@@ -1506,9 +1524,113 @@ bool MainComponent::diskDeletionBlocked() const
     return isSplitRunning() || isExtractRunning() || isBatchRunning() || isNormalizeRunning()
         || fullScanRunning() || (spectralAnalysis && spectralAnalysis->progress().running)
         || (vectorPass && vectorPass->isRunning())
-        || cleanupCatalogWork.valid()
+        || cleanupCatalogWork.valid() || folderDeletionWork.valid()
         || (indexer && indexer->progress().running) || (smart && smart->progress().running)
         || (tagging && tagging->progress().running) || (autoTag && autoTag->progress().running);
+}
+
+bool MainComponent::canDeleteFolderFromDisk(const juce::File& folder) const
+{
+    return !embeddedUi && diskDeletionLock != nullptr && readRepo != nullptr && writeRepo != nullptr
+        && folder.isDirectory() && folder != folder.getParentDirectory() && !folder.isSymbolicLink()
+        && !files::hasLinkedParent(folder) && !folder.getFileName().startsWithIgnoreCase(files::pendingDeletePrefix)
+        && !intersectsProtectedPath(folder, juce::File::getSpecialLocation(juce::File::userHomeDirectory), false)
+        && !intersectsProtectedPath(folder, dbPath, false) && !intersectsProtectedPath(folder, settingsFile(), false)
+        && !isProtectedExportPath(folder);
+}
+
+void MainComponent::confirmFolderDeletion(const juce::File& folder, files::DisposalPolicy policy)
+{
+    if (!canDeleteFolderFromDisk(folder)) return;
+    if (diskDeletionBlocked() || folderGenreWork.valid())
+    {
+        explainDiskDeletionBlocked(false);
+        return;
+    }
+    const auto identifier = folder.getFileIdentifier();
+    if (identifier == 0)
+    {
+        status.setText("Could not verify the folder on disk.", juce::dontSendNotification);
+        return;
+    }
+    const bool trash = policy == files::DisposalPolicy::Trash;
+    const juce::String action = trash ? "Move to trash" : "Delete completely";
+    const auto message = folder.getFullPathName()
+        + "\n\nThis removes the folder and everything inside it, including files outside the catalog."
+        + (trash ? "\n\nTo recover the folder, restore it from the system Trash and add it to Sonicator again."
+                 : "\n\nThe folder bypasses the Trash and cannot be restored with Undo.");
+    auto* alert = new juce::AlertWindow(action + "?", message, juce::MessageBoxIconType::WarningIcon, this);
+    alert->setLookAndFeel(&getLookAndFeel());
+    alert->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey), juce::KeyPress(juce::KeyPress::returnKey));
+    alert->addButton(action, 1);
+    alert->centreAroundComponent(this, alert->getWidth(), alert->getHeight());
+    alert->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<MainComponent>(this), catalog = dbPath, folder, identifier, policy](int result)
+        {
+            if (result != 1 || safe == nullptr || safe->dbPath != catalog) return;
+            if (!safe->canDeleteFolderFromDisk(folder) || folder.getFileIdentifier() != identifier)
+            {
+                safe->status.setText("The folder is unavailable or has changed.", juce::dontSendNotification);
+                return;
+            }
+            if (safe->diskDeletionBlocked() || safe->folderGenreWork.valid())
+            {
+                safe->explainDiskDeletionBlocked(false);
+                return;
+            }
+            const auto openFile = safe->preview.loadedFilePath();
+            if (openFile.isAChildOf(folder))
+            {
+                if (safe->preview.hasUnsavedEditsFor(openFile))
+                {
+                    safe->status.setText("Save or discard the edits in this folder first.", juce::dontSendNotification);
+                    return;
+                }
+                safe->preview.clearSource();
+            }
+            try
+            {
+                safe->folderDeletionWork = std::async(std::launch::async, [folder, policy, identifier]
+                {
+                    return files::disposeFolder(folder, policy, identifier);
+                });
+            }
+            catch (const std::exception& e)
+            {
+                safe->status.setText(juce::String::fromUTF8(e.what()), juce::dontSendNotification);
+                return;
+            }
+            safe->deletingFolder = folder;
+            safe->folderDeletionPolicy = policy;
+            auto* progress = new juce::AlertWindow("Removing folder", folder.getFullPathName(),
+                                                   juce::MessageBoxIconType::NoIcon, safe.getComponent());
+            safe->folderDeletionProgress = progress;
+            progress->setLookAndFeel(&safe->getLookAndFeel());
+            progress->setEscapeKeyCancels(false);
+            progress->centreAroundComponent(safe.getComponent(), progress->getWidth(), progress->getHeight());
+            progress->enterModalState(true, nullptr, false);
+        }), true);
+}
+
+void MainComponent::finishFolderDeletion()
+{
+    if (!folderDeletionWork.valid()
+        || folderDeletionWork.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    folderDeletionProgress.deleteAndZero();
+    juce::String message;
+    try
+    {
+        const auto result = folderDeletionWork.get();
+        if (!result.ok) message = result.error;
+        else if (!removeFolderFromLibrary(deletingFolder.getFullPathName()))
+            message = "Folder removed from disk. The catalog could not be updated.";
+        else
+            message = folderDeletionPolicy == files::DisposalPolicy::Trash
+                ? "Folder moved to Trash." : "Folder permanently deleted.";
+    }
+    catch (const std::exception& e) { message = juce::String::fromUTF8(e.what()); }
+    status.setText(message, juce::dontSendNotification);
+    status.setTooltip(message);
 }
 
 void MainComponent::explainDiskDeletionBlocked(bool restoring)
@@ -1518,73 +1640,34 @@ void MainComponent::explainDiskDeletionBlocked(bool restoring)
                        { { "OK", 0 } }, [](int) {}, juce::MessageBoxIconType::InfoIcon);
 }
 
-void MainComponent::deleteFilesFromDisk(std::vector<SampleRecord> records, bool confirm)
+bool MainComponent::canStartDiskDeletion(const std::vector<SampleRecord>& candidates)
 {
-    const auto requested = records.size();
-    records = diskDeletionCandidates(records);
-    if (records.empty() || writeRepo == nullptr || readRepo == nullptr || embeddedUi) return;
+    if (embeddedUi || candidates.empty() || writeRepo == nullptr || readRepo == nullptr) return false;
     if (diskDeletionBlocked())
     {
         explainDiskDeletionBlocked(false);
-        return;
+        return false;
     }
-    for (const auto& record : records)
+    for (const auto& record : candidates)
         if (preview.hasUnsavedEditsFor(juce::File(record.filePath)))
         {
             status.setText("A selected file has unsaved edits. Save or discard them first.",
                            juce::dontSendNotification);
-            return;
+            return false;
         }
-    if (!confirm)
-    {
-        performDeleteFromDisk(std::move(records));
-        return;
-    }
-    juce::int64 bytes = 0;
-    juce::StringArray lines;
-    for (const auto& record : records)
-    {
-        bytes += juce::File(record.filePath).getSize();
-        if (lines.size() < 12) lines.add(record.filePath);
-    }
-    juce::String message = juce::String((int) records.size())
-        + (records.size() == 1 ? " file" : " files") + ", "
-        + juce::File::descriptionOfSizeInBytes(bytes) + ":\n\n"
-        + lines.joinIntoString("\n");
-    if ((int) records.size() > lines.size())
-        message += "\nand " + juce::String((int) records.size() - lines.size()) + " more";
-    if (requested > records.size())
-        message << "\n\n" << (int)(requested - records.size()) << " protected or unavailable item(s) will be skipped.";
-    message += "\n\nFiles move out of their current locations. Undo restores them before Sonicator closes. "
-               "On exit, Sonicator moves pending files from this catalog to Trash / Recycle Bin. Projects using these paths will lose access until restored.";
-    const auto title = "Delete " + juce::String((int) records.size())
-        + (records.size() == 1 ? " file" : " files") + " from disk?";
-    dialogs::showAlert(*this, title, message,
-        { { "Delete", 1 }, { "Cancel", 0 } },
-        [safe = juce::Component::SafePointer<MainComponent>(this), records, catalog = dbPath](int id)
-        {
-            if (safe != nullptr && id == 1 && safe->dbPath == catalog) safe->performDeleteFromDisk(records);
-        }, juce::MessageBoxIconType::WarningIcon);
+    return true;
 }
-void MainComponent::performDeleteFromDisk(std::vector<SampleRecord> records)
+
+void MainComponent::deleteFilesFromDisk(const std::vector<SampleRecord>& records)
 {
-    if (writeRepo == nullptr || embeddedUi) return;
-    if (diskDeletionBlocked())
-    {
-        explainDiskDeletionBlocked(false);
-        return;
-    }
+    const auto candidates = diskDeletionCandidates(records);
+    if (!canStartDiskDeletion(candidates)) return;
     pendingDeletions.push_back({ dbPath, {} });
     auto& batch = pendingDeletions.back();
     juce::StringArray errors;
-    for (const auto& record : diskDeletionCandidates(records))
+    for (const auto& record : candidates)
     {
         const juce::File original(record.filePath);
-        if (preview.hasUnsavedEditsFor(original))
-        {
-            errors.add("Unsaved edits: " + original.getFullPathName());
-            continue;
-        }
         if (preview.loadedFilePath() == original) preview.clearSource();
         PendingDeletion pending { original, files::makeStagedDeletionPath(original),
                                   original.getSize(), original.getLastModificationTime(), false };
@@ -1627,34 +1710,81 @@ void MainComponent::performDeleteFromDisk(std::vector<SampleRecord> records)
     status.setTooltip(errors.isEmpty() ? message : errors.joinIntoString("\n"));
 }
 
-void MainComponent::permanentlyDeleteSelectedFiles()
+void MainComponent::deleteFilesPermanently(const std::vector<SampleRecord>& records)
 {
-    if (embeddedUi || writeRepo == nullptr) return;
-    if (diskDeletionBlocked())
+    auto candidates = diskDeletionCandidates(records);
+    if (!canStartDiskDeletion(candidates)) return;
+    std::map<juce::String, juce::uint64> fileIds;
+    for (auto& record : candidates)
     {
-        explainDiskDeletionBlocked(false);
+        const juce::File file(record.filePath);
+        fileIds.emplace(record.filePath, file.getFileIdentifier());
+        if (record.fileSize <= 0) record.fileSize = file.getSize();
+        if (record.dateModified <= 0) record.dateModified = file.getLastModificationTime().toMilliseconds();
+    }
+    if (!appSettings.confirmPermanentDeletion)
+    {
+        performPermanentDeletion(candidates, fileIds, records.size(), false);
         return;
     }
-    const auto selected = library.getSelectedSamples();
-    for (const auto& record : selected)
-        if (preview.hasUnsavedEditsFor(juce::File(record.filePath)))
-        {
-            status.setText("A selected file has unsaved edits. Save or discard them first.",
-                           juce::dontSendNotification);
-            return;
-        }
 
+    struct DeleteAlert final : juce::AlertWindow
+    {
+        DeleteAlert(MainComponent& owner, const juce::String& title)
+            : AlertWindow(title, "Files will bypass the Trash and cannot be restored with Undo.",
+                          juce::MessageBoxIconType::WarningIcon, &owner)
+        {
+            setLookAndFeel(&owner.getLookAndFeel());
+            skipWarning.setComponentID("skipPermanentDeletionWarning");
+            skipWarning.setSize(230, 28);
+            addCustomComponent(&skipWarning);
+            addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey),
+                      juce::KeyPress(juce::KeyPress::returnKey));
+            addButton("Delete completely", 1);
+            centreAroundComponent(&owner, getWidth(), getHeight());
+        }
+        ~DeleteAlert() override { removeCustomComponent(0); }
+        juce::ToggleButton skipWarning { "Don't show again" };
+    };
+
+    const auto title = candidates.size() == 1
+        ? "Permanently delete " + candidates.front().fileName + "?"
+        : "Permanently delete " + juce::String(candidates.size()) + " files?";
+    auto* alert = new DeleteAlert(*this, title);
+    alert->enterModalState(true, juce::ModalCallbackFunction::create(
+        [safe = juce::Component::SafePointer<MainComponent>(this),
+         dialog = juce::Component::SafePointer<DeleteAlert>(alert),
+         catalog = dbPath, candidates = std::move(candidates), fileIds = std::move(fileIds),
+         requested = records.size()](int result)
+        {
+            if (result == 1 && safe != nullptr && dialog != nullptr && safe->dbPath == catalog)
+                safe->performPermanentDeletion(candidates, fileIds, requested, dialog->skipWarning.getToggleState());
+        }), true);
+}
+
+void MainComponent::performPermanentDeletion(const std::vector<SampleRecord>& records,
+                                             const std::map<juce::String, juce::uint64>& fileIds,
+                                             size_t requested, bool skipWarning)
+{
+    const auto candidates = diskDeletionCandidates(records);
+    if (!canStartDiskDeletion(candidates)) return;
     juce::StringArray removed, hashes, errors;
-    const auto candidates = diskDeletionCandidates(selected);
     for (const auto& record : candidates)
     {
         const juce::File file(record.filePath);
+        const auto identifier = fileIds.at(record.filePath);
         if (preview.loadedFilePath() == file) preview.clearSource();
+        if (identifier == 0)
+        {
+            errors.add("Cannot verify file identity. Close the file and retry: " + file.getFullPathName());
+            continue;
+        }
         if (files::hasLinkedParent(file)
+            || file.getFileIdentifier() != identifier
             || (record.fileSize > 0 && file.getSize() != record.fileSize)
             || (record.dateModified > 0 && file.getLastModificationTime().toMilliseconds() != record.dateModified))
         {
-            errors.add("File or folder changed since indexing: " + file.getFullPathName());
+            errors.add("File or folder changed: " + file.getFullPathName());
             continue;
         }
         const auto result = files::disposeFile(file, files::DisposalPolicy::DeletePermanently);
@@ -1675,10 +1805,20 @@ void MainComponent::permanentlyDeleteSelectedFiles()
         }
         catch (const std::exception& e) { errors.add("Catalog update failed: " + juce::String(e.what())); }
         refreshAfterDiskDeletion();
+        if (skipWarning)
+        {
+            try
+            {
+                settingsStore.update([](AppSettings& saved) { saved.confirmPermanentDeletion = false; });
+                appSettings.confirmPermanentDeletion = false;
+                if (settingsPanel != nullptr) settingsPanel->setPermanentDeletionWarning(false);
+            }
+            catch (const std::exception& e) { errors.add("Warning preference could not be saved: " + juce::String(e.what())); }
+        }
     }
     auto message = removed.isEmpty() ? juce::String("No file was deleted")
                                     : "Permanently deleted " + juce::String(removed.size()) + " file(s)";
-    if (selected.size() > candidates.size()) message << ". Protected or unavailable files were skipped.";
+    if (requested > candidates.size()) message << ". Protected or unavailable files were skipped.";
     if (!errors.isEmpty()) message << ". " << errors[0];
     status.setText(message, juce::dontSendNotification);
     status.setTooltip(errors.isEmpty() ? message : errors.joinIntoString("\n"));
@@ -2101,59 +2241,66 @@ bool MainComponent::startFullScan(const juce::String& folder)
         return false;
     }
     fullScanFolder = folder;
+    fullScanFailed = false;
+    fullScanErrors = 0;
     std::vector<PipelineStep> steps;
     steps.push_back({
         "indexing",
-        [this] { return indexer != nullptr && indexer->startSubtree(fullScanFolder); },
+        [this] { return indexer && indexer->startSubtree(fullScanFolder); },
         [this] { return jobs.isRunning(JobId::Indexing); },
-        [this] { return indexer != nullptr && indexer->progress().cancelled; },
-        {}
+        [this]
+        {
+            if (!indexer) return true;
+            const auto p = indexer->progress();
+            fullScanErrors += p.failed + p.discFailed;
+            fullScanFailed = p.fatalError;
+            return p.cancelled || fullScanFailed;
+        }, {}
     });
     steps.push_back({
         "smart",
         [this]
         {
-            const bool started = smart != nullptr && smart->startFolder(fullScanFolder, SmartAnalysisService::FolderPolicy::Resume);
-            status.setText(started ? "Full scan: metadata for " + fullScanFolder
-                                   : "Full scan: metadata had nothing to do",
-                           juce::dontSendNotification);
-            return started;
+            fullScanFailed = !smart || !smart->startFolder(fullScanFolder, SmartAnalysisService::FolderPolicy::Resume);
+            return !fullScanFailed;
         },
         [this] { return jobs.isRunning(JobId::SmartAnalysis); },
-        [this] { return smart != nullptr && smart->progress().cancelled; },
-        {}
+        [this]
+        {
+            if (!smart) return true;
+            const auto p = smart->progress();
+            fullScanErrors += p.failed;
+            fullScanFailed = p.stage == SmartStage::Failed;
+            return p.cancelled || fullScanFailed;
+        }, {}
     });
     steps.push_back({
         "spectra",
         [this]
         {
-            std::vector<juce::File> files;
-            if (readRepo != nullptr)
-                for (const auto& record : readRepo->pageInFolder(fullScanFolder, 100000))
-                {
-                    const juce::File file(record.filePath);
-                    if (file.existsAsFile()) files.push_back(file);
-                }
-            if (files.empty()) return false;
-            startSpectralAnalysis(std::move(files));
-            status.setText("Full scan: spectrograms for " + fullScanFolder,
-                           juce::dontSendNotification);
-            return true;
+            if (!fullScanFailed) fullScanFailed = !startFolderSpectra(fullScanFolder);
+            return !fullScanFailed;
         },
         [this] { return jobs.isRunning(JobId::SpectralAnalysis); },
-        [] { return false; },
-        {}
-    });
-    if (! jobs.startPipeline(std::move(steps), [this](bool cancelled)
+        [this]
         {
-            status.setText(cancelled ? "Full scan stopped."
-                                     : "Full scan finished: " + fullScanFolder,
-                           juce::dontSendNotification);
+            if (!spectralAnalysis) return true;
+            const auto p = spectralAnalysis->progress();
+            fullScanErrors += p.failed;
+            fullScanFailed = p.fatalError;
+            return p.cancelled || fullScanFailed;
+        }, {}
+    });
+    if (!jobs.startPipeline(std::move(steps), [this](bool cancelled)
+        {
+            const juce::String result = fullScanFailed ? "Failed" : cancelled ? "Cancelled"
+                : fullScanErrors > 0 ? "Completed with errors (" + juce::String(fullScanErrors) + ")" : "Completed";
+            status.setText("Full scan: " + result + " - " + fullScanFolder, juce::dontSendNotification);
             fullScanFolder.clear();
         }))
     {
         fullScanFolder.clear();
-        status.setText("Full scan could not start.", juce::dontSendNotification);
+        status.setText("Full scan: Failed to start.", juce::dontSendNotification);
         return false;
     }
     status.setText("Full scan: indexing " + folder, juce::dontSendNotification);
@@ -2165,9 +2312,24 @@ void MainComponent::pollFullScan()
     jobs.pollPipeline();
 }
 
+bool MainComponent::startFolderSpectra(const juce::String& path)
+{
+    if (embeddedUi || !readRepo || (spectralAnalysis && spectralAnalysis->isRunning())) return false;
+    if (!spectralAnalysis) spectralAnalysis = std::make_unique<SpectralAnalysisService>();
+    spectralAnalysis->startLoading([catalog = dbPath, path](const auto& cancel)
+    {
+        Database connection(catalog, Database::AccessMode::readOnly);
+        SampleRepository repo(connection);
+        return repo.spectralFilesInFolder(path, cancel);
+    });
+    spectralStatusMs = 0;
+    status.setText("Spectral analysis: preparing files...", juce::dontSendNotification);
+    return !spectralAnalysis->progress().fatalError;
+}
+
 void MainComponent::startSpectralAnalysis(std::vector<juce::File> files)
 {
-    if (embeddedUi || files.empty()) return;
+    if (embeddedUi || fullScanRunning() || files.empty()) return;
     if (spectralAnalysis == nullptr)
         spectralAnalysis = std::make_unique<SpectralAnalysisService>();
     if (spectralAnalysis->isRunning())
@@ -2189,6 +2351,8 @@ void MainComponent::pollSpectralAnalysis()
     {
         juce::String text = "Spectral analysis: " + juce::String(summary.done) + " of "
             + juce::String(summary.total) + " file(s)";
+        if (summary.fatalError) text = "Spectral analysis: Failed";
+        else if (summary.cancelled) text << " (Cancelled)";
         if (summary.skipped > 0) text << ", " << summary.skipped << " already cached";
         if (summary.failed > 0) text << ", " << summary.failed << " failed";
         status.setText(text, juce::dontSendNotification);

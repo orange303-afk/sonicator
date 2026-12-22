@@ -547,6 +547,7 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
     // Disc contents have no real path to read; decoding them is a preview action, not a library
     // analysis. Treat them as processed, not failed, if one ever reaches a queue.
     if (record->isDiscEntry()) return true;
+    if (record->missing || !juce::File(record->filePath).existsAsFile()) return false;
     {
         std::lock_guard lock(stateMutex);
         state.stage = SmartStage::Extracting;
@@ -566,7 +567,7 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
     }
     if (cancelled) return false;
     const auto after = currentInputs(*record);
-    if (inputsDiffer(before, after))
+    if (!juce::File(record->filePath).existsAsFile() || inputsDiffer(before, after))
     {
         // A source changed while it was being read. Publish nothing: the previous completed
         // generation stays, marked stale, and the next pass reads the new contents.
@@ -742,7 +743,7 @@ void SmartAnalysisService::run()
         if (mode == Mode::Folder && ! cancelled)
         {
             setStage(SmartStage::Extracting, "Analyzing catalogued files in folder");
-            const auto ids = repo.idsInFolder(folderScope, false);
+            const auto ids = repo.idsInFolder(folderScope, false, true);
             {
                 std::lock_guard lock(stateMutex);
                 state.total = (int) ids.size();

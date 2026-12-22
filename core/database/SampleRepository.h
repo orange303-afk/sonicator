@@ -112,6 +112,7 @@ public:
     void setMissing(const std::vector<int64_t>& ids, bool missing = true);
     int count(bool includeIgnored = false) const;
     int countInFolder(const juce::String& folder, bool includeDiscContents = true) const;
+    std::vector<juce::File> spectralFilesInFolder(const juce::String&, const std::function<bool()>& cancel) const;
     std::vector<SampleRecord> pageInFolder(const juce::String& folder, int limit = 10000, int offset = 0) const;
     // Whole-catalog query. Text, folder and tags are combined with AND; the returned total is the
     // full match count, independent of the requested page.
@@ -233,7 +234,7 @@ public:
     std::vector<Tag> rankedTags(int limit = 15, int64_t nowMs = -1) const;
     // Every catalogued sample inside a folder and its descendants. Separator-aware, independent
     // of search, tags, stars, duplicate filters and pagination. Empty folder means no scope.
-    std::vector<int64_t> idsInFolder(const juce::String& folder, bool includeDiscContents = true) const;
+    std::vector<int64_t> idsInFolder(const juce::String& folder, bool includeDiscContents = true, bool availableOnly = false) const;
     // Physical files below a folder and every subfolder, independent of table filters, pagination
     // and stereo-pair visibility. Container rows are excluded. At most `limit` entries are read,
     // so a caller can detect an oversized folder without loading it. Ignored paths stay in this
