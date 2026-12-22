@@ -9,7 +9,10 @@
 #include "TestHelpers.h"
 #include <algorithm>
 #include <cmath>
-#if JUCE_MAC
+#if JUCE_WINDOWS
+ #include <windows.h>
+#else
+ #include <unistd.h>
  #include <filesystem>
 #endif
 
@@ -144,6 +147,91 @@ TEST_CASE("Folder disposal checks identity and pending undo before touching desc
     CHECK(files::disposeFolder(folder, files::DisposalPolicy::DeletePermanently, identifier).ok);
     CHECK_FALSE(folder.exists());
 }
+
+TEST_CASE("Folder disposal stops on a late insertion or inaccessible subtree", "[files][folder-delete]")
+{
+    TestDirectory t;
+   #if JUCE_MAC
+    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
+   #endif
+    const auto folder = t.dir.getChildFile("samples");
+    const auto child = writeText(folder.getChildFile("nested/child"), "keep");
+    const auto nested = child.getParentDirectory();
+    const auto id = folder.getFileIdentifier();
+    REQUIRE(id != 0);
+    CHECK(files::intersectsProtectedPath(folder, nested.getChildFile("catalog.sqlite"), false));
+    CHECK(files::intersectsProtectedPath(child, nested, true));
+    CHECK_FALSE(files::intersectsProtectedPath(child, t.dir.getChildFile("exports"), true));
+    for (auto policy : { files::DisposalPolicy::Trash, files::DisposalPolicy::DeletePermanently })
+    {
+        const auto late = nested.getChildFile("late");
+        CHECK_FALSE(files::disposeFolder(folder, policy, id, [&] { writeText(late, "new"); }).ok);
+        REQUIRE(child.existsAsFile());
+        REQUIRE(late.deleteFile());
+       #if JUCE_WINDOWS
+        const auto handle = CreateFileW(nested.getFullPathName().toWideCharPointer(), GENERIC_READ,
+            0, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        REQUIRE(handle != INVALID_HANDLE_VALUE);
+        const auto result = files::disposeFolder(folder, policy, id);
+        CloseHandle(handle);
+        CHECK_FALSE(result.ok);
+        CHECK(child.existsAsFile());
+       #else
+        std::filesystem::permissions(nested.getFullPathName().toRawUTF8(), std::filesystem::perms::none);
+        if (access(nested.getFullPathName().toRawUTF8(), R_OK) != 0)
+            CHECK_FALSE(files::disposeFolder(folder, policy, id).ok);
+        std::filesystem::permissions(nested.getFullPathName().toRawUTF8(), std::filesystem::perms::owner_all);
+       #endif
+    }
+}
+
+#if JUCE_WINDOWS
+TEST_CASE("Protected folders reached through a junction are still protected", "[files][folder-delete]")
+{
+    TestDirectory t;
+    const auto exports = t.dir.getChildFile("dummy-exports");
+    const auto drag = exports.getChildFile("drag");
+    const auto child = writeText(drag.getChildFile("nested/child"), "keep");
+    const auto link = t.dir.getChildFile("redirect");
+    juce::ChildProcess process;
+    const auto command = "New-Item -ItemType Junction -Path '" + link.getFullPathName().replace("'", "''")
+        + "' -Target '" + drag.getFullPathName().replace("'", "''") + "' | Out-Null";
+    REQUIRE(process.start(juce::StringArray{ "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command }));
+    REQUIRE(process.waitForProcessToFinish(10000));
+    REQUIRE(link.isDirectory());
+    const auto alias = link.getChildFile("nested");
+    const bool protectedTree = files::intersectsProtectedPath(alias, exports, true);
+    const bool protectedFile = files::intersectsProtectedPath(child.getParentDirectory(), alias.getChildFile("child"), false);
+    REQUIRE(RemoveDirectoryW(link.getFullPathName().toWideCharPointer()));
+    CHECK(protectedTree);
+    CHECK(protectedFile);
+    CHECK(child.existsAsFile());
+}
+
+TEST_CASE("A drive alias cannot bypass a protected tree", "[files][folder-delete]")
+{
+    TestDirectory t;
+    const auto exports = t.dir.getChildFile("dummy-exports");
+    const auto drag = exports.getChildFile("drag");
+    const auto child = writeText(drag.getChildFile("nested/child"), "keep");
+    const auto target = L"\\??\\" + std::wstring(drag.getFullPathName().toWideCharPointer());
+    wchar_t drive[] = L"Z:";
+    wchar_t existing[1024] {};
+    for (; drive[0] >= L'D'; --drive[0])
+        if (!QueryDosDeviceW(drive, existing, 1024) && GetLastError() == ERROR_FILE_NOT_FOUND) break;
+    if (drive[0] < L'D' || !DefineDosDeviceW(DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM, drive, target.c_str()))
+        SKIP("Cannot create a temporary drive alias");
+    const juce::File alias(juce::String(drive) + "\\nested");
+    const bool present = alias.isDirectory();
+    const bool protectedTree = files::intersectsProtectedPath(alias, exports, true);
+    const bool protectedFile = files::intersectsProtectedPath(alias, child, false);
+    REQUIRE(DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE | DDD_RAW_TARGET_PATH
+                             | DDD_NO_BROADCAST_SYSTEM, drive, target.c_str()));
+    REQUIRE(present);
+    CHECK(protectedTree);
+    CHECK(protectedFile);
+}
+#endif
 
 TEST_CASE("Folder trash uses the system trash", "[files][folder-delete]")
 {

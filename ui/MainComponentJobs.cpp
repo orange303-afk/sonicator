@@ -2,7 +2,7 @@
 #include "ScanStatus.h"
 #include "ScanIssuesPanel.h"
 #include "core/diagnostics/Diagnostics.h"
-#include <filesystem>
+
 
 namespace sonicator {
 using namespace ui_detail;
@@ -1481,30 +1481,36 @@ void MainComponent::finishNormalize()
 
 namespace
 {
-// Also protect targets reached through redirected profile folders or junctions.
-bool intersectsProtectedPath(const juce::File& candidate, const juce::File& path, bool tree)
+juce::String renameStableStamp(const juce::String& stamp)
 {
-    if (path == juce::File()) return false;
-    const auto intersects = [&](const juce::File& target)
-    {
-        return candidate == target || target.isAChildOf(candidate) || (tree && candidate.isAChildOf(target));
-    };
-    if (intersects(path)) return true;
-    std::error_code error;
-    const auto resolved = std::filesystem::weakly_canonical(
-        std::filesystem::u8path(path.getFullPathName().toRawUTF8()), error).u8string();
-    return error || resolved.empty()
-        || intersects(juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(resolved.c_str()))));
+    return stamp.upToLastOccurrenceOf("|", false, false);
 }
+
+bool matchesJournal(const juce::File& file, const juce::String& stamp)
+{
+    // A crash between rename and journal commit leaves only the pre-move identity.
+    return stamp.isNotEmpty() && files::deletionStamp(file, stamp.containsChar('|')) == stamp;
+}
+}
+
+MainComponent::DeletionStamps MainComponent::freezeDiskDeletion(const std::vector<SampleRecord>& records) const
+{
+    DeletionStamps stamps;
+    for (const auto& row : diskDeletionCandidates(records))
+    {
+        const auto stamp = files::deletionStamp(juce::File(row.filePath));
+        if (stamp.isNotEmpty()) stamps.emplace(row.filePath, stamp);
+    }
+    return stamps;
 }
 
 bool MainComponent::isProtectedExportPath(const juce::File& file) const
 {
     const auto testDirectory = AppSettings::testSettingsDirectory();
-    return intersectsProtectedPath(file, AudioExporter::defaultExportFolder(), true)
-        || (testDirectory != juce::File() && intersectsProtectedPath(file, testDirectory.getChildFile("exports"), true));
+    return files::intersectsProtectedPath(file, AudioExporter::defaultExportFolder(), true)
+        || (testDirectory != juce::File() && files::intersectsProtectedPath(file, testDirectory.getChildFile("exports"), true));
 }
-std::vector<SampleRecord> MainComponent::diskDeletionCandidates(const std::vector<SampleRecord>& records) const
+std::vector<SampleRecord> MainComponent::diskDeletionCandidates(const std::vector<SampleRecord>& records, const DeletionStamps* stamps) const
 {
     std::vector<SampleRecord> candidates;
     if (diskDeletionLock == nullptr) return candidates;
@@ -1512,6 +1518,8 @@ std::vector<SampleRecord> MainComponent::diskDeletionCandidates(const std::vecto
     for (const auto& record : records)
     {
         const juce::File file(record.filePath);
+        if (stamps && (!stamps->count(record.filePath)
+            || stamps->at(record.filePath) != files::deletionStamp(file))) continue;
         if (record.isDiscEntry() || record.containerPath.isNotEmpty() || !file.existsAsFile()
             || file.isSymbolicLink() || isProtectedExportPath(file)
             || file.getParentDirectory().getFileName().startsWith(files::pendingDeletePrefix))
@@ -1537,8 +1545,8 @@ bool MainComponent::canDeleteFolderFromDisk(const juce::File& folder) const
     return !embeddedUi && diskDeletionLock != nullptr && readRepo != nullptr && writeRepo != nullptr
         && folder.isDirectory() && folder != folder.getParentDirectory() && !folder.isSymbolicLink()
         && !files::hasLinkedParent(folder) && !folder.getFileName().startsWithIgnoreCase(files::pendingDeletePrefix)
-        && !intersectsProtectedPath(folder, juce::File::getSpecialLocation(juce::File::userHomeDirectory), false)
-        && !intersectsProtectedPath(folder, dbPath, false) && !intersectsProtectedPath(folder, settingsFile(), false)
+        && !files::intersectsProtectedPath(folder, juce::File::getSpecialLocation(juce::File::userHomeDirectory), false)
+        && !files::intersectsProtectedPath(folder, dbPath, false) && !files::intersectsProtectedPath(folder, settingsFile(), false)
         && !isProtectedExportPath(folder);
 }
 
@@ -1551,7 +1559,8 @@ void MainComponent::confirmFolderDeletion(const juce::File& folder, files::Dispo
         return;
     }
     const auto identifier = folder.getFileIdentifier();
-    if (identifier == 0)
+    const auto revision = files::deletionStamp(folder);
+    if (identifier == 0 || revision.isEmpty())
     {
         status.setText("Could not verify the folder on disk.", juce::dontSendNotification);
         return;
@@ -1568,10 +1577,11 @@ void MainComponent::confirmFolderDeletion(const juce::File& folder, files::Dispo
     alert->addButton(action, 1);
     alert->centreAroundComponent(this, alert->getWidth(), alert->getHeight());
     alert->enterModalState(true, juce::ModalCallbackFunction::create(
-        [safe = juce::Component::SafePointer<MainComponent>(this), catalog = dbPath, folder, identifier, policy](int result)
+        [safe = juce::Component::SafePointer<MainComponent>(this), catalog = dbPath, folder, identifier, revision, policy](int result)
         {
             if (result != 1 || safe == nullptr || safe->dbPath != catalog) return;
-            if (!safe->canDeleteFolderFromDisk(folder) || folder.getFileIdentifier() != identifier)
+            if (!safe->canDeleteFolderFromDisk(folder) || folder.getFileIdentifier() != identifier
+                || files::deletionStamp(folder) != revision)
             {
                 safe->status.setText("The folder is unavailable or has changed.", juce::dontSendNotification);
                 return;
@@ -1593,8 +1603,10 @@ void MainComponent::confirmFolderDeletion(const juce::File& folder, files::Dispo
             }
             try
             {
-                safe->folderDeletionWork = std::async(std::launch::async, [folder, policy, identifier]
+                safe->folderDeletionWork = std::async(std::launch::async, [folder, policy, identifier, revision]
                 {
+                    if (files::deletionStamp(folder) != revision)
+                        return files::DisposalOutcome{ false, "Folder changed before inspection.", folder };
                     return files::disposeFolder(folder, policy, identifier);
                 });
             }
@@ -1661,9 +1673,9 @@ bool MainComponent::canStartDiskDeletion(const std::vector<SampleRecord>& candid
     return true;
 }
 
-void MainComponent::deleteFilesFromDisk(const std::vector<SampleRecord>& records)
+void MainComponent::deleteFilesFromDisk(const std::vector<SampleRecord>& records, const DeletionStamps& stamps)
 {
-    const auto candidates = diskDeletionCandidates(records);
+    const auto candidates = diskDeletionCandidates(records, &stamps);
     if (!canStartDiskDeletion(candidates)) return;
     pendingDeletions.push_back({ dbPath, {} });
     auto& batch = pendingDeletions.back();
@@ -1673,7 +1685,7 @@ void MainComponent::deleteFilesFromDisk(const std::vector<SampleRecord>& records
         const juce::File original(record.filePath);
         if (preview.loadedFilePath() == original) preview.clearSource();
         PendingDeletion pending { original, files::makeStagedDeletionPath(original),
-                                  original.getSize(), original.getLastModificationTime(), false };
+                                  original.getSize(), original.getLastModificationTime(), false, renameStableStamp(stamps.at(record.filePath)) };
         try { pending.addedIgnore = !writeRepo->hasExactIgnore(record.filePath); }
         catch (const std::exception& e) { errors.add(e.what()); continue; }
         batch.files.push_back(pending);
@@ -1683,6 +1695,12 @@ void MainComponent::deleteFilesFromDisk(const std::vector<SampleRecord>& records
             errors.add("Cannot write the undo journal. The file was left in place.");
             break;
         }
+        if (files::deletionStamp(original) != stamps.at(record.filePath) || isProtectedExportPath(original))
+        {
+            batch.files.pop_back();
+            errors.add("File changed before staging: " + record.filePath);
+            continue;
+        }
         const auto staged = files::stageFileDeletion(original, pending.staged);
         if (!staged.ok)
         {
@@ -1690,6 +1708,15 @@ void MainComponent::deleteFilesFromDisk(const std::vector<SampleRecord>& records
             errors.add(staged.error);
             continue;
         }
+        const auto moved = files::deletionStamp(pending.staged);
+        if (renameStableStamp(moved) != pending.stamp)
+        {
+            const auto rollback = files::restoreStagedDeletion(pending.staged, original);
+            if (rollback.ok) batch.files.pop_back();
+            errors.add("File changed during staging: " + record.filePath + " " + rollback.error);
+            continue;
+        }
+        batch.files.back().stamp = moved;
         try
         {
             if (pending.addedIgnore) writeRepo->ignorePath(record.filePath, false);
@@ -1713,21 +1740,21 @@ void MainComponent::deleteFilesFromDisk(const std::vector<SampleRecord>& records
     status.setTooltip(errors.isEmpty() ? message : errors.joinIntoString("\n"));
 }
 
-void MainComponent::deleteFilesPermanently(const std::vector<SampleRecord>& records)
+void MainComponent::deleteFilesPermanently(const std::vector<SampleRecord>& records, const DeletionStamps& stamps)
 {
-    auto candidates = diskDeletionCandidates(records);
+    auto candidates = diskDeletionCandidates(records, &stamps);
     if (!canStartDiskDeletion(candidates)) return;
-    std::map<juce::String, juce::uint64> fileIds;
+    auto verified = stamps;
     for (auto& record : candidates)
     {
         const juce::File file(record.filePath);
-        fileIds.emplace(record.filePath, file.getFileIdentifier());
+        if (file.getFileIdentifier() == 0) verified.erase(record.filePath);
         if (record.fileSize <= 0) record.fileSize = file.getSize();
         if (record.dateModified <= 0) record.dateModified = file.getLastModificationTime().toMilliseconds();
     }
     if (!appSettings.confirmPermanentDeletion)
     {
-        performPermanentDeletion(candidates, fileIds, records.size(), false);
+        performPermanentDeletion(candidates, verified, records.size(), false);
         return;
     }
 
@@ -1757,40 +1784,63 @@ void MainComponent::deleteFilesPermanently(const std::vector<SampleRecord>& reco
     alert->enterModalState(true, juce::ModalCallbackFunction::create(
         [safe = juce::Component::SafePointer<MainComponent>(this),
          dialog = juce::Component::SafePointer<DeleteAlert>(alert),
-         catalog = dbPath, candidates = std::move(candidates), fileIds = std::move(fileIds),
+         catalog = dbPath, candidates = std::move(candidates), verified = std::move(verified),
          requested = records.size()](int result)
         {
             if (result == 1 && safe != nullptr && dialog != nullptr && safe->dbPath == catalog)
-                safe->performPermanentDeletion(candidates, fileIds, requested, dialog->skipWarning.getToggleState());
+                safe->performPermanentDeletion(candidates, verified, requested, dialog->skipWarning.getToggleState());
         }), true);
 }
 
 void MainComponent::performPermanentDeletion(const std::vector<SampleRecord>& records,
-                                             const std::map<juce::String, juce::uint64>& fileIds,
+                                             const DeletionStamps& stamps,
                                              size_t requested, bool skipWarning)
 {
-    const auto candidates = diskDeletionCandidates(records);
+    const auto candidates = diskDeletionCandidates(records, &stamps);
     if (!canStartDiskDeletion(candidates)) return;
     juce::StringArray removed, hashes, errors;
     for (const auto& record : candidates)
     {
         const juce::File file(record.filePath);
-        const auto identifier = fileIds.at(record.filePath);
         if (preview.loadedFilePath() == file) preview.clearSource();
-        if (identifier == 0)
-        {
-            errors.add("Cannot verify file identity. Close the file and retry: " + file.getFullPathName());
-            continue;
-        }
-        if (files::hasLinkedParent(file)
-            || file.getFileIdentifier() != identifier
+        if (files::hasLinkedParent(file) || isProtectedExportPath(file)
+            || files::deletionStamp(file) != stamps.at(record.filePath)
             || (record.fileSize > 0 && file.getSize() != record.fileSize)
             || (record.dateModified > 0 && file.getLastModificationTime().toMilliseconds() != record.dateModified))
         {
             errors.add("File or folder changed: " + file.getFullPathName());
             continue;
         }
-        const auto result = files::disposeFile(file, files::DisposalPolicy::DeletePermanently);
+        const auto staged = files::makeStagedDeletionPath(file);
+        const auto& expected = stamps.at(record.filePath);
+        pendingDeletions.push_back({ dbPath, { { file, staged, file.getSize(), file.getLastModificationTime(),
+                                                 false, renameStableStamp(expected) } } });
+        if (!saveDiskDeletions() || files::deletionStamp(file) != expected || isProtectedExportPath(file))
+        {
+            pendingDeletions.pop_back();
+            errors.add("Cannot safely stage file: " + record.filePath);
+            continue;
+        }
+        auto result = files::stageFileDeletion(file, staged);
+        if (result.ok)
+        {
+            if (files::isStagedDeletionPath(staged, file) && !isProtectedExportPath(staged)
+                && files::deletionStamp(staged, false) == renameStableStamp(expected))
+                result = files::disposeFile(staged, files::DisposalPolicy::DeletePermanently);
+            else
+                result = { false, "File changed during staging: " + record.filePath, staged };
+            if (!result.ok)
+            {
+                const auto rollback = files::restoreStagedDeletion(staged, file);
+                if (!rollback.ok)
+                {
+                    errors.add(rollback.error);
+                    continue;
+                }
+            }
+            else staged.getParentDirectory().deleteFile();
+        }
+        pendingDeletions.pop_back();
         if (!result.ok)
         {
             errors.add(result.error);
@@ -1819,6 +1869,7 @@ void MainComponent::performPermanentDeletion(const std::vector<SampleRecord>& re
             catch (const std::exception& e) { errors.add("Warning preference could not be saved: " + juce::String(e.what())); }
         }
     }
+    saveDiskDeletions();
     auto message = removed.isEmpty() ? juce::String("No file was deleted")
                                     : "Permanently deleted " + juce::String(removed.size()) + " file(s)";
     if (requested > candidates.size()) message << ". Protected or unavailable files were skipped.";
@@ -1854,7 +1905,8 @@ void MainComponent::undoDiskDeletion()
     {
         if (file->staged != juce::File())
         {
-            if (file->staged.getSize() != file->bytes || file->staged.getLastModificationTime() != file->modified)
+            if ((file->stamp.isNotEmpty() && !matchesJournal(file->staged, file->stamp))
+                || file->staged.getSize() != file->bytes || file->staged.getLastModificationTime() != file->modified)
             {
                 errors.add("The staged file changed: " + file->staged.getFullPathName());
                 ++file;
@@ -1912,6 +1964,7 @@ bool MainComponent::saveDiskDeletions() const
             auto* row = new juce::DynamicObject();
             row->setProperty("original", file.original.getFullPathName());
             row->setProperty("staged", file.staged.getFullPathName());
+            row->setProperty("stamp", file.stamp);
             row->setProperty("bytes", file.bytes);
             row->setProperty("mtime", file.modified.toMilliseconds());
             row->setProperty("ignore", file.addedIgnore);
@@ -1975,7 +2028,7 @@ void MainComponent::loadDiskDeletions()
             batch.files.push_back({ original, !staged.existsAsFile() && original.existsAsFile() ? juce::File() : staged,
                                     (juce::int64)row.getProperty("bytes", 0),
                                     juce::Time((juce::int64)row.getProperty("mtime", 0)),
-                                    (bool)row.getProperty("ignore", false) });
+                                    (bool)row.getProperty("ignore", false), row.getProperty("stamp", {}).toString() });
         }
         if (!batch.files.empty()) pendingDeletions.push_back(std::move(batch));
     }
@@ -1998,7 +2051,8 @@ void MainComponent::finishDiskDeletions() noexcept
                     file = batch.files.erase(file);
                     continue;
                 }
-                if (!files::isStagedDeletionPath(file->staged, file->original)
+                if (!file->stamp.containsChar('|') || !matchesJournal(file->staged, file->stamp)
+                    || !files::isStagedDeletionPath(file->staged, file->original)
                     || file->staged.getSize() != file->bytes || file->staged.getLastModificationTime() != file->modified
                     || isProtectedExportPath(file->original))
                 {

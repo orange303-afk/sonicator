@@ -1332,10 +1332,12 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
     const auto duplicate = readRepo->duplicateInfo(lead.id);
     if (duplicate.has_value() && duplicate->groupSize > 1)
         menu.addItem(9004, "Show all " + juce::String(duplicate->groupSize) + " copies");
+    DeletionStamps stamps;
     if (! embeddedUi)
     {
         menu.addSeparator();
-        const bool canDelete = !diskDeletionCandidates(selection).empty();
+        stamps = freezeDiskDeletion(selection);
+        const bool canDelete = !stamps.empty();
         const auto addDeleteAction = [&](int id, const juce::String& commandId)
         {
             const auto* command = commands.find(commandId);
@@ -1362,7 +1364,7 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                            .withMaximumNumColumns(1)
                            .withPreferredPopupDirection(juce::PopupMenu::Options::PopupDirection::downwards),
         [safe = juce::Component::SafePointer<MainComponent>(this), ids, allStarred, allHave, recent,
-         files = selection, leadRef = lead, leadPath = lead.filePath, leadHash = lead.fileHash,
+         stamps = std::move(stamps), files = selection, leadRef = lead, leadPath = lead.filePath, leadHash = lead.fileHash,
          ignoredPaths, allIgnored, anyInherited, splitCandidates,
          extractCandidates, customList,
           standardTypes, normalizeRecords, genreNames, catalogPath = dbPath,
@@ -1391,12 +1393,12 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
             {
                 if (result == 9028)
                 {
-                    safe->deleteFilesFromDisk(files);
+                    safe->deleteFilesFromDisk(files, stamps);
                     return;
                 }
                 if (result == 9032)
                 {
-                    safe->deleteFilesPermanently(files);
+                    safe->deleteFilesPermanently(files, stamps);
                     return;
                 }
                 if (result == 9029)

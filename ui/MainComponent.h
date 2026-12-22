@@ -565,13 +565,15 @@ private:
     // Physical deletion of the selected rows' files. Confirms first, moves to Trash only, then
     // removes the catalog rows. Exports and container members are refused, never widened.
     bool canStartDiskDeletion(const std::vector<SampleRecord>&);
-    void deleteFilesFromDisk(const std::vector<SampleRecord>& records);
+    using DeletionStamps = std::map<juce::String, juce::String>;
+    DeletionStamps freezeDiskDeletion(const std::vector<SampleRecord>&) const;
+    void deleteFilesFromDisk(const std::vector<SampleRecord>& records, const DeletionStamps&);
     void refreshAfterDiskDeletion();
-    void deleteFilesPermanently(const std::vector<SampleRecord>& records);
+    void deleteFilesPermanently(const std::vector<SampleRecord>& records, const DeletionStamps&);
     void performPermanentDeletion(const std::vector<SampleRecord>& records,
-                                  const std::map<juce::String, juce::uint64>& fileIds,
+                                  const DeletionStamps& stamps,
                                   size_t requested, bool skipWarning);
-    std::vector<SampleRecord> diskDeletionCandidates(const std::vector<SampleRecord>&) const;
+    std::vector<SampleRecord> diskDeletionCandidates(const std::vector<SampleRecord>&, const DeletionStamps* = nullptr) const;
     bool diskDeletionBlocked() const;
     bool canDeleteFolderFromDisk(const juce::File&) const;
     void confirmFolderDeletion(const juce::File&, files::DisposalPolicy);
@@ -592,6 +594,7 @@ private:
         juce::int64 bytes = 0;
         juce::Time modified;
         bool addedIgnore = false;
+        juce::String stamp;
     };
     struct DeletionBatch
     {

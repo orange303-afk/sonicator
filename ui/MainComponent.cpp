@@ -205,7 +205,7 @@ void MainComponent::registerCommands()
                 : CommandState::ready();
         };
         addCommand(std::move(remove), deletionState,
-                   [this] { deleteFilesFromDisk(library.getSelectedSamples()); });
+                   [this] { const auto rows = library.getSelectedSamples(); deleteFilesFromDisk(rows, freezeDiskDeletion(rows)); });
 
         CommandSpec permanent;
         permanent.id = "library.deletePermanently";
@@ -221,7 +221,7 @@ void MainComponent::registerCommands()
         permanent.defaults = { juce::KeyPress(permanentKey, juce::ModifierKeys::shiftModifier, 0) };
         permanent.destructive = true;
         addCommand(std::move(permanent), std::move(deletionState),
-                   [this] { deleteFilesPermanently(library.getSelectedSamples()); });
+                   [this] { const auto rows = library.getSelectedSamples(); deleteFilesPermanently(rows, freezeDiskDeletion(rows)); });
 
         CommandSpec undo;
         undo.id = "library.undoDeleteFromDisk";

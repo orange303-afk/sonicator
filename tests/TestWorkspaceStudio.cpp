@@ -1193,11 +1193,11 @@ TEST_CASE("Delete shortcuts in the file list restore files and catalog identity"
     REQUIRE(pumpUntil([&] { return openSettings == nullptr; }));
 
     restoreFixture();
-    const auto chooseMenuAction = [&](const juce::String& label)
+    const auto chooseMenuAction = [&](const juce::String& label, std::function<void()> whileOpen = {})
     {
-        list->selectRows({0});
+        list->selectRows(whileOpen ? std::vector<int>{0, 1, 2} : std::vector<int>{0});
         const auto files = list->getSelectedSamples();
-        REQUIRE(files.size() == 1);
+        REQUIRE(files.size() == (whileOpen ? 3 : 1));
         list->onContextMenu(files, files.front(), table->getScreenBounds().getCentre());
         auto* menu = juce::Component::getCurrentlyModalComponent();
         REQUIRE(menu != nullptr);
@@ -1209,6 +1209,7 @@ TEST_CASE("Delete shortcuts in the file list restore files and catalog identity"
             return child->getTitle() == label;
         });
         REQUIRE(item != items.end());
+        if (whileOpen) whileOpen();
         REQUIRE((*item)->getActions().invoke(juce::AccessibilityActionType::press));
     };
     chooseMenuAction("Delete completely");
@@ -1225,7 +1226,109 @@ TEST_CASE("Delete shortcuts in the file list restore files and catalog identity"
     table->grabKeyboardFocus();
     REQUIRE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
     CHECK(source.existsAsFile());
+    for (const bool permanent : { false, true })
+    {
+        const auto missing = t.wave("x-missing.wav");
+        const auto changed = t.wave("y-changed.wav");
+        for (const auto& file : { missing, changed })
+        {
+            SampleRecord extra;
+            extra.filePath = file.getFullPathName();
+            extra.fileName = file.getFileName();
+            extra.format = "WAV";
+            extra.peakLevel = 0.5;
+            extra.fileHash = extra.fileName;
+            repo.upsert(extra);
+        }
+        REQUIRE(app.refreshIfCatalogChanged());
+        REQUIRE(missing.deleteFile());
+        const auto modified = changed.getLastModificationTime();
+        const auto held = t.dir.getChildFile(permanent ? "held2.wav" : "held1.wav");
+        chooseMenuAction(permanent ? "Delete completely" : "Move to trash", [&]
+        {
+            t.wave("x-missing.wav", 440.0);
+            REQUIRE(changed.moveFileTo(held));
+            t.wave("y-changed.wav", 330.0);
+            REQUIRE(changed.setLastModificationTime(modified));
+            REQUIRE(changed.getSize() == held.getSize());
+        });
+        if (permanent)
+        {
+            REQUIRE(pumpUntil([&]
+            {
+                menuWarning = dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+                return menuWarning != nullptr;
+            }));
+            click(*menuWarning, "Delete completely");
+        }
+        REQUIRE(pumpUntil([&] { return !source.exists(); }));
+        CHECK(missing.existsAsFile());
+        CHECK(changed.existsAsFile());
+        if (!permanent)
+        {
+            table->grabKeyboardFocus();
+            REQUIRE(table->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+            REQUIRE(source.existsAsFile());
+            repo.removeByPaths({missing.getFullPathName(), changed.getFullPathName()});
+            REQUIRE(app.refreshIfCatalogChanged());
+        }
+    }
     app.setVisible(false);
+}
+
+TEST_CASE("Restart verifies staged identity before Undo and shutdown", "[ui][delete-undo]")
+{
+    TestDirectory t;
+    const auto catalog = t.dir.getChildFile("catalog.sqlite");
+    const auto source = t.wave("sample.wav");
+    {
+        Database db(catalog);
+        SampleRepository repo(db);
+        repo.createTables();
+        SampleRecord row;
+        row.filePath = source.getFullPathName();
+        row.fileName = source.getFileName();
+        row.format = "WAV";
+        repo.upsert(row);
+        repo.ignorePath(row.filePath, false);
+    }
+    const auto staged = files::makeStagedDeletionPath(source);
+    REQUIRE(files::stageFileDeletion(source, staged).ok);
+    const auto modified = staged.getLastModificationTime();
+    auto* entry = new juce::DynamicObject();
+    entry->setProperty("original", source.getFullPathName());
+    entry->setProperty("staged", staged.getFullPathName());
+    entry->setProperty("bytes", staged.getSize());
+    entry->setProperty("mtime", modified.toMilliseconds());
+    entry->setProperty("stamp", files::deletionStamp(staged));
+    entry->setProperty("ignore", true);
+    const auto journal = t.dir.getChildFile("catalog.sqlite.pending-deletions.json");
+    REQUIRE(journal.replaceWithText("[[" + juce::JSON::toString(juce::var(entry)) + "]]"));
+    bool replaced = false;
+    SECTION("same-size and same-time replacement stays untouched")
+    {
+        replaced = true;
+        REQUIRE(staged.moveFileTo(t.dir.getChildFile("held.wav")));
+        REQUIRE(t.wave("replacement.wav", 330.0).moveFileTo(staged));
+        REQUIRE(staged.setLastModificationTime(modified));
+    }
+    SECTION("unchanged file can be restored") {}
+    {
+        const auto settings = t.dir.getChildFile("settings.json");
+        MainComponent app(catalog, false, SettingsStore(settings).load(), settings);
+        app.setSize(1100, 700);
+        app.addToDesktop(0);
+        app.setVisible(true);
+        app.toFront(true);
+        auto* list = findDescendantWithID(app, "library");
+        REQUIRE(list != nullptr);
+        list->grabKeyboardFocus();
+        REQUIRE(pumpUntil([&] { return list->hasKeyboardFocus(true); }, 2000));
+        REQUIRE(app.commandRegistry().invoke("library.undoDeleteFromDisk"));
+        CHECK(source.existsAsFile() == !replaced);
+        app.setVisible(false);
+    }
+    CHECK(staged.existsAsFile() == replaced);
 }
 
 TEST_CASE("Folder context menus confirm removal of whole directories", "[ui][folder-delete]")

@@ -1,4 +1,6 @@
 #include "FileDisposal.h"
+#include <filesystem>
+#include <map>
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <shobjidl.h>
@@ -31,6 +33,140 @@ bool renameWithoutReplacing(const juce::File& from, const juce::File& to)
    #endif
 }
 } // namespace
+
+namespace
+{
+namespace fs = std::filesystem;
+juce::String objectStamp(const juce::File& file, bool identityOnly, bool changeTime)
+{
+    juce::String id;
+   #if JUCE_WINDOWS
+    const auto handle = CreateFileW(file.getFullPathName().toWideCharPointer(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | (identityOnly ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info {};
+    FILE_BASIC_INFO basic {};
+    const bool ok = GetFileInformationByHandle(handle, &info)
+        && (identityOnly || GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof basic));
+    CloseHandle(handle);
+    if (!ok || !(info.nFileIndexHigh || info.nFileIndexLow)) return {};
+    id << (int)info.dwVolumeSerialNumber << ":" << (int)info.nFileIndexHigh << ":" << (int)info.nFileIndexLow;
+    if (identityOnly) return id;
+    id << "/";
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return {};
+    id << ":" << basic.CreationTime.QuadPart << ":" << basic.LastWriteTime.QuadPart
+       << ":" << (int)info.nFileSizeHigh << ":" << (int)info.nFileSizeLow;
+    if (changeTime) id << "|" << basic.ChangeTime.QuadPart;
+   #else
+    struct stat info {};
+    const auto* path = file.getFullPathName().toRawUTF8();
+    if ((identityOnly ? ::stat(path, &info) : ::lstat(path, &info)) != 0 || !info.st_ino) return {};
+    id << (juce::int64)info.st_dev << ":" << (juce::int64)info.st_ino;
+    if (identityOnly) return id;
+    id << "/";
+    if (!S_ISREG(info.st_mode) && !S_ISDIR(info.st_mode)) return {};
+   #if JUCE_MAC
+    const auto modified = info.st_mtimespec, changed = info.st_ctimespec;
+    id << ":" << info.st_birthtimespec.tv_sec << ":" << info.st_birthtimespec.tv_nsec;
+   #else
+    const auto modified = info.st_mtim, changed = info.st_ctim;
+   #endif
+    id << ":" << info.st_size << ":" << modified.tv_sec << ":" << modified.tv_nsec;
+    if (changeTime) id << "|" << changed.tv_sec << ":" << changed.tv_nsec;
+   #endif
+    return id;
+}
+
+juce::File fromNativePath(const fs::path& path)
+{
+    const auto utf8 = path.u8string();
+    return juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(utf8.c_str())));
+}
+
+#if JUCE_LINUX
+// A bind mount can start *inside* the protected tree. Its visible parents
+// then never include the protected directory, even after realpath().
+bool mountedBelow(const fs::path& ancestor, const fs::path& child)
+{
+    juce::StringArray lines;
+    juce::File("/proc/self/mountinfo").readLines(lines);
+    struct Location { juce::String device; fs::path path; size_t depth = 0; };
+    Location parentLocation, childLocation;
+    const auto decode = [](const juce::String& field)
+    {
+        return fs::path(field.replace("\\040", " ").replace("\\011", "\t")
+            .replace("\\012", "\n").replace("\\134", "\\").toStdString());
+    };
+    for (const auto& line : lines)
+    {
+        const auto fields = juce::StringArray::fromTokens(line, " ", {});
+        if (fields.size() < 5) return true;
+        const auto mount = decode(fields[4]);
+        const auto locate = [&](const fs::path& path, Location& location)
+        {
+            if (mount.native().size() <= location.depth) return;
+            const auto relative = path.lexically_relative(mount);
+            if (relative.empty() || *relative.begin() == "..") return;
+            location = { fields[2], relative == "." ? decode(fields[3]) : decode(fields[3]) / relative,
+                         mount.native().size() };
+        };
+        locate(ancestor, parentLocation);
+        locate(child, childLocation);
+    }
+    if (!parentLocation.depth || !childLocation.depth) return true;
+    const auto relative = childLocation.path.lexically_relative(parentLocation.path);
+    return parentLocation.device == childLocation.device && !relative.empty() && *relative.begin() != "..";
+}
+#endif
+
+}
+
+juce::String deletionStamp(const juce::File& file, bool changeTime)
+{
+    return objectStamp(file, false, changeTime);
+}
+
+bool intersectsProtectedPath(const juce::File& candidate, const juce::File& path, bool tree)
+{
+    if (path == juce::File()) return false;
+    const auto contains = [](const juce::File& ancestor, juce::File child)
+    {
+        if (ancestor == child || child.isAChildOf(ancestor)) return true;
+        const auto identity = objectStamp(ancestor, true, false);
+        if (identity.isEmpty())
+        {
+            std::error_code error;
+            const auto status = fs::symlink_status(fs::u8path(ancestor.getFullPathName().toRawUTF8()), error);
+            return fs::exists(status) || (error && error != std::errc::no_such_file_or_directory);
+        }
+        for (;;)
+        {
+            std::error_code ec;
+            const auto native = fs::u8path(child.getFullPathName().toRawUTF8());
+            const auto status = fs::symlink_status(native, ec);
+            if (ec && ec != std::errc::no_such_file_or_directory) return true;
+            if (fs::exists(status))
+            {
+                const auto resolved = fs::canonical(native, ec);
+                if (ec) return true;
+               #if JUCE_LINUX
+                const auto root = fs::canonical(fs::u8path(ancestor.getFullPathName().toRawUTF8()), ec);
+                if (ec || mountedBelow(root, resolved)) return true;
+               #endif
+                for (auto current = fromNativePath(resolved);; current = current.getParentDirectory())
+                {
+                    const auto id = objectStamp(current, true, false);
+                    if (id.isEmpty() || id == identity) return true;
+                    if (current == current.getParentDirectory()) return false;
+                }
+            }
+            if (child == child.getParentDirectory()) return true;
+            child = child.getParentDirectory();
+        }
+    };
+    return contains(candidate, path) || (tree && contains(path, candidate));
+}
 
 bool hasLinkedParent(const juce::File& file)
 {
@@ -167,7 +303,8 @@ DisposalOutcome disposeFile(const juce::File& file, const DisposalPolicy policy)
     return { true, {}, {} };
 }
 
-DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, juce::uint64 expectedId)
+DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, juce::uint64 expectedId,
+                              std::function<void()> afterInspection)
 {
    #if JUCE_WINDOWS
     const auto path = folder.getFullPathName();
@@ -210,33 +347,72 @@ DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, j
     if (!volume(folder.getParentDirectory(), parentInfo))
         return { false, "Cannot inspect the folder location: " + folder.getFullPathName(), folder };
    #endif
-    std::vector<juce::File> directories { folder };
-    while (!directories.empty())
+    using Tree = std::map<juce::String, juce::String>;
+    const auto inspect = [&](Tree& snapshot)
     {
-        const auto directory = directories.back();
-        directories.pop_back();
-       #if JUCE_MAC || JUCE_LINUX
-        struct stat info {};
-        if (!volume(directory, info) || !S_ISDIR(info.st_mode) || info.st_dev != parentInfo.st_dev)
-            return { false, "Cannot remove a folder on a mounted volume: " + directory.getFullPathName(), folder };
-       #endif
-        if (directory.isSymbolicLink() || directory.getFileName().startsWithIgnoreCase(pendingDeletePrefix))
-            return { false, "Folder contains a link or pending Sonicator undo data: " + directory.getFullPathName(), folder };
-        for (const auto& entry : juce::RangedDirectoryIterator(directory, false, "*",
-                 juce::File::findFilesAndDirectories, juce::File::FollowSymlinks::no))
+        std::vector<juce::File> directories { folder };
+        while (!directories.empty())
         {
-            const auto& child = entry.getFile();
-            if (child.isSymbolicLink() || child.getFileName().startsWithIgnoreCase(pendingDeletePrefix))
-                return { false, "Folder contains a link or pending Sonicator undo data: " + child.getFullPathName(), folder };
-            if (entry.isDirectory()) directories.push_back(child);
+            const auto directory = directories.back();
+            directories.pop_back();
+           #if JUCE_MAC || JUCE_LINUX
+            struct stat info {};
+            if (!volume(directory, info) || !S_ISDIR(info.st_mode) || info.st_dev != parentInfo.st_dev)
+                return false;
+           #endif
+           #if JUCE_WINDOWS
+            const auto listing = CreateFileW(directory.getFullPathName().toWideCharPointer(), FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (listing == INVALID_HANDLE_VALUE) return false;
+            CloseHandle(listing);
+           #endif
+            const auto before = deletionStamp(directory);
+            if (before.isEmpty() || directory.getFileName().startsWithIgnoreCase(pendingDeletePrefix))
+                return false;
+            snapshot[directory.getFullPathName()] = before;
+            std::error_code ec;
+            fs::directory_iterator it(fs::u8path(directory.getFullPathName().toRawUTF8()), ec);
+            for (; !ec && it != fs::directory_iterator(); it.increment(ec))
+            {
+                const auto child = fromNativePath(it->path());
+                const auto stamp = deletionStamp(child);
+                if (stamp.isEmpty() || child.getFileName().startsWithIgnoreCase(pendingDeletePrefix)
+                    || child.getParentDirectory() != directory) return false;
+                if (it->is_directory(ec)) directories.push_back(child);
+                else snapshot[child.getFullPathName()] = stamp;
+                if (ec) return false;
+            }
+            if (ec || before != deletionStamp(directory)) return false;
         }
+        return true;
+    };
+    Tree plan, current;
+    if (!inspect(plan)) return { false, "Cannot safely inspect folder: " + folder.getFullPathName(), folder };
+    if (afterInspection) afterInspection();
+    if (!unchanged() || !inspect(current) || plan != current || !unchanged())
+        return { false, "Folder changed before removal: " + folder.getFullPathName(), folder };
+    if (policy == DisposalPolicy::Trash)
+    {
+        for (const auto& entry : plan)
+            if (deletionStamp(juce::File(entry.first)) != entry.second)
+                return { false, "Folder changed before removal: " + entry.first, folder };
+        return moveToSystemTrash(folder);
     }
 
-    if (!unchanged()) return { false, "Folder changed before removal: " + folder.getFullPathName(), folder };
-    if (policy == DisposalPolicy::Trash) return moveToSystemTrash(folder);
-    if (!folder.deleteRecursively(false) || folder.exists())
+    // Children sort after their parent. Never recurse into an unplanned entry.
+    for (auto it = plan.rbegin(); it != plan.rend(); ++it)
+    {
+        const juce::File item(it->first);
+        const auto stamp = deletionStamp(item);
+        // Removing children changes directory timestamps.
+        if (!hasLinkedParent(item) && stamp.isNotEmpty()
+            && (item.isDirectory() ? stamp.upToFirstOccurrenceOf("/", false, false) == it->second.upToFirstOccurrenceOf("/", false, false)
+                : stamp == it->second)
+            && item.deleteFile()) continue;
         return { false, "Could not completely delete the folder: " + folder.getFullPathName()
                         + ". Some items may have been deleted. Scan the folder to update the catalog.", folder };
+    }
     return { true, {}, {} };
 }
 } // namespace sonicator::files

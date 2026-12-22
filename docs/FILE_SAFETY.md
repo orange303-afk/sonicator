@@ -15,6 +15,8 @@ enable **Warn before permanently deleting files** in Settings → General → Ed
 items display their current shortcuts.
 
 - Embedded entries, symbolic links, exports and files with unsaved edits are protected.
+- Opening the menu freezes the eligible paths, volume and file identifiers, size and timestamps.
+  Both actions skip replacements and check the file again after moving it to staging.
 - Permanent deletion requires a stable file identifier. If another application prevents
   verification, close the file in that application and retry.
 - A scan, analysis or batch job blocks deletion and restoration. A dialog tells the user to wait
@@ -24,7 +26,9 @@ items display their current shortcuts.
   If a new file occupies the original path, Undo leaves both files intact.
 - Exiting Sonicator moves pending files from the active catalog to the system Trash / Recycle Bin and removes
   their catalog records. A failed recycle leaves the staged file and its Undo entry in place.
-  Ordinary Delete and Backspace never fall back to permanent deletion.
+  A journal from an older version or an interruption before the post-move check can lack a
+  verified revision. Such entries remain available for manual Undo and are never recycled
+  automatically. Ordinary Delete and Backspace never fall back to permanent deletion.
 
 Implementation lives in `ui/MainComponentJobs.cpp` and `core/files/FileDisposal.cpp`.
 
@@ -37,7 +41,11 @@ the Trash. The file-list shortcuts apply to selected files.
 
 Sonicator refuses linked folders, trees containing links or mounted volumes, folders containing
 pending Undo data, and directories that contain the current catalog, settings or protected exports.
-These checks include the resolved locations of redirected folders.
+These checks compare volume and object identifiers along resolved paths. Two inspections must
+agree on the directory contents. An unreadable subtree stops removal. Permanent removal works
+from the inspected list and stops if a directory still contains new files. Earlier items may
+already have been removed. System Trash takes the whole folder after a final check, so changes
+made concurrently during the operating system call cannot be ruled out.
 The catalog is updated after the folder leaves its original location.
 
 ## Duplicate review and cleanup

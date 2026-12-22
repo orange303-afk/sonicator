@@ -23,6 +23,9 @@ struct DisposalOutcome
 // Removes one regular file: to the platform Trash / Recycle Bin, or permanently.
 // Directories and symbolic links are refused, so a link never decides what its target loses.
 // A failed Trash move never falls back to permanent deletion.
+// Empty means the object could not be verified. Rename changes ctime.
+juce::String deletionStamp(const juce::File&, bool includeChangeTime = true);
+bool intersectsProtectedPath(const juce::File&, const juce::File&, bool tree);
 bool hasLinkedParent(const juce::File& file);
 inline constexpr auto pendingDeletePrefix = ".sonicator-undo-";
 juce::File makeStagedDeletionPath(const juce::File& original);
@@ -33,5 +36,6 @@ DisposalOutcome restoreStagedDeletion(const juce::File& staged, const juce::File
 
 DisposalOutcome disposeFile(const juce::File& file, DisposalPolicy policy);
 // Disposes a whole directory. Refuses links, mounted volumes and pending Sonicator undo data.
-DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, juce::uint64 expectedId);
+DisposalOutcome disposeFolder(const juce::File& folder, DisposalPolicy policy, juce::uint64 expectedId,
+                              std::function<void()> afterInspection = {});
 } // namespace sonicator::files
