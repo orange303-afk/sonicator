@@ -1,0 +1,115 @@
+# Sonicator 0.8.2 pre-release review
+
+Reviewed v0.8.1 through 28d6483 on Windows Release. The range contains 12 commits.
+Recommendation: hold publication until the file-safety findings have been resolved and regression-tested.
+
+## Handoff for the next session
+
+Continue on `codex/full-scan-resume-0.8.2`. The planned features are implemented.
+The checkboxes in the external roadmap describe feature completion. The release gate is
+the review below. Read AGENTS.md before changing the code.
+
+1. Start with the three P1 findings. Turn each reproduction into a regression test using
+   temporary catalogs and files. Test both deletion paths, cancellation, Undo and recovery
+   after restart. Never use real library files or exported project media as fixtures.
+2. Address the P2 findings below. For performance work compare the same inputs before and
+   after the change. Measure UI response separately from wall time. Check cancellation
+   and retry with Eco, Balanced, Performance and Custom. The scheduler assigns workers to
+   cores. No affinity setting or automatic DAW load adaptation was added.
+3. Build and run the Windows suite. Record skipped tests separately. Repeat the 300k-row
+   check, exercise real symlinks where supported and verify the host and platform cases
+   listed under verification. Keep two-stage scanning and MFT/USN in the separate backlog.
+4. Review the final diff against `v0.8.1`. Prepare version metadata and release notes only
+   during release preparation. No release has been published for this work.
+
+From the repository root in PowerShell, check each exit code before continuing.
+
+```powershell
+git status -sb
+git log --oneline v0.8.1..HEAD
+cmake --build build --config Release --target SonicatorTests Sonicator --parallel 6
+& build/tests/Release/SonicatorTests.exe "[files],[delete-undo],[folder-delete],[indexing],[smart],[spectral],[scan-issues],[analysis-load],[menus]" --reporter compact
+& build/tests/Release/SonicatorTests.exe --reporter compact
+```
+
+The standard suite excludes hidden scale tests. Run the scale fixture separately with
+`& build/tests/Release/SonicatorTests.exe "[.scale]" --reporter compact`.
+
+## P1 — Selection changes while the deletion menu is open
+
+Reproduced with two catalogued temporary WAVs selected in the actual file list. Remove one of them
+before opening the context menu. Restore a different WAV at the same path while the menu is open.
+Choose Move to trash. Both files disappear, including the replacement that was absent at menu open.
+Ctrl+Z restored both files in the probe.
+
+- ui/MainComponentMenus.cpp:1338,1363–1367,1392–1400 computes eligibility, then captures the full selection.
+- ui/MainComponentJobs.cpp:1664–1686 filters again and stages what now occupies each path.
+- ui/MainComponentJobs.cpp:1716–1730,1772–1793 captures permanent deletion identity after the menu closes.
+  Size and modification checks reduce risk. Permanent deletion of a replacement was not exercised.
+
+Freeze the eligible set, volume/file identity and revision at menu open. Revalidate before staging,
+reject replacements, and verify the staged object before disposal. Include same-size, same-time
+replacements and mixed selections in regression tests. Retain the existing confirmation checks.
+
+## P1 — Protected folders reachable through alternate paths
+
+Static finding, platform reproduction pending. ui/MainComponentJobs.cpp:1485–1505 compares the
+candidate lexically with the protected path and its canonical form. Ancestor symlink checks alone
+cannot establish identity for another drive mapping or bind mount. This can affect exported project
+media and folders containing the catalog or settings.
+
+Compare both sets of resolved ancestors by volume and object identity. Refuse ambiguous paths.
+Use isolated dummy protected directories for tests, including mapped drives, junctions and bind mounts.
+
+## P1 — Partial folder inspection
+
+Static finding. core/files/FileDisposal.cpp:205–236 checks descendants with a directory iterator,
+then checks only the root identity before a separate recursive operation. Unreadable subtrees can
+appear empty. Pending undo data may be missed, or a child may change after inspection.
+Fail closed on enumeration errors and stop if a checked subtree changes. Test an unreadable child
+and a late insertion in a previously visited directory.
+
+## P2 — Full scan reuses results produced with Sound Design disabled
+
+Reproduced with Footsteps/Concrete/walk_03.wav. Analyze with Sound Design off, enable it, then run
+the folder Resume policy used by Full scan. The result was reused and the category remained empty.
+Forced reanalysis produced FEETHmn. See core/smart/SmartAnalysisService.cpp:754,806,827–840 and
+ui/MainComponentJobs.cpp:2271. Persist the relevant inference settings/version with the result,
+or schedule a category-only pass on activation. Preserve user overrides.
+
+## P2 — Synchronous catalog and journal work
+
+- ui/MainComponent.cpp:3244 performs a full duplicate refresh after cancellation, including cancellation
+  during discovery. ui/MainComponentJobs.cpp:1622–1628 closes folder progress before the synchronous
+  catalog work in ui/MainComponent.cpp:1807,1859. The cancellation refresh predates this release.
+- In an isolated SQLite catalog with 300,000 synthetic rows and distinct hashes, four calls to
+  refreshDuplicates took 194.1, 183.3, 184.7 and 185.8 ms. This measures the repository call alone,
+  excluding UI refresh, removal and filesystem work. Move maintenance to the catalog worker,
+  skip unchanged scans and retain progress until completion.
+- ui/MainComponentJobs.cpp:1680,1902–1924 rewrites the growing undo journal once per file on the UI
+  thread. This existing quadratic cost matters for large selections. Use a durable incremental journal
+  or a single durable batch plan with recovery markers. Preserve crash recovery before any move.
+
+## P2 — A stalled decoder can still block the UI
+
+Static finding. ui/MainComponentSettings.cpp:601 calls core/spectral/SpectralAnalysisService.cpp:45–48
+on the message thread. Changing the cache location cancels and joins a running worker. A decoder
+stuck in a read cannot observe cancellation. Defer applying the new location until the job retires,
+or disable relocation while the job runs. A warning after 60 seconds cannot interrupt a blocked read.
+Test with a controlled blocking reader and a responsive UI timer. No real decoder hang was reproduced.
+
+## P2 — Space warning can miss a periodic queue
+
+core/spectral/SpectralAnalysisService.cpp:128–142 samples indices floor(i * N / 128) on large queues.
+For 256 alternating cached and uncached files with cached entries first, all 128 sampled entries are
+cached. The code returns without checking free space for the 128 misses. Count misses in the worker,
+sample their sizes, and test an alternating queue at a deliberately small limit.
+
+## Verification and release scope
+
+The standard Windows Release suite passed 1,590 tests and 346,939 assertions. Nine tests skipped
+because of unavailable packs, symlink permissions or filesystem semantics. Additional local probes
+used synthetic files and isolated catalogs. The probes recorded behavior and were separate from
+the normal suite. No project media were used. No new audio callback changes were identified.
+No native Linux, macOS, ASIO playback or in-host validation was performed in this review.
+CMakeLists.txt:8 still specifies 0.8.1. Update version metadata during release preparation.
