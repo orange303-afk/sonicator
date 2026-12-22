@@ -104,9 +104,12 @@ checks and audio analysis. Pause and Cancel stay available while the scan runs.
 - *Full scan (index, metadata, spectrograms)* prepares a folder for browsing in one chain: it scans
   the subtree, then runs smart metadata, then writes the spectrogram cache. Each stage starts only
   after the previous one stops, each keeps its own progress and its own *Cancel*, and cancelling a
-  stage abandons the rest of the chain instead of starting the next one.
+  stage abandons the rest of the chain instead of starting the next one. Run Full scan again to
+  continue. Saved metadata with current analyzer versions is reused while the file and sidecar
+  are unchanged. Existing, current spectrograms are reused when still in the cache.
 - *Analyze smart metadata* re-runs the metadata pipeline for catalogued files below the folder
-  without hashing or importing anything.
+  without hashing or importing anything. Use it to refresh metadata under changed options, such
+  as enabling Sound Design.
 - *Tag folder…* assigns one tag to the catalogued files below the folder, optionally including subfolders,
   after a confirmation that names the counts.
 - *AutoTag folder…* runs the reviewable AutoTag pass for the subtree (chapter 8).

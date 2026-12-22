@@ -2112,7 +2112,7 @@ bool MainComponent::startFullScan(const juce::String& folder)
         "smart",
         [this]
         {
-            const bool started = smart != nullptr && smart->startFolder(fullScanFolder);
+            const bool started = smart != nullptr && smart->startFolder(fullScanFolder, SmartAnalysisService::FolderPolicy::Resume);
             status.setText(started ? "Full scan: metadata for " + fullScanFolder
                                    : "Full scan: metadata had nothing to do",
                            juce::dontSendNotification);

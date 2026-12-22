@@ -947,6 +947,34 @@ TEST_CASE("Full scan indexes a folder, then analyzes metadata and builds spectro
     CHECK(library->getNumRows() == 2);
     // One .sps per file: the last stage really ran, not just the scan.
     CHECK(spectrumCacheFileCount(cache) == 2);
+
+    Database verifyDb(t.dir.getChildFile("full-scan.sqlite"));
+    SampleRepository verify(verifyDb);
+    const auto a = verify.findByPath(folder.getChildFile("a.wav").getFullPathName());
+    const auto b = verify.findByPath(folder.getChildFile("b.wav").getFullPathName());
+    REQUIRE(a);
+    REQUIRE(b);
+    const auto revisionA = verify.smartRevision(a->id);
+    const auto revisionB = verify.smartRevision(b->id);
+    REQUIRE(revisionA > 0);
+    REQUIRE(revisionB > 0);
+    REQUIRE(app.startFullScan(folder.getFullPathName()));
+    REQUIRE(pumpUntil([&app] { return !app.fullScanRunning(); }, 180000));
+    CHECK(verify.smartRevision(a->id) == revisionA);
+    CHECK(verify.smartRevision(b->id) == revisionB);
+
+    t.wave("lib/b.wav", 550.0, 1, 55000);
+    REQUIRE(app.startFullScan(folder.getFullPathName()));
+    REQUIRE(pumpUntil([&app] { return !app.fullScanRunning(); }, 180000));
+    CHECK(verify.smartRevision(a->id) == revisionA);
+    CHECK(verify.smartRevision(b->id) == revisionB + 1);
+    // The new metadata records the actual fingerprint of the changed source.
+    const auto changed = verify.findByPath(folder.getChildFile("b.wav").getFullPathName());
+    REQUIRE(changed);
+    CHECK(changed->fileHash != b->fileHash);
+    const auto input = verify.smartInputs(changed->id);
+    REQUIRE(input.size() == 1);
+    CHECK(input.front().size == changed->fileSize);
     setSpectrumCacheFolderForTest({});
 }
 

@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/interfaces/catch_interfaces_config.hpp>
+#include <catch2/internal/catch_context.hpp>
 #include "core/smart/SmartAnalysisService.h"
 #include "core/smart/SmartResolver.h"
 #include "core/smart/RhythmCandidates.h"
@@ -182,6 +184,12 @@ TEST_CASE("Folder smart analysis covers the subtree only and keeps measured feat
     REQUIRE(stored->version == basicFeaturesVersion);
     REQUIRE(stored->starred);
     REQUIRE(repo.tagsForSample(idA).size() == 1);
+    const auto revision = repo.smartRevision(idA);
+    REQUIRE(smart.startFolder(folder.getFullPathName()));
+    REQUIRE(smart.waitUntilFinished(15000));
+    CHECK(smart.progress().processed == 2);
+    CHECK(smart.progress().reused == 0);
+    CHECK(repo.smartRevision(idA) == revision + 1);
 }
 TEST_CASE("Folder analysis of an empty subtree completes with no work", "[smart][folders][empty]")
 {
@@ -340,4 +348,138 @@ TEST_CASE("A metadata tempo suppresses the DSP rhythm pass", "[smart][service][d
     REQUIRE(result.bpm == Catch::Approx(120.0).epsilon(0.01));
     REQUIRE(result.bpmSource == "wav_acid");
     REQUIRE(result.structure.isEmpty());
+}
+
+TEST_CASE("Cancelled folder analysis resumes from committed results after reopening the catalog",
+          "[smart][folders][resume]")
+{
+    TestDirectory t;
+    const auto folder = t.dir.getChildFile("samples");
+    const auto catalog = t.dir.getChildFile("resume.sqlite");
+    std::vector<juce::File> sources;
+    std::vector<int64_t> ids, revisions;
+    {
+        Database db(catalog);
+        SampleRepository repo(db);
+        repo.createTables();
+        for (int i = 0; i < 80; ++i)
+        {
+            const auto wav = t.wave("samples/kick_" + juce::String(i) + ".wav", 200.0 + i);
+            sources.push_back(wav);
+            SampleRecord record;
+            record.filePath = wav.getFullPathName();
+            record.fileName = wav.getFileName();
+            record.version = basicFeaturesVersion;
+            ids.push_back(repo.upsert(record));
+        }
+        SmartAnalysisService smart(repo);
+        REQUIRE(smart.startFolder(folder.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+        const auto started = juce::Time::getMillisecondCounter();
+        while (smart.progress().running && smart.progress().processed == 0
+               && juce::Time::getMillisecondCounter() - started < 15000)
+            juce::Thread::sleep(1);
+        smart.setPaused(true);
+        smart.cancel();
+        REQUIRE(smart.waitUntilFinished(15000));
+        REQUIRE(smart.progress().cancelled);
+        for (auto id : ids) revisions.push_back(repo.smartRevision(id));
+    }
+    const auto finished = std::count_if(revisions.begin(), revisions.end(), [](auto revision) { return revision > 0; });
+    REQUIRE(finished > 0);
+    REQUIRE(finished < (int)ids.size());
+
+    // A changed file and a newly added sidecar invalidate completed generations.
+    const auto changed = std::find_if(revisions.begin(), revisions.end(), [](auto revision) { return revision > 0; })
+                       - revisions.begin();
+    t.wave("samples/" + sources[(size_t)changed].getFileName(), 330.0, 1, 55125);
+    {
+        Database reopened(catalog);
+        SampleRepository repo(reopened);
+        SmartAnalysisService resumed(repo);
+        REQUIRE(resumed.startFolder(folder.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+        REQUIRE(resumed.waitUntilFinished(30000));
+        REQUIRE(resumed.progress().stage == SmartStage::Complete);
+        CHECK(resumed.progress().failed == 0);
+        CHECK(resumed.progress().reused == finished - 1);
+        CHECK(resumed.progress().processed == (int)ids.size() - finished + 1);
+        for (size_t i = 0; i < ids.size(); ++i)
+            CHECK(repo.smartRevision(ids[i]) == revisions[i] + (revisions[i] == 0 || i == (size_t)changed ? 1 : 0));
+
+        const auto sidecar = sources.front().getSiblingFile(sources.front().getFileName() + ".asd");
+        const auto prior = repo.smartRevision(ids.front());
+        REQUIRE(writeAsd(t, "samples/" + sidecar.getFileName(), 2.0) == sidecar);
+        REQUIRE(resumed.startFolder(folder.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+        REQUIRE(resumed.waitUntilFinished(15000));
+        CHECK(resumed.progress().processed == 1);
+        CHECK(resumed.progress().reused == (int)ids.size() - 1);
+        CHECK(repo.smartRevision(ids.front()) == prior + 1);
+    }
+}
+
+TEST_CASE("Folder analysis pauses after publishing in a separate process", "[.full-scan-resume-child]")
+{
+    const auto name = Catch::getCurrentContext().getConfig()->name();
+    const juce::File catalog(juce::String::fromUTF8(name.data(), (int)name.size()));
+    Database db(catalog);
+    SampleRepository repo(db);
+    SmartAnalysisService smart(repo);
+    const auto folder = catalog.getParentDirectory().getChildFile("samples");
+    REQUIRE(smart.startFolder(folder.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+    const auto started = juce::Time::getMillisecondCounter();
+    while (smart.progress().running && smart.progress().processed == 0
+           && juce::Time::getMillisecondCounter() - started < 15000)
+        juce::Thread::sleep(1);
+    smart.setPaused(true);
+    REQUIRE(smart.progress().processed > 0);
+    REQUIRE(smart.progress().running);
+    REQUIRE(catalog.getSiblingFile("checkpoint.ready").replaceWithText("ready"));
+    juce::Thread::sleep(15000);
+}
+
+TEST_CASE("Folder analysis reuses committed results after a process is killed", "[smart][folders][resume]")
+{
+    TestDirectory t;
+    const auto catalog = t.dir.getChildFile("interrupted.sqlite");
+    const auto folder = t.dir.getChildFile("samples");
+    std::vector<int64_t> ids;
+    {
+        Database db(catalog);
+        SampleRepository repo(db);
+        repo.createTables();
+        for (int i = 0; i < 80; ++i)
+            ids.push_back(repo.upsert(recordFor(t.wave("samples/kick_" + juce::String(i) + ".wav"))));
+    }
+
+    const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    juce::ChildProcess child;
+    REQUIRE(child.start({ executable.getFullPathName(), "[.full-scan-resume-child]", "--name",
+                          catalog.getFullPathName() }));
+    const auto marker = catalog.getSiblingFile("checkpoint.ready");
+    const auto started = juce::Time::getMillisecondCounter();
+    while (child.isRunning() && marker.loadFileAsString() != "ready"
+           && juce::Time::getMillisecondCounter() - started < 18000)
+        juce::Thread::sleep(20);
+    const bool ready = marker.loadFileAsString() == "ready";
+    const bool killed = child.kill();
+    const bool exited = child.waitForProcessToFinish(3000);
+    REQUIRE(ready);
+    REQUIRE(killed);
+    REQUIRE(exited);
+
+    Database reopened(catalog);
+    SampleRepository repo(reopened);
+    std::vector<int64_t> revisions;
+    for (auto id : ids) revisions.push_back(repo.smartRevision(id));
+    const auto saved = std::count_if(revisions.begin(), revisions.end(), [](auto revision) { return revision > 0; });
+    REQUIRE(saved > 0);
+    REQUIRE(saved < (int)ids.size());
+
+    SmartAnalysisService resumed(repo);
+    REQUIRE(resumed.startFolder(folder.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+    REQUIRE(resumed.waitUntilFinished(30000));
+    CHECK(resumed.progress().reused == saved);
+    CHECK(resumed.progress().processed == (int)ids.size() - saved);
+    CHECK(resumed.progress().failed == 0);
+    for (size_t i = 0; i < ids.size(); ++i)
+        CHECK(repo.smartRevision(ids[i]) == juce::jmax<int64_t>(1, revisions[i]));
 }

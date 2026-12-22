@@ -3188,7 +3188,8 @@ void MainComponent::timerCallback()
         }
         status.setText((s.paused ? "Paused  |  " : juce::String()) + stage
             + (s.message.isNotEmpty() ? "  |  " + s.message : juce::String())
-            + (s.total > 0 ? "  " + juce::String(s.processed) + "/" + juce::String(s.total) : juce::String())
+            + (s.total > 0 ? "  " + juce::String(s.processed + s.reused) + "/" + juce::String(s.total) : juce::String())
+            + (s.reused > 0 ? "  reused " + juce::String(s.reused) : juce::String())
             + "  errors " + juce::String(s.failed) + "  stale " + juce::String(s.stale)
             + (s.running && s.current.isNotEmpty() ? "  |  " + s.current : juce::String()),juce::dontSendNotification);
         status.setTooltip(status.getText());

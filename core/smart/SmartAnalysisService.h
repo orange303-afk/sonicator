@@ -14,7 +14,7 @@ struct SmartProgress
 {
     bool running = false, paused = false, cancelled = false;
     SmartStage stage = SmartStage::Idle;
-    int total = 0, processed = 0, failed = 0, stale = 0, verified = 0;
+    int total = 0, processed = 0, failed = 0, stale = 0, verified = 0, reused = 0;
     juce::String current, message, lastError;
 };
 
@@ -49,9 +49,10 @@ public:
     bool start();
     // Bounded queue of explicit samples, e.g. after an override or from the inspector.
     bool startSelected(const std::vector<int64_t>& sampleIds);
-    // Re-analyzes every catalogued sample in a folder and its descendants. Measured features and
-    // content hashes are never recomputed; only the metadata pipeline runs.
-    bool startFolder(const juce::String& folder);
+    enum class FolderPolicy { Reanalyze, Resume };
+    // Resume reuses completed metadata with current versions and unchanged inputs. The explicit
+    // folder metadata command still re-analyzes every sample below the folder.
+    bool startFolder(const juce::String& folder, FolderPolicy policy = FolderPolicy::Reanalyze);
     // Queues one sample without blocking the message thread. Starts a selected job when idle.
     bool requestSample(int64_t sampleId);
     void cancel();
@@ -73,6 +74,7 @@ private:
     enum class Mode { Incremental, Selected, Folder };
     SampleRepository& repo;
     juce::String folderScope;
+    FolderPolicy folderPolicy = FolderPolicy::Reanalyze;
     mutable std::mutex stateMutex;
     SmartProgress state;
     std::atomic<bool> cancelled { false };
@@ -89,6 +91,7 @@ private:
     void run() override;
     bool processSample(int64_t sampleId, const juce::String& catalogPath);
     void verifySample(int64_t sampleId);
+    bool canReuseFolderResult(int64_t sampleId) const;
     void setStage(SmartStage stage, const juce::String& message);
 };
 } // namespace sonicator

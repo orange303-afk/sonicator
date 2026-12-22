@@ -166,7 +166,7 @@ bool SmartAnalysisService::startSelected(const std::vector<int64_t>& sampleIds)
     }
     return true;
 }
-bool SmartAnalysisService::startFolder(const juce::String& folder)
+bool SmartAnalysisService::startFolder(const juce::String& folder, FolderPolicy policy)
 {
     if (folder.isEmpty() || isThreadRunning()) return false;
     waitForThreadToExit(-1);
@@ -177,13 +177,13 @@ bool SmartAnalysisService::startFolder(const juce::String& folder)
         queue.clear(); queued.clear();
         mode = Mode::Folder;
         folderScope = folder;
+        folderPolicy = policy;
     }
     {
         std::lock_guard lock(stateMutex);
         state = {};
         state.running = true;
         state.stage = SmartStage::Extracting;
-        state.total = repo.countInFolder(folder, false);
         state.message = "Analyzing folder metadata";
     }
     if (! startThread())
@@ -239,7 +239,10 @@ bool SmartAnalysisService::requestSample(int64_t sampleId)
 }
 void SmartAnalysisService::cancel()
 {
-    cancelled = true;
+    {
+        std::lock_guard lock(pauseMutex);
+        cancelled = true;
+    }
     pauseCondition.notify_all();
 }
 void SmartAnalysisService::setPaused(bool value)
@@ -558,9 +561,10 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
     }
     catch (const std::exception& e)
     {
-        repo.markSmartError(sampleId, "extract-exception", juce::String::fromUTF8(e.what()));
+        if (!cancelled) repo.markSmartError(sampleId, "extract-exception", juce::String::fromUTF8(e.what()));
         return false;
     }
+    if (cancelled) return false;
     const auto after = currentInputs(*record);
     if (inputsDiffer(before, after))
     {
@@ -624,6 +628,7 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
         std::lock_guard lock(stateMutex);
         state.stage = SmartStage::Publishing;
     }
+    if (cancelled) return false;
     const auto outcome = repo.publishSmartAnalysis(publication);
     if (! outcome.published)
     {
@@ -661,6 +666,20 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
     }
     return true;
 }
+bool SmartAnalysisService::canReuseFolderResult(int64_t sampleId) const
+{
+    const auto result = repo.smartResult(sampleId);
+    if (!result || result->pipelineState != SmartPipelineState::Complete || result->revision <= 0
+        || result->extractorVersion != smartExtractorsVersion || result->resolverVersion != smartResolverVersion
+        || result->dspVersion != smartDspVersion)
+        return false;
+
+    const auto record = repo.findById(sampleId);
+    if (!record || record->missing || !juce::File(record->filePath).existsAsFile()) return false;
+    const auto stored = repo.smartInputs(sampleId);
+    return !stored.empty() && !inputsDiffer(stored, currentInputs(*record));
+}
+
 void SmartAnalysisService::verifySample(int64_t sampleId)
 {
     auto record = repo.findById(sampleId);
@@ -677,6 +696,7 @@ void SmartAnalysisService::verifySample(int64_t sampleId)
 bool SmartAnalysisService::refreshSample(int64_t sampleId)
 {
     if (isThreadRunning()) return false;
+    cancelled = false;
     return processSample(sampleId, repo.catalogPath());
 }
 void SmartAnalysisService::run()
@@ -700,6 +720,7 @@ void SmartAnalysisService::run()
                 try
                 {
                     const bool ok = processSample(queuedId, catalogPath);
+                    if (cancelled) return;
                     progressSample();
                     if (! ok)
                     {
@@ -731,7 +752,14 @@ void SmartAnalysisService::run()
                 if (cancelled || checkpoint()) break;
                 try
                 {
+                    if (folderPolicy == FolderPolicy::Resume && canReuseFolderResult(id))
+                    {
+                        std::lock_guard lock(stateMutex);
+                        ++state.reused;
+                        continue;
+                    }
                     const bool ok = processSample(id, catalogPath);
+                    if (cancelled) break;
                     progressSample();
                     if (! ok)
                     {
@@ -772,6 +800,7 @@ void SmartAnalysisService::run()
                         try
                         {
                             const bool ok = processSample(id, catalogPath);
+                            if (cancelled) break;
                             progressSample();
                             if (! ok)
                             {
