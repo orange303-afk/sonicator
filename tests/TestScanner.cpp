@@ -8,7 +8,13 @@ TEST_CASE("Scanner recurses, filters case-insensitively and handles empty folder
     REQUIRE(FileScanner::scanDirectory(t.dir).empty());
     t.wave("tone.WAV"); t.wave(juce::String::fromUTF8("sub/тон.wav"));
     t.dir.getChildFile("readme.txt").replaceWithText("not audio");
-    REQUIRE(FileScanner::scanDirectory(t.dir).size() == 2);
+    const auto discovered = FileScanner::scanDirectory(t.dir);
+    REQUIRE(discovered.size() == 2);
+    for (const auto& entry : discovered)
+    {
+        CHECK(entry.fileSize == entry.file.getSize());
+        CHECK(entry.dateModified == entry.file.getLastModificationTime().toMilliseconds());
+    }
     REQUIRE(FileScanner::isSupportedFormat(t.dir.getChildFile("x.FLAC")));
     REQUIRE(FileScanner::isSupportedFormat(t.dir.getChildFile("x.aif")));
     REQUIRE(FileScanner::isSupportedFormat(t.dir.getChildFile("x.mp3")));

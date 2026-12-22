@@ -5,6 +5,7 @@
 #include <juce_events/juce_events.h>
 #include <atomic>
 #include <condition_variable>
+#include <set>
 #include <unordered_set>
 #include <vector>
 namespace sonicator {
@@ -70,7 +71,7 @@ private:
     bool checkpoint();
     // Analyses the prechecked entries in a bounded worker pool; every database write stays on
     // this (the service) thread.
-    void analyzePending(const std::vector<AudioFileInfo>& pending);
+    void analyzePending(const std::vector<AudioFileInfo>& pending, std::set<juce::String>* affected);
     void run() override;
 };
 }

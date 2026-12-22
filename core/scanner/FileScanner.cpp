@@ -63,11 +63,11 @@ std::vector<AudioFileInfo> FileScanner::scanDirectory(const juce::File& dir, Can
             if (cancel && cancel()) return out;
             auto f = entry.getFile();
             if (shouldSkip && shouldSkip(f)) continue;
-            if (f.isDirectory()) { if (! f.isSymbolicLink() && !f.getFileName().startsWith(files::pendingDeletePrefix)
+            if (entry.isDirectory()) { if (! f.isSymbolicLink() && !f.getFileName().startsWith(files::pendingDeletePrefix)
                                        && !isReasonPackPreview(f)) pending.push_back(f); }
             else if (isSupportedFormat(f))
             {
-                out.push_back({f,f.getSize(),f.getLastModificationTime().toMilliseconds()});
+                out.push_back({f, entry.getFileSize(), entry.getModificationTime().toMilliseconds()});
                 if (onProgress && (out.size() % 32 == 1)) publish(false);
             }
         }

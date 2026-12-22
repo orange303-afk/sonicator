@@ -614,6 +614,7 @@ void SampleRepository::removeByPaths(const juce::StringArray& paths)
             deleteState.reset(); deleteState.text(1, target); deleteState.step();
             deleteIgnore.reset(); deleteIgnore.text(1, nativeFolder(target)); deleteIgnore.step();
         }
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
     }
     catch (...)
@@ -989,6 +990,67 @@ std::vector<PathEntry> SampleRepository::pathsAfterId(int64_t lastId, int limit)
         out.push_back({s.integer(0), s.text(1), s.integer(2) != 0, s.text(3)});
     return out;
 }
+std::vector<std::optional<IndexStamp>> SampleRepository::indexStamps(const std::vector<juce::String>& paths) const
+{
+    std::lock_guard lock(db.mutex);
+    detail::Statement s(db.handle, "SELECT size,modified,version,missing,error,hash FROM samples WHERE path=?");
+    std::vector<std::optional<IndexStamp>> out(paths.size());
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        s.text(1, paths[i]);
+        if (s.step())
+            out[i] = IndexStamp { s.integer(0), s.integer(1), (int)s.integer(2), s.integer(3) != 0,
+                                  s.text(4).isNotEmpty(), s.text(5) };
+        s.reset();
+    }
+    return out;
+}
+
+std::vector<PathEntry> SampleRepository::pathsInFolderAfter(const juce::String& folder,
+                                                            const juce::String& after, int limit) const
+{
+    std::lock_guard lock(db.mutex);
+    auto [lower, upper] = folderRange(folder);
+    // Appending a separator to the POSIX root would produce a double slash.
+    if (folder == "/") { lower = "/"; upper = "0"; }
+   #if JUCE_WINDOWS || JUCE_MAC
+    // Keep distinct spellings at a page boundary. The binary tie-breaker matters
+    // on case-sensitive volumes mounted on these platforms.
+    detail::Statement s(db.handle,
+        "SELECT id,path FROM samples WHERE path COLLATE NOCASE>=?1 AND path COLLATE NOCASE<?2"
+        " AND (path COLLATE NOCASE>?1 OR path>?1) AND COALESCE(missing,0)=0"
+        " AND COALESCE(container_path,'')='' ORDER BY path COLLATE NOCASE,path LIMIT ?3");
+   #else
+    detail::Statement s(db.handle,
+        "SELECT id,path FROM samples WHERE path>? AND path<? AND COALESCE(missing,0)=0"
+        " AND COALESCE(container_path,'')='' ORDER BY path LIMIT ?");
+   #endif
+    s.text(1, after.isEmpty() ? lower : after);
+    s.text(2, upper);
+    s.integer(3, limit);
+    std::vector<PathEntry> rows;
+    while (s.step()) rows.push_back({s.integer(0), s.text(1), false, {}});
+    return rows;
+}
+
+bool SampleRepository::scanMaintenancePending() const
+{
+    std::lock_guard lock(db.mutex);
+    // Older catalogs also need one global pass to initialize stereo pairing.
+    detail::Statement s(db.handle,
+        "SELECT EXISTS(SELECT 1 FROM smart_meta WHERE key IN ('scan_maintenance_pending','scan_membership_changed'))"
+        " OR NOT EXISTS(SELECT 1 FROM smart_meta WHERE key='pair_keys_v2' AND value<>0)");
+    return s.step() && s.integer(0) != 0;
+}
+
+void SampleRepository::setScanMaintenancePending(bool pending)
+{
+    std::lock_guard lock(db.mutex);
+    detail::exec(db.handle, pending
+        ? "INSERT OR REPLACE INTO smart_meta(key,value) VALUES('scan_maintenance_pending',1)"
+        : "DELETE FROM smart_meta WHERE key='scan_maintenance_pending'");
+}
+
 std::vector<IgnoredPath> SampleRepository::ignoredPathsLocked() const
 {
     detail::Statement s(db.handle,
@@ -1041,6 +1103,7 @@ void SampleRepository::ignorePath(const juce::String& path, bool folder)
             detail::Statement u(db.handle, "UPDATE samples SET ignored=1 WHERE path=? OR container_path=?");
             u.text(1, entry); u.text(2, entry); u.step();
         }
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
     }
     catch (...)
@@ -1099,6 +1162,7 @@ void SampleRepository::unignorePath(const juce::String& path)
     try
     {
         unignorePathLocked(path);
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
     }
     catch (...)
@@ -1148,6 +1212,7 @@ int SampleRepository::ignorePaths(const std::vector<juce::String>& paths, bool f
             }
             ++changed;
         }
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
     }
     catch (...)
@@ -1171,6 +1236,7 @@ int SampleRepository::unignorePaths(const std::vector<juce::String>& paths)
             unignorePathLocked(path);
             ++changed;
         }
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
     }
     catch (...)
@@ -1197,6 +1263,7 @@ int SampleRepository::unignoreCoveringFolders(const juce::String& path)
     try
     {
         for (const auto& target : targets) unignorePathLocked(target);
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
     }
     catch (...)
@@ -1485,6 +1552,7 @@ FolderRemoval SampleRepository::removeFolder(const juce::String& folder)
                 "INSERT OR REPLACE INTO ignored_paths(path,is_folder,created_at) VALUES(?,1,?)");
             ignore.text(1, canonical); ignore.integer(2, juce::Time::currentTimeMillis()); ignore.step();
         }
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
     }
     catch (...)
@@ -1519,6 +1587,7 @@ int SampleRepository::removeSamplesWithFormats(const juce::StringArray& formats)
         for (int i = 0; i < cleaned.size(); ++i) remove.text(i + 1, cleaned[i]);
         remove.step();
         const int removed = sqlite3_changes(db.handle);
+        if (removed > 0) setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT;");
         return removed;
     }
@@ -1802,6 +1871,7 @@ RelocationResult SampleRepository::relocateRoots(const std::vector<RootRelocatio
             deleteRoot.reset(); deleteRoot.text(1, relocation.oldRoot); deleteRoot.step();
             insertRoot.reset(); insertRoot.text(1, relocation.newRoot); insertRoot.step();
         }
+        setMetaFlagLocked(db.handle, "scan_membership_changed", 1);
         detail::exec(db.handle, "COMMIT");
         return result;
     }

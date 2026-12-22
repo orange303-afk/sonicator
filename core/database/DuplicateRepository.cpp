@@ -270,6 +270,7 @@ bool DuplicateRepository::refreshDuplicates(const std::function<bool()>& cancel)
             if (cancelled()) { rollback(); return false; }
             writeDuplicateGroupLocked(select, insert, hash);
         }
+        detail::exec(handle, "DELETE FROM smart_meta WHERE key='scan_membership_changed'");
         detail::exec(handle, "COMMIT;");
         return true;
     }

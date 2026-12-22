@@ -21,6 +21,13 @@ struct PathEntry
     bool missing = false;
     juce::String containerPath;
 };
+struct IndexStamp
+{
+    int64_t size = 0, modified = 0;
+    int version = 0;
+    bool missing = false, failed = false;
+    juce::String hash;
+};
 struct DiscIndexState
 {
     int64_t imageSize = 0, imageModified = 0, entryCount = 0;
@@ -71,6 +78,11 @@ public:
     std::optional<SampleRecord> findByPath(const juce::String&) const;
     std::vector<SampleRecord> page(int limit = 10000, int offset = 0) const;
     std::vector<PathEntry> pathsAfterId(int64_t lastId, int limit = 5000) const;
+    // Lightweight preflight in input order. The caller supplies bounded batches.
+    std::vector<std::optional<IndexStamp>> indexStamps(const std::vector<juce::String>& paths) const;
+    std::vector<PathEntry> pathsInFolderAfter(const juce::String& folder, const juce::String& after, int limit) const;
+    bool scanMaintenancePending() const;
+    void setScanMaintenancePending(bool);
     std::vector<IgnoredPath> ignoredPaths() const;
     // True when the exact path or any ancestor folder is ignored.
     bool isIgnored(const juce::String& path) const;

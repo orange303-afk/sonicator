@@ -370,3 +370,98 @@ TEST_CASE("A catalog write failure ends the scan instead of stranding its worker
     REQUIRE_FALSE(index.progress().running);
     REQUIRE(index.progress().message.containsIgnoreCase("boom"));
 }
+
+TEST_CASE("A local scan repairs both old and new duplicate groups across folder boundaries",
+          "[indexing][folders][duplicates]")
+{
+    TestDirectory t;
+    const auto a = t.wave("lib/A/one.wav", 220);
+    const auto b = t.wave("lib/Another/two.wav", 220);
+    const auto c = t.wave("lib/Another/three.wav", 330, 1, 22050);
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    const auto scan = [&](const juce::File& folder)
+    {
+        REQUIRE(index.startSubtree(folder.getFullPathName()));
+        REQUIRE(index.waitUntilFinished(15000));
+        REQUIRE_FALSE(index.progress().fatalError);
+        REQUIRE_FALSE(repo.scanMaintenancePending());
+    };
+    scan(t.dir.getChildFile("lib"));
+    const auto id = [&](const juce::File& file) { return repo.findByPath(file.getFullPathName()).value().id; };
+    const auto aid = id(a), bid = id(b), cid = id(c);
+    REQUIRE(repo.duplicateInfo(aid).value().groupSize == 2);
+    REQUIRE_FALSE(repo.duplicateInfo(cid));
+    REQUIRE(b.deleteFile());
+    t.wave("lib/A/one.wav", 330, 1, 22050);
+    scan(a.getParentDirectory());
+    CHECK_FALSE(repo.findById(bid)->missing);
+    CHECK_FALSE(repo.duplicateInfo(bid));
+    REQUIRE(repo.duplicateInfo(cid).value().groupSize == 2);
+    CHECK(repo.duplicateInfo(cid)->representativeId == aid);
+
+    REQUIRE(a.deleteFile());
+    scan(a.getParentDirectory());
+    CHECK(repo.findById(aid)->missing);
+    CHECK(repo.duplicateInfo(cid).value().representativeId == cid);
+    t.wave("lib/A/one.wav", 330, 1, 22050);
+    scan(a.getParentDirectory());
+    CHECK(repo.duplicateInfo(cid).value().representativeId == aid);
+
+    repo.ignorePath(a.getFullPathName(), false);
+    scan(a.getParentDirectory());
+    CHECK_FALSE(repo.duplicateInfo(cid));
+    repo.unignorePath(a.getFullPathName());
+    scan(a.getParentDirectory());
+    CHECK(repo.duplicateInfo(cid).value().groupSize == 2);
+
+    // Simulate a process stopping between a committed sample and group maintenance.
+    repo.setScanMaintenancePending(true);
+    auto changed = repo.findById(cid).value();
+    changed.fileHash = "changed";
+    repo.upsert(changed);
+    scan(a.getParentDirectory());
+    CHECK(index.progress().skipped == 1);
+    CHECK_FALSE(repo.duplicateInfo(aid));
+    CHECK_FALSE(repo.duplicateInfo(cid));
+}
+
+TEST_CASE("A local rescan updates paired stems and preserves folder page boundaries", "[indexing][folders][stereo-pairs]")
+{
+    TestDirectory t;
+    const auto left = t.wave("a_100%/tone-L.wav");
+    const auto right = t.wave("a_100%/tone-R.wav");
+    const auto folder = left.getParentDirectory().getFullPathName();
+    t.wave("a_100%more/tone.wav");
+    Database db(t.dir.getChildFile("pair.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    REQUIRE(index.start({t.dir.getFullPathName()}));
+    REQUIRE(index.waitUntilFinished(15000));
+    const auto first = repo.pathsInFolderAfter(folder, {}, 1);
+    REQUIRE(first.size() == 1);
+    const auto second = repo.pathsInFolderAfter(folder, first.front().path, 1);
+    REQUIRE(second.size() == 1);
+    REQUIRE(repo.pathsInFolderAfter(folder, second.front().path, 1).empty());
+    const auto id = repo.findByPath(left.getFullPathName()).value().id;
+    REQUIRE(repo.stereoPairPartners({id}).size() == 1);
+    REQUIRE(right.deleteFile());
+    REQUIRE(index.startSubtree(folder));
+    REQUIRE(index.waitUntilFinished(15000));
+    CHECK(repo.stereoPairPartners({id}).empty());
+    t.wave("a_100%/tone-R.wav");
+    REQUIRE(index.startSubtree(folder));
+    REQUIRE(index.waitUntilFinished(15000));
+    REQUIRE(repo.stereoPairPartners({id}).size() == 1);
+    REQUIRE(left.deleteFile());
+    repo.removeByPaths({left.getFullPathName()});
+    REQUIRE(index.startSubtree(folder));
+    REQUIRE(index.waitUntilFinished(15000));
+    CHECK(repo.countInFolder(folder) == 1);
+   #if JUCE_WINDOWS || JUCE_MAC
+    CHECK(repo.pathsInFolderAfter(folder.toUpperCase(), {}, 10).size() == 1);
+   #endif
+}

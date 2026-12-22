@@ -1,4 +1,5 @@
 #include "IndexingService.h"
+#include "core/audio/StereoPair.h"
 #include "core/disc/DiscContentIndexer.h"
 #include "core/smart/AssetAnalyzer.h"
 #include <deque>
@@ -92,14 +93,14 @@ std::vector<int64_t> findMissingIds(const std::vector<PathEntry>& rows,
     std::vector<int64_t> missing;
     for (const auto& row : rows)
     {
-        if (row.missing) continue;
+        if (row.missing || discoveredPaths.contains(row.path.toStdString())) continue;
         if (row.containerPath.isNotEmpty()) continue; // synthetic path, not a file on disk
         if (isPathIgnored(row.path, ignored)) continue;
         const juce::File file(row.path);
         bool inRoot = false;
         for (const auto& root : roots)
             if (file.isAChildOf(juce::File(root))) { inRoot = true; break; }
-        if (! inRoot || discoveredPaths.find(row.path.toStdString()) != discoveredPaths.end()) continue;
+        if (!inRoot) continue;
         // Discovery can fail silently (offline volume, File Provider, I/O error), so an absent path is
         // only proof of deletion when the filesystem agrees. Candidates alone pay for the probe.
         if (! file.existsAsFile()) missing.push_back(row.id);
@@ -112,7 +113,7 @@ bool IndexingService::checkpoint()
     pauseCondition.wait(lock, [this] { return ! paused || cancelled.load(); });
     return cancelled;
 }
-void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
+void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, std::set<juce::String>* affected)
 {
     const int workerCount = juce::jlimit(1, 4,
         (int) juce::jmax(1u, std::thread::hardware_concurrency()));
@@ -243,6 +244,7 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending)
             pipelineSpace.notify_one();
             if (stopRequested()) break;
             repo.upsert(outcome.result);
+            if (affected && outcome.result.fileHash.isNotEmpty()) affected->insert(outcome.result.fileHash);
             const bool duplicate = outcome.result.fileHash.isNotEmpty()
                 && repo.countHash(outcome.result.fileHash) > 1;
             std::lock_guard lock(stateMutex);
@@ -272,6 +274,15 @@ void IndexingService::run()
 {
     try
     {
+        // The crash-recovery marker belongs to a single scan writer per catalog.
+        juce::InterProcessLock writer("SonicatorScan-" + juce::String::toHexString(
+            repo.catalogPath().toLowerCase().hashCode64()));
+        if (!writer.enter(0)) throw std::runtime_error("Another scan is updating this catalog");
+        struct ReleaseWriter
+        {
+            juce::InterProcessLock& held;
+            ~ReleaseWriter() { held.exit(); }
+        } release { writer };
         std::vector<AudioFileInfo> files;
         std::vector<juce::File> discImages;
         std::unordered_set<std::string> foundPaths;
@@ -296,8 +307,7 @@ void IndexingService::run()
             }
             if (registerRoots) repo.addRoot(folder);
             for (auto& f : found)
-                if (! shouldSkip(f.file)
-                    && foundPaths.insert(f.file.getFullPathName().toStdString()).second)
+                if (foundPaths.insert(f.file.getFullPathName().toStdString()).second)
                 {
                     if (isDiscContentCandidate(f.file)) discImages.push_back(f.file);
                     files.push_back(std::move(f));
@@ -311,41 +321,65 @@ void IndexingService::run()
             state.message = "Checking catalog";
             state.current.clear();
         }
-        // Precheck on this thread: every skip rule and every catalog lookup stays sequential,
-        // and only the files that really need decoding reach the workers.
-        std::vector<AudioFileInfo> pending;
-        pending.reserve(files.size());
-        for (const auto& entry : files)
+        // A cancelled or interrupted writer may have committed samples but not the
+        // derived tables. Repair those globally once, even on an unchanged retry.
+        const bool recovering = repo.scanMaintenancePending();
+        bool dirty = recovering;
+        bool rebuild = registerRoots || recovering || !discImages.empty();
+        const auto markDirty = [&]
         {
-            if (checkpoint()) break;
-            const auto& file = entry.file;
+            if (!dirty) repo.setScanMaintenancePending(true);
+            dirty = true;
+        };
+        std::set<juce::String> affected;
+        const auto trackChange = [&](const juce::File& file, const juce::String& oldHash)
+        {
+            // A stereo partner may become visible under another hash. Disc members
+            // also have synthetic paths. Keep the complete rebuild for these cases.
+            if (isDiscContentFormat(file) || parseStereoName(file.getFileName()).side != 0)
+                rebuild = true;
+            if (!rebuild && oldHash.isNotEmpty()) affected.insert(oldHash);
+        };
+        std::vector<AudioFileInfo> pending;
+        constexpr size_t batchSize = 512;
+        for (size_t start = 0; start < files.size() && !checkpoint(); start += batchSize)
+        {
+            const size_t end = std::min(start + batchSize, files.size());
+            std::vector<juce::String> paths;
+            paths.reserve(end - start);
+            for (size_t i = start; i < end; ++i) paths.push_back(files[i].file.getFullPathName());
+            const auto stamps = repo.indexStamps(paths);
+            int skipped = 0;
+            for (size_t i = start; i < end; ++i)
             {
-                std::lock_guard lock(stateMutex);
-                state.current = file.getFileName();
-                ++state.checked;
+                const auto& entry = files[i];
+                const auto& prior = stamps[i - start];
+                if (prior && (scanMode == ScanMode::NewOnly
+                    || (!forceAnalysis && !prior->failed && !prior->missing
+                        && prior->size == entry.fileSize && prior->modified == entry.dateModified
+                        && (prior->version == basicFeaturesVersion || prior->version == metadataOnlyVersion))))
+                {
+                    ++skipped;
+                    continue;
+                }
+                if (!rebuild) trackChange(entry.file, prior ? prior->hash : juce::String());
+                pending.push_back(entry);
             }
-            auto previous = repo.findByPath(file.getFullPathName());
-            if (scanMode == ScanMode::NewOnly && previous)
-            {
-                // Additive scan: a known path is never reanalyzed, even when changed or failed.
-                std::lock_guard lock(stateMutex); ++state.processed; ++state.skipped; continue;
-            }
-            if (! forceAnalysis && previous && previous->error.isEmpty() && ! previous->missing
-                && previous->fileSize == entry.fileSize && previous->dateModified == entry.dateModified
-                && (previous->version == basicFeaturesVersion
-                    || previous->version == metadataOnlyVersion))
-            {
-                std::lock_guard lock(stateMutex); ++state.processed; ++state.skipped; continue;
-            }
-            pending.push_back(entry);
+            std::lock_guard lock(stateMutex);
+            state.current = files[end - 1].file.getFileName();
+            state.checked = end;
+            state.processed += skipped;
+            state.skipped += skipped;
         }
+        if (pending.size() > 1024) rebuild = true;
         {
             std::lock_guard lock(stateMutex);
             state.stage = IndexingStage::Analyzing;
             state.message = scanMode == ScanMode::NewOnly ? "Analyzing new files" : "Analyzing";
             state.current.clear();
         }
-        if (! cancelled && ! pending.empty()) analyzePending(pending);
+        if (!cancelled && (!pending.empty() || !discImages.empty())) markDirty();
+        if (!cancelled && !pending.empty()) analyzePending(pending, rebuild ? nullptr : &affected);
         {
             std::lock_guard lock(stateMutex);
             state.stage = IndexingStage::Finalizing;
@@ -373,26 +407,45 @@ void IndexingService::run()
             // Paths under a scanned root that discovery did not return are checked against the disk
             // before they are marked missing. No sort, no offset paging.
             { std::lock_guard lock(stateMutex); state.finalizing = true; state.message = "Checking for missing files"; }
-            int64_t lastId = 0;
-            for (;;)
+            for (const auto& folder : folders)
             {
-                if (checkpoint()) break;
-                auto rows = repo.pathsAfterId(lastId, 5000);
-                if (rows.empty()) break;
-                lastId = rows.back().id;
-                const auto missingIds = findMissingIds(rows, foundPaths, folders, ignored);
-                if (! missingIds.empty()) repo.setMissing(missingIds);
+                juce::String after;
+                while (!checkpoint())
+                {
+                    const auto rows = repo.pathsInFolderAfter(folder, after, 5000);
+                    if (rows.empty()) break;
+                    after = rows.back().path;
+                    const auto missingIds = findMissingIds(rows, foundPaths, folders, ignored);
+                    if (missingIds.empty()) continue;
+                    markDirty();
+                    if (missingIds.size() > 1024) rebuild = true;
+                    for (auto id : missingIds)
+                    {
+                        if (rebuild) break;
+                        if (const auto row = repo.findById(id))
+                            trackChange(juce::File(row->filePath), row->fileHash);
+                    }
+                    repo.setMissing(missingIds);
+                }
+                if (cancelled) break;
             }
             { std::lock_guard lock(stateMutex); state.finalizing = false; }
-            repo.pruneDiscContents();
         }
-        if (! cancelled)
+        if (!cancelled)
         {
             { std::lock_guard lock(stateMutex); state.message = "Updating duplicate groups"; }
-            // refreshDuplicates checks this inside BEGIN IMMEDIATE while holding the database
-            // mutex. A pause there would freeze every catalog write on the message thread until
-            // the user resumes, so this short phase only honours Cancel.
-            repo.refreshDuplicates([this] { return cancelled.load(); });
+            if (rebuild || affected.size() > 2048)
+            {
+                if (scanMode != ScanMode::NewOnly || recovering) repo.pruneDiscContents();
+                repo.refreshDuplicates([this] { return cancelled.load(); });
+            }
+            else if (!affected.empty())
+            {
+                juce::StringArray hashes;
+                for (const auto& hash : affected) hashes.add(hash);
+                repo.refreshDuplicateHashes(hashes);
+            }
+            if (!cancelled && dirty) repo.setScanMaintenancePending(false);
         }
         std::lock_guard lock(stateMutex);
         if (cancelled) state.message = "Cancelled; completed results were saved";

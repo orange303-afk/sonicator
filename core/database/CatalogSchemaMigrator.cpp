@@ -70,6 +70,9 @@ void CatalogSchemaMigrator::createTables()
             "disc_parent TEXT NOT NULL DEFAULT '', disc_partner TEXT NOT NULL DEFAULT '',"
             "disc_path TEXT NOT NULL DEFAULT '', is_link INTEGER NOT NULL DEFAULT 0,"
             "created INTEGER NOT NULL DEFAULT 0);"
+           #if JUCE_WINDOWS || JUCE_MAC
+            "CREATE INDEX IF NOT EXISTS samples_path_nocase ON samples(path COLLATE NOCASE);"
+           #endif
             "CREATE INDEX IF NOT EXISTS samples_hash ON samples(hash);"
             "CREATE INDEX IF NOT EXISTS samples_name_id ON samples(name COLLATE NOCASE, id);"
             "CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);"
