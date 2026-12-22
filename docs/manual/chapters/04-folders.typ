@@ -43,6 +43,16 @@ Hover over the status for the current file and full counts. The summary distingu
 changed files, skipped indexing work, analyzed and reused metadata, and errors. Spectral analysis
 shows newly built and cached spectrograms separately.
 
+Open *Issues* beside Pause to see the file, path, stage and reason for each failure. Hover
+over a row to read long paths. After fixing the source or cache folder, choose *Retry indexing*,
+*Retry metadata* or *Retry spectra*. Only unresolved files in that stage are retried. Successful
+retries disappear from the list. *Clear list* dismisses the reports without changing files or
+catalog records. The list belongs to the current session.
+
+*No progress* means a worker has reported no progress on a file for 60 seconds. A slow drive
+can also trigger this warning. The file path is saved locally in `scan-stalls.log` beside the
+application log. Cancel requests a stop as soon as the decoder returns.
+
 While a job runs:
 
 - *Pause* stops between files and keeps the position.

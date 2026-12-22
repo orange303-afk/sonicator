@@ -322,6 +322,26 @@ TEST_CASE("A disc content row previews and opens the image at its entry", "[disc
     REQUIRE(preview->waveformLength() > 0.0);
 }
 
+TEST_CASE("A failed image stays retryable until its contents are indexed", "[disc-content][scan-issues]")
+{
+    TestDirectory t;
+    const auto iso = t.dir.getChildFile("bad.iso");
+    REQUIRE(iso.replaceWithText("unreadable image"));
+    Database db(t.dir.getChildFile("retry.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService indexer(repo);
+    REQUIRE(indexer.start({t.dir.getFullPathName()}));
+    REQUIRE(indexer.waitUntilFinished(30000));
+    REQUIRE(indexer.issues.count() == 1);
+    CHECK(indexer.issues.list().front().path == iso.getFullPathName());
+    writeIsoWithWaves(t, "bad.iso");
+    REQUIRE(indexer.retryFailed());
+    REQUIRE(indexer.waitUntilFinished(30000));
+    CHECK(indexer.progress().discEntries == 3);
+    CHECK(indexer.issues.count() == 0);
+}
+
 TEST_CASE("Disc content indexing is cancellable and skips BIN covered by a CUE", "[disc-content]")
 {
     TestDirectory t;

@@ -52,6 +52,20 @@ TEST_CASE("A file that cannot be read counts as failed, not as cached", "[spectr
     REQUIRE(summary.failed == 1);
     REQUIRE(spectrumCacheIsFresh(good));
     REQUIRE_FALSE(spectrumCacheIsFresh(missing));
+    REQUIRE(service.issues.count() == 1);
+    CHECK(service.issues.list().front().path == missing.getFullPathName());
+    const auto newCache = t.dir.getChildFile("new-cache");
+    service.setCacheFolder(newCache);
+    t.wave("missing.wav");
+    REQUIRE(service.retryFailed());
+    REQUIRE(pumpUntil([&] { return ! service.isRunning(); }, 30000));
+    REQUIRE(service.takeFinished(summary));
+    CHECK(summary.total == 1);
+    CHECK(summary.failed == 0);
+    CHECK(service.issues.count() == 0);
+    CHECK_FALSE(spectrumCacheIsFresh(missing));
+    CHECK(spectrumCacheIsFresh(missing, newCache));
+    CHECK_FALSE(service.retryFailed());
 }
 
 TEST_CASE("Spectral queue cancellation and loader failures are distinct", "[spectral][scan]")

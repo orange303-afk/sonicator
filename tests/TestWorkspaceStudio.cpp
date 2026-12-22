@@ -1432,3 +1432,42 @@ TEST_CASE("Progress shows pending work and retains the complete narrow footer to
     CHECK(scanstatus::fraction(spectra) == 0.5);
     CHECK(scanstatus::spectra(spectra).text().contains("10 built"));
 }
+
+TEST_CASE("The issues dialog retries only failed index paths without starting a library analysis",
+          "[scan-issues][ui]")
+{
+    TestDirectory t;
+    const auto good = t.wave("samples/first.wav");
+    const auto bad = good.getSiblingFile("broken.wav");
+    REQUIRE(bad.replaceWithText("invalid"));
+    const auto file = t.dir.getChildFile("issues.sqlite");
+    MainComponent app(file, false);
+    app.setSize(1100, 720);
+    app.resized();
+    auto* button = dynamic_cast<juce::TextButton*>(app.findChildWithID("scanIssues"));
+    REQUIRE(button);
+    CHECK_FALSE(button->isVisible());
+    REQUIRE(app.startFullScan(good.getParentDirectory().getFullPathName()));
+    REQUIRE(pumpUntil([&] { return !app.fullScanRunning() && button->isVisible(); }, 30000));
+    REQUIRE(button->getButtonText().startsWith("Issues"));
+    Database connection(file, Database::AccessMode::readOnly);
+    SampleRepository repo(connection);
+    const auto original = repo.findByPath(good.getFullPathName());
+    REQUIRE(original);
+    const auto revision = repo.smartRevision(original->id);
+    t.wave("samples/broken.wav");
+    t.wave("samples/other.wav");
+    button->onClick();
+    REQUIRE(pumpUntil([] { return juce::Component::getCurrentlyModalComponent() != nullptr; }));
+    auto* dialog = dynamic_cast<juce::DialogWindow*>(juce::Component::getCurrentlyModalComponent());
+    REQUIRE(dialog);
+    auto* retry = buttonWithText(*dialog->getContentComponent(), "Retry indexing (1)");
+    REQUIRE(retry);
+    REQUIRE(retry->isEnabled());
+    retry->onClick();
+    REQUIRE(pumpUntil([&] { return app.statusTextForTest().startsWith("Indexed")
+                                && juce::Component::getCurrentlyModalComponent() == nullptr; }, 30000));
+    REQUIRE(repo.findByPath(bad.getFullPathName())->error.isEmpty());
+    CHECK(repo.count() == 2);
+    CHECK(repo.smartRevision(original->id) == revision);
+}

@@ -1,4 +1,6 @@
 #include "DiscContentIndexer.h"
+#include "core/jobs/ScanIssues.h"
+#include <optional>
 #include <map>
 #include <set>
 namespace sonicator {
@@ -123,7 +125,8 @@ bool isDiscContentCandidate(const juce::File& file)
 }
 DiscIndexSummary indexDiscContents(SampleRepository& repo, const std::vector<juce::File>& images,
                                    CancelCheck cancel,
-                                   const std::function<void(int, int, const juce::String&)>& progress)
+                                   const std::function<void(int, int, const juce::String&)>& progress,
+                                   ScanIssues* issues)
 {
     DiscIndexSummary summary;
     DiscBrowserService service;
@@ -135,6 +138,14 @@ DiscIndexSummary indexDiscContents(SampleRepository& repo, const std::vector<juc
         ++summary.imagesTried;
         if (progress) progress(index + 1, total, image.getFileName());
         const auto imagePath = image.getFullPathName();
+        const auto resolved = [&]
+        {
+            if (issues && issues->count() > 0)
+                if (const auto row = repo.findByPath(imagePath); row && row->error.isEmpty())
+                    issues->record(imagePath, {});
+        };
+        std::optional<ScanIssues::Watch> watch;
+        if (issues) watch.emplace(*issues, imagePath);
         const auto stamp = discImageStamp(image);
         const auto size = stamp.size;
         const auto modified = stamp.modified;
@@ -142,6 +153,7 @@ DiscIndexSummary indexDiscContents(SampleRepository& repo, const std::vector<juc
             state && state->imageSize == size && state->imageModified == modified)
         {
             ++summary.imagesSkipped;
+            resolved();
             continue;
         }
         DiscBrowserService::Completion opened;
@@ -153,6 +165,7 @@ DiscIndexSummary indexDiscContents(SampleRepository& repo, const std::vector<juc
             ++summary.imagesFailed;
             summary.lastError = image.getFileName() + ": "
                 + (opened.error.isNotEmpty() ? opened.error : juce::String("cannot open image"));
+            if (issues) issues->record(imagePath, summary.lastError);
             continue;
         }
         if (opened.probe.kind != DiscImageKind::iso9660 && opened.probe.kind != DiscImageKind::akaiRaw)
@@ -160,9 +173,11 @@ DiscIndexSummary indexDiscContents(SampleRepository& repo, const std::vector<juc
             repo.invalidateDiscState(imagePath);
             ++summary.imagesFailed;
             summary.lastError = image.getFileName() + ": unsupported disc layout";
+            if (issues) issues->record(imagePath, summary.lastError);
             continue;
         }
         DiscBrowserService::Completion listing;
+        if (watch) watch->beat();
         service.requestList(opened.root, true);
         if (! waitFor(service, DiscBrowserService::Kind::list, listing, cancel)) break;
         if (listing.status != DiscStatus::ready)
@@ -171,8 +186,10 @@ DiscIndexSummary indexDiscContents(SampleRepository& repo, const std::vector<juc
             ++summary.imagesFailed;
             summary.lastError = image.getFileName() + ": "
                 + (listing.error.isNotEmpty() ? listing.error : juce::String("cannot list image"));
+            if (issues) issues->record(imagePath, summary.lastError);
             continue;
         }
+        watch.reset();
         const bool akai = opened.probe.kind == DiscImageKind::akaiRaw;
         std::map<DiscEntryId, const DiscEntry*> byId;
         for (const auto& entry : listing.listing.entries) byId[entry.id] = &entry;
@@ -180,23 +197,25 @@ DiscIndexSummary indexDiscContents(SampleRepository& repo, const std::vector<juc
         int visited = 0;
         for (const auto& entry : listing.listing.entries)
         {
-            if ((++visited & 255) == 0 && cancel && cancel()) break;
+            if ((++visited & 255) == 0 && cancel && cancel()) return summary;
             if (entry.kind != DiscEntryKind::file || entry.capability.isNotEmpty()) continue;
             if (! akai && ! audioName(entry.displayName)) continue;
             const auto path = internalPath(byId, entry, opened.root);
             rows.push_back(makeRow(image, entry, path, akai));
         }
         const bool partial = listing.listing.partial;
+        if (cancel && cancel()) return summary;
         repo.replaceDiscContents(imagePath, size, modified, rows, ! partial);
         if (partial)
         {
             // Keep what was found, but do not treat the image as fully walked.
             repo.invalidateDiscState(imagePath);
-            if (summary.lastError.isEmpty())
-                summary.lastError = image.getFileName() + ": "
+            summary.lastError = image.getFileName() + ": "
                     + (listing.listing.warning.isNotEmpty() ? listing.listing.warning
                                                             : juce::String("partial listing"));
+            if (issues) issues->record(imagePath, summary.lastError);
         }
+        else resolved();
         ++summary.imagesIndexed;
         summary.entries += (int) rows.size();
     }

@@ -668,6 +668,9 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     selectedTags.setComponentID("selectedTags");
     preview.setComponentID("preview");
     library.setComponentID("library"); status.setComponentID("importStatus"); analysisCard.setComponentID("analysisDetails");
+    addChildComponent(issuesButton);
+    issuesButton.setComponentID("scanIssues");
+    issuesButton.onClick = [this] { showScanIssues(); };
     addChildComponent(scanProgressBar);
     scanProgressBar.setComponentID("indexingProgress");
     scanProgressBar.setTitle("Library scan progress");
@@ -1154,11 +1157,11 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     preview.onAction = [this] { if (isShowing()) library.focusForNavigation(); };
     preview.onSettingsChanged = [this] { persistPreviewSettings(); };
     preview.applyPersistedSettings(appSettings);
-    for (auto* button : std::array<juce::Button*,19>{&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,&pause,&cancel,&settings,
+    for (auto* button : std::array<juce::Button*,20>{&issuesButton,&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,&pause,&cancel,&settings,
           &tagFilter,&starredButton,&typeFilter,&categoryFilter,&hideEmpty,&showLoops,&showOneShots,&clearFilters,&editTags,&previousPage,&nextPage})
     {
         button->setWantsKeyboardFocus(false); button->setMouseClickGrabsKeyboardFocus(false);
-        if (button == &addFolder || button == &settings) continue; // Modal dialogs must retain their own focus.
+        if (button == &addFolder || button == &settings || button == &issuesButton) continue; // Modal dialogs must retain their own focus.
         auto action = button->onClick;
         button->onClick = [this,action] { if (action) action(); if (isShowing()) library.focusForNavigation(); };
     }
@@ -1332,6 +1335,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
 }
 MainComponent::~MainComponent()
 {
+    if (issuesDialog) { issuesDialog->setLookAndFeel(nullptr); issuesDialog->exitModalState(0); }
     // The menu provider outlives this object; never let a later menu read a dead window.
     setEditCommandProfileProvider(nullptr);
     juce::PopupMenu::dismissAllActiveMenus();
@@ -3244,8 +3248,9 @@ void MainComponent::timerCallback()
         }
         reloadLibrary(); requestFolderTreeRefresh(); refreshFavorites();
         // New or changed audio invalidates its smart result; rebuild metadata in the background.
-        if (!fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running)
+        if (!retryingIndex && !fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running)
             autoMetadataStarted = smart->start();
+        retryingIndex = false;
     }
     wasRunning = p.running;
     if (smartWasRunning && ! smartRunning) reloadLibrary();
@@ -3254,6 +3259,7 @@ void MainComponent::timerCallback()
     // Advance only after the footer has observed the finished stage. Otherwise a
     // worker finishing mid-tick can overwrite the combined summary on the next tick.
     if (!p.running && !smartRunning) pollFullScan();
+    pollScanIssues();
     if (taggingWasRunning && ! taggingRunning) reloadLibrary();
     taggingWasRunning = taggingRunning;
     if (autoTagPreparing && autoTagWasRunning && ! autoTagRunning)
@@ -3444,6 +3450,11 @@ void MainComponent::resized()
     auto footer = r.removeFromBottom(42).reduced(12,5);
     cancel.setBounds(footer.removeFromRight(70)); footer.removeFromRight(6);
     pause.setBounds(footer.removeFromRight(70)); footer.removeFromRight(6);
+    if (issuesButton.isVisible())
+    {
+        issuesButton.setBounds(footer.removeFromRight(114));
+        footer.removeFromRight(6);
+    }
     activityDot.setBounds(footer.removeFromLeft(12).withSizeKeepingCentre(8, 8));
     footer.removeFromLeft(6);
     if (scanProgressBar.isVisible())

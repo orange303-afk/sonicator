@@ -469,3 +469,90 @@ TEST_CASE("A local rescan updates paired stems and preserves folder page boundar
     CHECK(repo.pathsInFolderAfter(folder.toUpperCase(), {}, 10).size() == 1);
    #endif
 }
+
+TEST_CASE("Index retries only unresolved paths and never reconciles siblings", "[indexing][scan-issues]")
+{
+    TestDirectory t;
+    const auto good = t.wave("audio/good.wav");
+    const auto bad = good.getSiblingFile("broken.wav");
+    REQUIRE(bad.replaceWithText("bad audio"));
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    REQUIRE(index.startSubtree(good.getParentDirectory().getFullPathName()));
+    REQUIRE(index.waitUntilFinished(15000));
+    REQUIRE(index.issues.count() == 1);
+    CHECK(index.issues.list().front().path == bad.getFullPathName());
+    CHECK(index.issues.list().front().reason.isNotEmpty());
+    REQUIRE(good.deleteFile());
+    t.wave("audio/unrelated.wav");
+    REQUIRE(index.retryFailed());
+    REQUIRE(index.waitUntilFinished(15000));
+    CHECK(index.progress().total == 1);
+    CHECK(index.issues.count() == 1);
+    REQUIRE(bad.deleteFile());
+    REQUIRE(index.retryFailed());
+    REQUIRE(index.waitUntilFinished(15000));
+    CHECK(index.progress().failed == 1);
+    CHECK(index.issues.count() == 1);
+    t.wave("audio/broken.wav");
+    REQUIRE(index.retryFailed());
+    REQUIRE(index.waitUntilFinished(15000));
+    CHECK(index.progress().total == 1);
+    CHECK(index.progress().analyzed == 1);
+    CHECK(index.issues.count() == 0);
+    CHECK_FALSE(index.retryFailed());
+    CHECK_FALSE(repo.findByPath(good.getFullPathName())->missing);
+    CHECK(repo.count() == 2);
+    CHECK(repo.roots().isEmpty());
+}
+
+TEST_CASE("Retry cannot restore a removed library root", "[indexing][scan-issues]")
+{
+    TestDirectory t;
+    const auto folder = t.dir.getChildFile("audio");
+    REQUIRE(folder.createDirectory().wasOk());
+    const auto bad = folder.getChildFile("broken.wav");
+    REQUIRE(bad.replaceWithText("bad audio"));
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    REQUIRE(index.start({folder.getFullPathName()}));
+    REQUIRE(index.waitUntilFinished(15000));
+    REQUIRE(index.issues.count() == 1);
+    repo.removeFolder(folder.getFullPathName());
+    REQUIRE_FALSE(repo.findByPath(bad.getFullPathName()));
+    t.wave("audio/broken.wav");
+    REQUIRE(index.retryFailed());
+    REQUIRE(index.waitUntilFinished(15000));
+    CHECK(index.progress().failed == 1);
+    CHECK_FALSE(repo.findByPath(bad.getFullPathName()));
+    CHECK(repo.roots().isEmpty());
+}
+
+TEST_CASE("Stall warnings follow individual workers, not queue throughput", "[scan-issues]")
+{
+    ScanIssues issues;
+    juce::StringArray fresh;
+    {
+        ScanIssues::Watch blocked(issues, "stuck.flac", 0);
+        ScanIssues::Watch active(issues, "ok.wav", 0);
+        active.beat(59000);
+        CHECK(issues.stalled(false, fresh, 59999).isEmpty());
+        CHECK(issues.stalled(false, fresh, 60000).size() == 1);
+        REQUIRE(fresh.size() == 1);
+        CHECK(fresh[0] == "stuck.flac");
+        fresh.clear();
+        CHECK(issues.stalled(false, fresh, 65000).size() == 1);
+        CHECK(fresh.isEmpty());
+        blocked.beat(66000);
+        CHECK(issues.stalled(false, fresh, 67000).isEmpty());
+        CHECK(issues.stalled(true, fresh, 200000).isEmpty());
+        CHECK(issues.stalled(false, fresh, 210000).isEmpty());
+        CHECK(fresh.isEmpty());
+    }
+    CHECK(issues.stalled(false, fresh, 500000).isEmpty());
+    CHECK(issues.count() == 0);
+}

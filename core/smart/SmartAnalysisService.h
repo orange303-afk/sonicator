@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/ScanIssues.h"
 #include "core/jobs/ProgressClock.h"
 #include "core/database/SampleRepository.h"
 #include "core/scanner/FileScanner.h"
@@ -17,7 +18,7 @@ struct SmartProgress
     SmartStage stage = SmartStage::Idle;
     int total = 0, processed = 0, failed = 0, stale = 0, verified = 0, reused = 0;
     ProgressClock clock;
-    int verificationTotal = 0, phaseBaseline = 0;
+    int verificationTotal = 0, verificationFailed = 0, phaseBaseline = 0;
     juce::String current, message, lastError;
 };
 
@@ -45,6 +46,8 @@ bool categoryDismissesType(const ucs::Suggestion& category, const juce::String& 
 class SmartAnalysisService final : private juce::Thread
 {
 public:
+    ScanIssues issues;
+    bool retryFailed();
     explicit SmartAnalysisService(SampleRepository& r, int workers = 2)
         : Thread("Smart analysis"), repo(r), workerCount(juce::jlimit(1, 4, workers)) {}
     ~SmartAnalysisService() override;
@@ -75,7 +78,8 @@ public:
     static std::vector<SmartInput> currentInputs(const SampleRecord&);
     static bool inputsDiffer(const std::vector<SmartInput>& stored, const std::vector<SmartInput>& current);
 private:
-    enum class Mode { Incremental, Selected, Folder };
+    enum class Mode { Incremental, Selected, Folder, Retry };
+    bool beginFolder(const juce::String&, FolderPolicy, Mode);
     SampleRepository& repo;
     const int workerCount;
     struct PendingSample;
@@ -98,7 +102,7 @@ private:
     void run() override;
     bool processSample(int64_t sampleId, const juce::String& catalogPath);
     void verifySample(int64_t sampleId);
-    bool canReuseFolderResult(int64_t sampleId) const;
+    bool canReuseFolderResult(int64_t sampleId);
     void setStage(SmartStage stage, const juce::String& message);
 };
 } // namespace sonicator

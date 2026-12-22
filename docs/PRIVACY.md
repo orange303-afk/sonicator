@@ -2,6 +2,12 @@
 
 Sonicator works locally without an account. Network features are described below.
 
+## Local scan diagnostics
+
+The Issues list is held in memory. A possible decoder stall writes the time, stage and full
+file path to a separate rotating `scan-stalls.log` beside the main log. This file stays on the
+computer and is excluded from automatic reports and prefilled issue drafts.
+
 ## Optional automatic crash reporting
 
 The standalone app offers a separate switch under Settings → About → Report, off by default.

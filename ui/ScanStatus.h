@@ -151,7 +151,7 @@ inline Line metadata(const SmartProgress& s)
     line.timing = timing(elapsed, s.running ? s.clock.phaseSeconds() : elapsed,
                          finding ? 0 : done, s.running ? total : 0, s.paused);
     line.counts << "   |   " << s.processed - s.failed << " analyzed   " << s.reused << " reused"
-                << errors(s.failed);
+                << errors(s.failed + s.verificationFailed);
     line.detail << s.message << "   " << s.verified << " verified   " << s.stale << " stale";
     line.current = s.current;
     if (s.current.isNotEmpty()) line.detail << "\n" << s.current;
@@ -162,7 +162,7 @@ inline Line metadata(const SmartProgress& s)
 inline Line summary(const IndexingProgress& p, const SmartProgress& s, bool failed, bool cancelled,
                     const String& folder)
 {
-    const int failures = p.failed + p.discFailed + s.failed;
+    const int failures = p.failed + p.discFailed + s.failed + s.verificationFailed;
     Line line;
     line.title = folder.isEmpty() ? "Scan: " : "Full scan: ";
     line.title << (failed ? "Failed" : cancelled ? "Cancelled" : failures ? "Completed with errors" : "Completed")

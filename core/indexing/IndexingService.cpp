@@ -51,6 +51,11 @@ bool IndexingService::startFoldersNewOnly(const juce::StringArray& roots)
 {
     return beginScan(roots, false, ScanMode::NewOnly, false);
 }
+bool IndexingService::retryFailed()
+{
+    return issues.count() > 0 && beginScan({}, true, ScanMode::Retry, false);
+}
+
 bool IndexingService::beginScan(const juce::StringArray& roots, bool force, ScanMode mode,
                                 bool registerNewRoots)
 {
@@ -174,9 +179,11 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
             SampleRecord result;
             try
             {
+                ScanIssues::Watch watch(issues, entry.file.getFullPathName());
+                const auto check = [&] { watch.beat(); return workerCheckpoint(); };
                 result = FileScanner::isMetadataOnlyFormat(entry.file)
-                    ? analyzeMetadataAsset(entry.file, workerCheckpoint)
-                    : BasicAnalyzer().analyzeAndHash(entry.file, workerCheckpoint);
+                    ? analyzeMetadataAsset(entry.file, check)
+                    : BasicAnalyzer().analyzeAndHash(entry.file, check);
             }
             catch (const std::exception& e)
             {
@@ -248,6 +255,8 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
             pipelineSpace.notify_one();
             if (stopRequested()) break;
             repo.upsert(outcome.result);
+            if (outcome.result.error.isNotEmpty() || !isDiscContentFormat(outcome.entry.file))
+                issues.record(outcome.entry.file.getFullPathName(), outcome.result.error);
             if (affected && outcome.result.fileHash.isNotEmpty()) affected->insert(outcome.result.fileHash);
             const bool duplicate = outcome.result.fileHash.isNotEmpty()
                 && repo.countHash(outcome.result.fileHash) > 1;
@@ -294,6 +303,25 @@ void IndexingService::run()
         const auto shouldSkip = [ignored](const juce::File& f)
         { return isPathIgnored(f.getFullPathName(), ignored); };
         size_t visitedBeforeRoot = 0;
+        // A retry is an exact file list. Never discover siblings, add roots or
+        // run missing-file reconciliation against this partial discovery set.
+        int unavailable = 0;
+        if (scanMode == ScanMode::Retry)
+        {
+            for (const auto& issue : issues.list())
+            {
+                if (checkpoint()) break;
+                const juce::File file(issue.path);
+                if (shouldSkip(file) || !file.existsAsFile() || !repo.findByPath(issue.path))
+                {
+                    issues.record(issue.path, "File missing, excluded or removed from the library");
+                    ++unavailable;
+                    continue;
+                }
+                files.push_back({file, file.getSize(), file.getLastModificationTime().toMilliseconds()});
+                if (isDiscContentCandidate(file)) discImages.push_back(file);
+            }
+        }
         for (const auto& folder : folders)
         {
             if (checkpoint()) break;
@@ -319,7 +347,8 @@ void IndexingService::run()
         }
         {
             std::lock_guard lock(stateMutex);
-            state.total = (int)files.size();
+            state.total = (int)files.size() + unavailable;
+            state.processed = state.failed = unavailable;
             if (!cancelled) state.filesFound = files.size();
             state.clock.nextPhase();
             state.stage = IndexingStage::Checking;
@@ -404,7 +433,7 @@ void IndexingService::run()
                     std::lock_guard lock(stateMutex);
                     state.message = "Indexing disc contents " + juce::String(current) + "/"
                         + juce::String(total) + ": " + name;
-                });
+                }, &issues);
             { std::lock_guard lock(stateMutex);
               state.discImages = summary.imagesIndexed;
               state.discSkipped = summary.imagesSkipped;
@@ -412,7 +441,7 @@ void IndexingService::run()
               state.discEntries = summary.entries;
               if (summary.lastError.isNotEmpty()) state.discMessage = summary.lastError; }
         }
-        if (! cancelled && scanMode != ScanMode::NewOnly)
+        if (! cancelled && scanMode == ScanMode::Full)
         {
             // Paths under a scanned root that discovery did not return are checked against the disk
             // before they are marked missing. No sort, no offset paging.

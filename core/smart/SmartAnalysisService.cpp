@@ -174,14 +174,24 @@ bool SmartAnalysisService::startSelected(const std::vector<int64_t>& sampleIds)
 }
 bool SmartAnalysisService::startFolder(const juce::String& folder, FolderPolicy policy)
 {
-    if (folder.isEmpty() || isThreadRunning()) return false;
+    return folder.isNotEmpty() && beginFolder(folder, policy, Mode::Folder);
+}
+
+bool SmartAnalysisService::retryFailed()
+{
+    return issues.count() > 0 && beginFolder({}, FolderPolicy::Reanalyze, Mode::Retry);
+}
+
+bool SmartAnalysisService::beginFolder(const juce::String& folder, FolderPolicy policy, Mode requested)
+{
+    if (isThreadRunning()) return false;
     waitForThreadToExit(-1);
     cancelled = false;
     { std::lock_guard lock(pauseMutex); paused = false; }
     {
         std::lock_guard lock(queueMutex);
         queue.clear(); queued.clear();
-        mode = Mode::Folder;
+        mode = requested;
         folderScope = folder;
         folderPolicy = policy;
     }
@@ -647,6 +657,7 @@ struct SmartAnalysisService::PendingSample
     std::vector<SmartInput> before;
     int64_t revision = 0;
     std::future<SmartCollection> result;
+    juce::String error;
 
     PendingSample(SmartAnalysisService& owner, int64_t sampleId, ExtractionPool& pool)
         : id(sampleId), record(owner.repo.findById(id))
@@ -671,7 +682,8 @@ struct SmartAnalysisService::PendingSample
                 });
                 if (owner.cancelled || pool.stoppingWhileLocked()) return SmartCollection{};
             }
-            return collect(source, [&owner] { return owner.cancelled.load(); });
+            ScanIssues::Watch watch(owner.issues, source.filePath);
+            return collect(source, [&owner, &watch] { watch.beat(); return owner.cancelled.load(); });
         }));
     }
 };
@@ -685,8 +697,13 @@ bool SmartAnalysisService::processSample(int64_t sampleId, const juce::String& c
 
 bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::String& catalogPath)
 {
-    auto& [sampleId, record, before, revision, result] = sample;
-    if (!result.valid()) return record && record->isDiscEntry();
+    auto& [sampleId, record, before, revision, result, error] = sample;
+    if (!result.valid())
+    {
+        if (record && record->isDiscEntry()) return true;
+        error = "Source missing or unavailable. Check the file and rescan";
+        return false;
+    }
     {
         std::lock_guard lock(stateMutex);
         state.stage = SmartStage::Extracting;
@@ -699,7 +716,8 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
     }
     catch (const std::exception& e)
     {
-        if (!cancelled) repo.markSmartError(sampleId, "extract-exception", juce::String::fromUTF8(e.what()));
+        error = juce::String::fromUTF8(e.what());
+        if (!cancelled) repo.markSmartError(sampleId, "extract-exception", error);
         return false;
     }
     if (cancelled || (isThreadRunning() && checkpoint())) return false;
@@ -708,6 +726,7 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
     {
         // A source changed while it was being read. Publish nothing: the previous completed
         // generation stays, marked stale, and the next pass reads the new contents.
+        error = "Source changed during analysis";
         repo.markSmartStale(sampleId);
         std::lock_guard lock(stateMutex);
         ++state.stale;
@@ -723,6 +742,7 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
         [](const SmartExtraction& e) { return e.status == "ok"; });
     if (! anyExtractionWorked && collection.error.isNotEmpty())
     {
+        error = collection.error;
         repo.markSmartError(sampleId, "extract-error", collection.error);
         return false;
     }
@@ -770,6 +790,7 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
     const auto outcome = repo.publishSmartAnalysis(publication);
     if (! outcome.published)
     {
+        error = "Metadata publication refused (" + outcome.reason + ")";
         if (outcome.reason == "revision-changed")
         {
             // A newer result (or an override edit) won the race. Never overwrite it.
@@ -804,7 +825,7 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
     }
     return true;
 }
-bool SmartAnalysisService::canReuseFolderResult(int64_t sampleId) const
+bool SmartAnalysisService::canReuseFolderResult(int64_t sampleId)
 {
     const auto result = repo.smartResult(sampleId);
     if (!result || result->pipelineState != SmartPipelineState::Complete || result->revision <= 0
@@ -815,7 +836,9 @@ bool SmartAnalysisService::canReuseFolderResult(int64_t sampleId) const
     const auto record = repo.findById(sampleId);
     if (!record || record->missing || !juce::File(record->filePath).existsAsFile()) return false;
     const auto stored = repo.smartInputs(sampleId);
-    return !stored.empty() && !inputsDiffer(stored, currentInputs(*record));
+    if (stored.empty() || inputsDiffer(stored, currentInputs(*record))) return false;
+    issues.record(record->filePath, {});
+    return true;
 }
 
 void SmartAnalysisService::verifySample(int64_t sampleId)
@@ -852,6 +875,7 @@ void SmartAnalysisService::run()
             {
                 if (cancelled) return;
                 const auto message = juce::String::fromUTF8(e.what());
+                if (const auto row = repo.findById(id)) issues.record(row->filePath, message);
                 repo.markSmartError(id, "exception", message);
                 std::lock_guard lock(stateMutex);
                 ++state.processed;
@@ -866,9 +890,11 @@ void SmartAnalysisService::run()
                     const bool ok = publishSample(item, catalogPath);
                     if (!cancelled)
                     {
+                        if (!ok && item.error.isEmpty()) item.error = "Metadata analysis failed";
+                        if (item.record) issues.record(item.record->filePath, item.error);
                         std::lock_guard lock(stateMutex);
                         ++state.processed;
-                        if (!ok) ++state.failed;
+                        if (!ok) { ++state.failed; state.lastError = item.error; }
                     }
                 }
                 catch (const std::exception& e) { failed(item.id, e); }
@@ -917,6 +943,32 @@ void SmartAnalysisService::run()
             }
         };
         processQueued();
+        if (mode == Mode::Retry && !cancelled)
+        {
+            // Resolve paths on the worker. Row IDs may have changed since the failure.
+            const auto retry = issues.list();
+            {
+                std::lock_guard lock(stateMutex);
+                state.total += (int)retry.size();
+            }
+            std::vector<int64_t> ids;
+            for (const auto& issue : retry)
+            {
+                if (checkpoint()) break;
+                const auto row = repo.findByPath(issue.path);
+                if (!row || row->isDiscEntry() || repo.visibleIds({row->id}).empty())
+                {
+                    issues.record(issue.path, "Unavailable in this catalog. Check the file and rescan");
+                    std::lock_guard lock(stateMutex);
+                    ++state.processed;
+                    ++state.failed;
+                    continue;
+                }
+                ids.push_back(row->id);
+                if (ids.size() == batchSize) { processBatch(ids, false); ids.clear(); }
+            }
+            if (!cancelled && !ids.empty()) processBatch(ids, false);
+        }
         if (mode == Mode::Folder && ! cancelled)
         {
             setStage(SmartStage::Extracting, "Analyzing catalogued files in folder");
@@ -987,8 +1039,11 @@ void SmartAnalysisService::run()
                         try { verifySample(id); }
                         catch (const std::exception& e)
                         {
+                            const auto message = juce::String::fromUTF8(e.what());
+                            if (const auto row = repo.findById(id)) issues.record(row->filePath, message);
                             std::lock_guard lock(stateMutex);
-                            state.lastError = juce::String::fromUTF8(e.what());
+                            ++state.verificationFailed;
+                            state.lastError = message;
                         }
                         std::lock_guard lock(stateMutex);
                         ++state.verified;

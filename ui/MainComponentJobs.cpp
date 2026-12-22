@@ -1,5 +1,7 @@
 #include "MainComponentInternal.h"
 #include "ScanStatus.h"
+#include "ScanIssuesPanel.h"
+#include "core/diagnostics/Diagnostics.h"
 #include <filesystem>
 
 namespace sonicator {
@@ -2349,4 +2351,110 @@ void MainComponent::pollSpectralAnalysis()
     spectralStatusMs = now;
 }
 
+
+void MainComponent::pollScanIssues()
+{
+    if (embeddedUi) return;
+    stalledFiles.clear();
+    int failures = 0;
+    juce::String log;
+    const auto check = [&](ScanIssues& issues, const juce::String& stage, bool paused)
+    {
+        failures += issues.count();
+        juce::StringArray fresh;
+        stalledFiles.addArray(issues.stalled(paused, fresh));
+        for (const auto& path : fresh)
+            log << juce::Time::getCurrentTime().toISO8601(true) << "  " << stage
+                << "  No progress for 60 seconds  " << path.replaceCharacters("\r\n", "  ") << "\n";
+    };
+    if (indexer) check(indexer->issues, "Indexing", indexer->progress().paused);
+    if (smart) check(smart->issues, "Metadata", smart->progress().paused);
+    if (spectralAnalysis) check(spectralAnalysis->issues, "Spectra", false);
+    if (log.isNotEmpty())
+    {
+        // Keep private paths out of the application log used in bug reports.
+        juce::Thread::launch([log]
+        {
+            static std::mutex writer;
+            const std::lock_guard lock(writer);
+            auto file = diagnostics::defaultLogFile().getSiblingFile("scan-stalls.log");
+            file.getParentDirectory().createDirectory();
+            diagnostics::rotateIfNeeded(file);
+            file.appendText(log, false, false, "\n");
+        });
+    }
+    const bool warning = !stalledFiles.isEmpty();
+    const bool visible = failures > 0 || warning;
+    if (visible)
+    {
+        issuesButton.setButtonText(warning ? "No progress" : "Issues (" + juce::String(failures) + ")");
+        issuesButton.setColour(juce::TextButton::textColourOffId, theme::accent);
+        issuesButton.setTooltip(warning ? "Possible decoder stall. No progress for 60 seconds.\n"
+            + stalledFiles.joinIntoString("\n") : "Review failed files and retry by stage");
+    }
+    if (issuesButton.isVisible() != visible)
+    {
+        issuesButton.setVisible(visible);
+        resized();
+    }
+}
+
+void MainComponent::showScanIssues()
+{
+    if (embeddedUi || !indexer || !smart) return;
+    if (issuesDialog) { issuesDialog->toFront(true); return; }
+    ScanIssuesPanel::Groups groups;
+    groups[0] = indexer->issues.list();
+    groups[1] = smart->issues.list();
+    if (spectralAnalysis) groups[2] = spectralAnalysis->issues.list();
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(new ScanIssuesPanel(std::move(groups), stalledFiles,
+        fullScanRunning() || jobs.busySnapshot().anyBusy,
+        [safe = juce::Component::SafePointer<MainComponent>(this)](int stage)
+        {
+            if (safe) safe->retryScanIssues(stage);
+        }));
+    options.dialogTitle = "Scan issues";
+    options.dialogBackgroundColour = theme::background;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = false;
+    options.resizable = true;
+    options.componentToCentreAround = this;
+    issuesDialog = options.launchAsync();
+    if (issuesDialog)
+    {
+        issuesDialog->setLookAndFeel(&look);
+        issuesDialog->setResizeLimits(720, 300, 1800, 1200);
+    }
+}
+
+void MainComponent::retryScanIssues(int stage)
+{
+    if (embeddedUi || !indexer || !smart || fullScanRunning() || jobs.busySnapshot().anyBusy) return;
+    if (stage == -1)
+    {
+        indexer->issues.clear();
+        smart->issues.clear();
+        if (spectralAnalysis) spectralAnalysis->issues.clear();
+        pollScanIssues();
+        return;
+    }
+    bool started = false;
+    if (stage == 0)
+    {
+        started = indexer->retryFailed();
+        if (started) retryingIndex = wasRunning = true;
+    }
+    else if (stage == 1)
+    {
+        started = smart->retryFailed();
+        if (started) { smartWasRunning = true; autoMetadataStarted = false; }
+    }
+    else if (stage == 2 && spectralAnalysis)
+    {
+        started = spectralAnalysis->retryFailed();
+        spectralStatusMs = 0;
+    }
+    status.setText(started ? "Retrying failed files..." : "Could not start retry", juce::dontSendNotification);
+}
 } // namespace sonicator

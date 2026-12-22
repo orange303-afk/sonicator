@@ -4,6 +4,7 @@
 #include <functional>
 #include <vector>
 namespace sonicator {
+class ScanIssues;
 struct DiscIndexSummary
 {
     int imagesTried = 0, imagesIndexed = 0, imagesSkipped = 0, imagesFailed = 0, entries = 0;
@@ -25,5 +26,6 @@ DiscImageStamp discImageStamp(const juce::File&);
 // extracts files and never decodes PCM. An unchanged image (same size and mtime) is skipped.
 DiscIndexSummary indexDiscContents(SampleRepository&, const std::vector<juce::File>& images,
                                    CancelCheck cancel,
-                                   const std::function<void(int, int, const juce::String&)>& progress = {});
+                                   const std::function<void(int, int, const juce::String&)>& progress = {},
+                                   ScanIssues* issues = nullptr);
 }

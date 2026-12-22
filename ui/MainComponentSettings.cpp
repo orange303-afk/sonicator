@@ -591,10 +591,7 @@ void MainComponent::applySettings(const AppSettings& next)
         appSettings.spectraFolder = next.spectraFolder;
         configureSpectrumCacheFolder(appSettings.spectraFolder);
         if (spectralAnalysis != nullptr)
-        {
-            spectralAnalysis->cancel();
-            spectralAnalysis.reset();
-        }
+            spectralAnalysis->setCacheFolder(defaultSpectrumCacheFolder());
     }
     if (cacheChanged && !embeddedUi)
     {
@@ -918,6 +915,9 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         if (moveCurrent) error += " The copy was kept at " + target.getFullPathName();
         return false;
     }
+    if (issuesDialog) { issuesDialog->exitModalState(0); issuesDialog = nullptr; }
+    spectralAnalysis.reset();
+    retryingIndex = false;
     if (autoTagDialog != nullptr) { autoTagDialog->exitModalState(0); autoTagDialog = nullptr; }
     closeSplitDialog();
     if (splitter) { splitter->cancel(); splitter->waitUntilFinished(-1); splitter.reset(); }

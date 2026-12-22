@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/ScanIssues.h"
 #include "core/jobs/ProgressClock.h"
 #include "core/database/SampleRepository.h"
 #include "core/dsp/BasicAnalyzer.h"
@@ -30,10 +31,12 @@ std::vector<int64_t> findMissingIds(const std::vector<PathEntry>& rows,
                                     const std::unordered_set<std::string>& discoveredPaths,
                                     const juce::StringArray& roots,
                                     const std::vector<IgnoredPath>& ignored = {});
-enum class ScanMode { Full, NewOnly };
+enum class ScanMode { Full, NewOnly, Retry };
 class IndexingService final : private juce::Thread
 {
 public:
+    ScanIssues issues;
+    bool retryFailed();
     explicit IndexingService(SampleRepository& r) : Thread("Library indexing"), repo(r) {}
     ~IndexingService();
     bool start(const juce::StringArray& roots, bool force = false);

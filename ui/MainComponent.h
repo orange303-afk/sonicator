@@ -335,6 +335,13 @@ private:
     bool fullScanFailed = false;
     bool fullScanMetadataStarted = false, autoMetadataStarted = false;
     void pollFullScan();
+    void pollScanIssues();
+    void showScanIssues();
+    void retryScanIssues(int stage);
+    juce::TextButton issuesButton { "Issues" };
+    juce::StringArray stalledFiles;
+    bool retryingIndex = false;
+    juce::Component::SafePointer<juce::DialogWindow> issuesDialog;
     std::unique_ptr<search::SimilarityService> similarSearch;
     // The whole-library description pass behind Find similar: started explicitly, resumable, and
     // stopped before the catalog it reads is replaced.

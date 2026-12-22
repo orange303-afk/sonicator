@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/ScanIssues.h"
 #include "core/jobs/ProgressClock.h"
 #include <atomic>
 #include <mutex>
@@ -14,6 +15,8 @@ namespace sonicator
 class SpectralAnalysisService
 {
 public:
+    ScanIssues issues;
+    bool retryFailed();
     struct Progress
     {
         bool running = false, cancelled = false, fatalError = false;
@@ -32,6 +35,7 @@ public:
     using FileLoader = std::function<std::vector<juce::File>(const std::function<bool()>&)>;
     void startLoading(FileLoader);
     void cancel();
+    void setCacheFolder(juce::File);
     bool isRunning() const { return running.load(); }
     Progress progress() const;
     // True once after a run ends, with the final counts.

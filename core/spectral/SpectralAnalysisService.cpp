@@ -10,7 +10,7 @@ namespace
 // Two workers keep a large selection moving without turning the machine into a space heater.
 constexpr int workerCount = 2;
 
-SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& cancel)
+SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& cancel, ScanIssues::Watch& watch)
 {
     juce::AudioFormatManager formats;
     registerSonicatorFormats(formats);
@@ -19,9 +19,10 @@ SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& c
         return {};
     const int channels = juce::jlimit(1, 2, (int) reader->numChannels);
     auto* pointer = reader.get();
-    const auto read = [pointer, channels, &cancel](int64_t start, int count, int requested,
+    const auto read = [pointer, channels, &cancel, &watch](int64_t start, int count, int requested,
                                           juce::AudioBuffer<float>& out)
     {
+        watch.beat();
         if (requested != channels) return false;
         out.clear();
         return !cancel.load() && pointer->read(&out, 0, count, start, channels >= 1, channels >= 2);
@@ -43,9 +44,34 @@ SpectralAnalysisService::~SpectralAnalysisService()
     if (worker.joinable()) worker.join();
 }
 
+void SpectralAnalysisService::setCacheFolder(juce::File target)
+{
+    cancel();
+    if (worker.joinable()) worker.join();
+    std::lock_guard lock(mutex);
+    folder = std::move(target);
+    finished = false;
+}
+
 void SpectralAnalysisService::start(std::vector<juce::File> files)
 {
     startLoading([files = std::move(files)](const auto&) mutable { return std::move(files); });
+}
+
+bool SpectralAnalysisService::retryFailed()
+{
+    if (isRunning() || issues.count() == 0) return false;
+    startLoading([this](const auto& stop)
+    {
+        std::vector<juce::File> files;
+        for (const auto& entry : issues.list())
+        {
+            if (stop()) break;
+            files.emplace_back(entry.path);
+        }
+        return files;
+    });
+    return !fatalError.load();
 }
 
 void SpectralAnalysisService::startLoading(FileLoader load)
@@ -128,6 +154,7 @@ void SpectralAnalysisService::run(FileLoader load)
                     const std::lock_guard<std::mutex> guard(mutex);
                     current = file.getFileName();
                 }
+                juce::String error;
                 try
                 {
                     if (spectrumCacheIsFresh(file, folder))
@@ -135,18 +162,27 @@ void SpectralAnalysisService::run(FileLoader load)
                     else
                     {
                         const auto key = spectrumCacheKey(file);
-                        const auto grid = buildOverview(file, cancelling);
+                        const auto grid = [&]
+                        {
+                            ScanIssues::Watch watch(issues, file.getFullPathName());
+                            return buildOverview(file, cancelling, watch);
+                        }();
                         if (cancelling.load()) return;
                         const auto canPublish = [&] { return !cancelling.load() && key == spectrumCacheKey(file); };
                         if (!grid.valid() || !writeSpectrumCache(file, grid, folder, canPublish)
                             || !spectrumCacheIsFresh(file, folder))
                         {
                             if (cancelling.load()) return;
-                            ++failed;
+                            error = !grid.valid() ? "Could not decode audio for spectrum"
+                                : "Could not save spectrum. Check the source and cache folder";
                         }
                     }
                 }
-                catch (...) { ++failed; }
+                catch (const std::exception& e) { error = juce::String::fromUTF8(e.what()); }
+                catch (...) { error = "Spectral analysis failed"; }
+                if (cancelling.load()) return;
+                issues.record(file.getFullPathName(), error);
+                if (error.isNotEmpty()) ++failed;
                 ++done;
             }
         };

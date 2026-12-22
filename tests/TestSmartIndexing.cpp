@@ -576,3 +576,30 @@ TEST_CASE("Parallel incremental analysis pauses publication and drains all batch
     CHECK(smart.progress().processed == 1);
     CHECK(repo.smartRevision(ids.back()) == revision + 1);
 }
+
+TEST_CASE("Metadata retry leaves previously successful revisions alone", "[smart][scan-issues]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("retry.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto good = repo.upsert(recordFor(t.wave("ok.wav")));
+    const auto file = t.wave("restore.wav");
+    const auto missing = repo.upsert(recordFor(file));
+    REQUIRE(file.deleteFile());
+    SmartAnalysisService smart(repo);
+    REQUIRE(smart.startSelected({good, missing}));
+    REQUIRE(smart.waitUntilFinished(30000));
+    REQUIRE(smart.issues.count() == 1);
+    CHECK(smart.issues.list().front().path == file.getFullPathName());
+    REQUIRE(repo.smartRevision(good) == 1);
+    t.wave("restore.wav");
+    REQUIRE(smart.retryFailed());
+    REQUIRE(smart.waitUntilFinished(30000));
+    CHECK(smart.progress().processed == 1);
+    CHECK(smart.progress().failed == 0);
+    CHECK(repo.smartRevision(good) == 1);
+    CHECK(repo.smartRevision(missing) == 1);
+    CHECK(smart.issues.count() == 0);
+    CHECK_FALSE(smart.retryFailed());
+}
