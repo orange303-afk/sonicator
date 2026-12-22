@@ -19,6 +19,7 @@ TEST_CASE("Indexer persists, skips unchanged files, detects duplicates and retri
     REQUIRE(index.start(roots)); REQUIRE(index.waitUntilFinished(10000));
     auto p = index.progress();
     REQUIRE(p.processed == 3); REQUIRE(p.analyzed == 2); REQUIRE(p.failed == 1);
+    CHECK(p.newFiles == 3); CHECK(p.changedFiles == 0);
     REQUIRE(p.duplicates == 1); REQUIRE(repo.count() == 3);
     REQUIRE(repo.roots().size() == 1);
     LibraryFilter duplicateFilter; duplicateFilter.hideDuplicates = true;
@@ -26,14 +27,17 @@ TEST_CASE("Indexer persists, skips unchanged files, detects duplicates and retri
     auto old = repo.findByPath(audio.getChildFile("tone.wav").getFullPathName()); REQUIRE(old);
     REQUIRE(index.start(roots)); REQUIRE(index.waitUntilFinished(10000));
     p = index.progress(); REQUIRE(p.skipped == 2); REQUIRE(p.failed == 1); // bad files can be retried
+    CHECK(p.newFiles == 0); CHECK(p.changedFiles == 0);
     t.wave("audio/tone.wav", 220, 1, 22050);
     REQUIRE(index.start(roots)); REQUIRE(index.waitUntilFinished(10000));
+    CHECK(index.progress().changedFiles == 1);
     auto updated = repo.findByPath(audio.getChildFile("tone.wav").getFullPathName()); REQUIRE(updated);
     REQUIRE(updated->id == old->id); REQUIRE(updated->duration == 0.5);
     REQUIRE(updated->fileHash != old->fileHash);
     REQUIRE(repo.count() == 3);
     REQUIRE(index.start(roots, true)); REQUIRE(index.waitUntilFinished(10000));
     REQUIRE(index.progress().skipped == 0);
+    CHECK(index.progress().changedFiles == 0);
 }
 TEST_CASE("Missing-file restoration and analyzer-version invalidation keep stable identities", "[indexing]")
 {

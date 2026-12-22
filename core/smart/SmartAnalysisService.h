@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/ProgressClock.h"
 #include "core/database/SampleRepository.h"
 #include "core/scanner/FileScanner.h"
 #include <juce_events/juce_events.h>
@@ -15,6 +16,8 @@ struct SmartProgress
     bool running = false, paused = false, cancelled = false;
     SmartStage stage = SmartStage::Idle;
     int total = 0, processed = 0, failed = 0, stale = 0, verified = 0, reused = 0;
+    ProgressClock clock;
+    int verificationTotal = 0, phaseBaseline = 0;
     juce::String current, message, lastError;
 };
 

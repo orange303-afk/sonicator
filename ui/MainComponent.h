@@ -333,7 +333,7 @@ private:
     // has stopped. The stages are the existing services, so their own progress and cancel apply.
     juce::String fullScanFolder;
     bool fullScanFailed = false;
-    int fullScanErrors = 0;
+    bool fullScanMetadataStarted = false, autoMetadataStarted = false;
     void pollFullScan();
     std::unique_ptr<search::SimilarityService> similarSearch;
     // The whole-library description pass behind Find similar: started explicitly, resumable, and

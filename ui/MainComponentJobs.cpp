@@ -1,4 +1,5 @@
 #include "MainComponentInternal.h"
+#include "ScanStatus.h"
 #include <filesystem>
 
 namespace sonicator {
@@ -2242,17 +2243,21 @@ bool MainComponent::startFullScan(const juce::String& folder)
     }
     fullScanFolder = folder;
     fullScanFailed = false;
-    fullScanErrors = 0;
+    fullScanMetadataStarted = false;
+    autoMetadataStarted = false;
     std::vector<PipelineStep> steps;
     steps.push_back({
         "indexing",
-        [this] { return indexer && indexer->startSubtree(fullScanFolder); },
+        [this]
+        {
+            wasRunning = indexer && indexer->startSubtree(fullScanFolder);
+            return wasRunning;
+        },
         [this] { return jobs.isRunning(JobId::Indexing); },
         [this]
         {
             if (!indexer) return true;
             const auto p = indexer->progress();
-            fullScanErrors += p.failed + p.discFailed;
             fullScanFailed = p.fatalError;
             return p.cancelled || fullScanFailed;
         }, {}
@@ -2262,6 +2267,8 @@ bool MainComponent::startFullScan(const juce::String& folder)
         [this]
         {
             fullScanFailed = !smart || !smart->startFolder(fullScanFolder, SmartAnalysisService::FolderPolicy::Resume);
+            fullScanMetadataStarted = !fullScanFailed;
+            smartWasRunning = fullScanMetadataStarted;
             return !fullScanFailed;
         },
         [this] { return jobs.isRunning(JobId::SmartAnalysis); },
@@ -2269,16 +2276,15 @@ bool MainComponent::startFullScan(const juce::String& folder)
         {
             if (!smart) return true;
             const auto p = smart->progress();
-            fullScanErrors += p.failed;
             fullScanFailed = p.stage == SmartStage::Failed;
             return p.cancelled || fullScanFailed;
         }, {}
     });
     if (!jobs.startPipeline(std::move(steps), [this](bool cancelled)
         {
-            const juce::String result = fullScanFailed ? "Failed" : cancelled ? "Cancelled"
-                : fullScanErrors > 0 ? "Completed with errors (" + juce::String(fullScanErrors) + ")" : "Completed";
-            status.setText("Full scan: " + result + " - " + fullScanFolder, juce::dontSendNotification);
+            const auto metadata = fullScanMetadataStarted && smart ? smart->progress() : SmartProgress {};
+            scanstatus::show(status, scanstatus::summary(indexer->progress(), metadata,
+                fullScanFailed, cancelled, fullScanFolder));
             fullScanFolder.clear();
         }))
     {
@@ -2332,23 +2338,14 @@ void MainComponent::pollSpectralAnalysis()
     SpectralAnalysisService::Progress summary;
     if (spectralAnalysis->takeFinished(summary))
     {
-        juce::String text = "Spectral analysis: " + juce::String(summary.done) + " of "
-            + juce::String(summary.total) + " file(s)";
-        if (summary.fatalError) text = "Spectral analysis: Failed";
-        else if (summary.cancelled) text << " (Cancelled)";
-        if (summary.skipped > 0) text << ", " << summary.skipped << " already cached";
-        if (summary.failed > 0) text << ", " << summary.failed << " failed";
-        status.setText(text, juce::dontSendNotification);
+        scanstatus::show(status, scanstatus::spectra(summary));
         spectralStatusMs = now;
         return;
     }
     if (! spectralAnalysis->isRunning()) return;
     if (spectralStatusMs != 0 && now - spectralStatusMs < 300) return;
     const auto progress = spectralAnalysis->progress();
-    juce::String text = "Spectral analysis: " + juce::String(progress.done) + "/"
-        + juce::String(progress.total);
-    if (progress.current.isNotEmpty()) text << " - " << progress.current;
-    status.setText(text, juce::dontSendNotification);
+    scanstatus::show(status, scanstatus::spectra(progress));
     spectralStatusMs = now;
 }
 

@@ -1,4 +1,5 @@
 #include "MainComponentInternal.h"
+#include "ScanStatus.h"
 
 namespace sonicator {
 using namespace ui_detail;
@@ -939,6 +940,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         }
         if (! smart->start())
             status.setText("Smart metadata analysis could not start.",juce::dontSendNotification);
+        else smartWasRunning = true;
     };
     smartButton.setTooltip("Read Type / BPM / Key metadata for missing or changed files in the background");
     addAndMakeVisible(libraryMenu);
@@ -3032,21 +3034,20 @@ void MainComponent::timerCallback()
     if (settingsDialog == nullptr) settingsPanel = nullptr;
     if (! indexer) return;
     const auto p = indexer->progress();
-    if (p.running)
+    const auto s = smart ? smart->progress() : SmartProgress {};
+    const bool spectraRunning = spectralAnalysis && spectralAnalysis->isRunning();
+    const bool showProgress = p.running || s.running || spectraRunning;
+    if (showProgress)
     {
-        if (p.stage == IndexingStage::Checking && p.total > 0)
-            scanProgressValue = juce::jlimit(0.0, 1.0, (double)p.checked / p.total);
-        else if (p.stage == IndexingStage::Analyzing && p.total > 0)
-            scanProgressValue = juce::jlimit(0.0, 1.0, (double)p.processed / p.total);
-        else
-            scanProgressValue = (p.paused || motion::reduced) ? 0.0 : -1.0;
+        const auto fraction = spectraRunning ? scanstatus::fraction(spectralAnalysis->progress())
+            : p.running ? scanstatus::fraction(p) : scanstatus::fraction(s);
+        scanProgressValue = fraction < 0 && (p.paused || s.paused || motion::reduced) ? 0.0 : fraction;
     }
-    if (scanProgressBar.isVisible() != p.running)
+    if (scanProgressBar.isVisible() != showProgress)
     {
-        scanProgressBar.setVisible(p.running);
+        scanProgressBar.setVisible(showProgress);
         resized();
     }
-    const auto s = smart ? smart->progress() : SmartProgress {};
     const auto tg = tagging ? tagging->progress() : TaggingProgress {};
     const auto at = autoTag ? autoTag->progress() : AutoTagProgress {};
     const auto sp = splitter ? splitter->progress() : SplitProgress {};
@@ -3160,56 +3161,20 @@ void MainComponent::timerCallback()
     }
     else if (p.running || wasRunning)
     {
-        juce::String text = (p.paused ? "Paused  |  " : juce::String()) + p.message;
-        if (p.running && p.stage == IndexingStage::Discovering)
-        {
-            text << "  |  " << (juce::int64)p.filesFound << " files found, "
-                 << (juce::int64)p.foldersVisited << " folders visited";
-        }
-        else if (p.running && p.stage == IndexingStage::Checking)
-            text << "  |  " << (juce::int64)p.checked << "/" << p.total << " checked";
+        auto line = scanstatus::index(p);
+        if (fullScanRunning()) line.title = "1/2   " + line.title;
+        scanstatus::show(status, line);
+    }
+    else if (smartRunning || smartWasRunning || autoMetadataStarted)
+    {
+        if (autoMetadataStarted && !smartRunning)
+            scanstatus::show(status, scanstatus::summary(p, s, s.stage == SmartStage::Failed, s.cancelled, {}));
         else
         {
-            if (p.total > 0) text << "  " << p.processed << "/" << p.total;
-            text << "  |  analyzed " << p.analyzed << "  skipped " << p.skipped
-                 << "  errors " << p.failed << "  duplicates " << p.duplicates;
+            auto line = scanstatus::metadata(s);
+            if (fullScanRunning()) line.title = "2/2   " + line.title;
+            scanstatus::show(status, line);
         }
-        if (p.discImages + p.discSkipped + p.discFailed + p.discEntries > 0)
-            text += "  |  disc " + juce::String(p.discEntries) + " entries, "
-                + juce::String(p.discImages) + " images"
-                + (p.discSkipped > 0 ? ", cached " + juce::String(p.discSkipped) : juce::String())
-                + (p.discFailed > 0 ? ", failed " + juce::String(p.discFailed) : juce::String());
-        auto tooltip = text;
-        if (p.running && p.current.isNotEmpty())
-        {
-            const auto leaf = p.stage == IndexingStage::Discovering ? juce::File(p.current).getFileName() : p.current;
-            text << "  |  " << (leaf.isNotEmpty() ? leaf : p.current);
-            tooltip << "  |  " << p.current;
-        }
-        status.setText(text, juce::dontSendNotification);
-        status.setTooltip(p.discMessage.isNotEmpty() ? p.discMessage : tooltip);
-    }
-    else if (smartRunning || smartWasRunning)
-    {
-        juce::String stage;
-        switch (s.stage)
-        {
-            case SmartStage::Scanning: stage = "Scanning"; break;
-            case SmartStage::Verifying: stage = "Verifying"; break;
-            case SmartStage::Extracting: stage = "Reading metadata"; break;
-            case SmartStage::Publishing: stage = "Saving"; break;
-            case SmartStage::Complete: stage = "Complete"; break;
-            case SmartStage::Cancelled: stage = "Cancelled"; break;
-            case SmartStage::Failed: stage = "Failed"; break;
-            case SmartStage::Idle: break;
-        }
-        status.setText((s.paused ? "Paused  |  " : juce::String()) + stage
-            + (s.message.isNotEmpty() ? "  |  " + s.message : juce::String())
-            + (s.total > 0 ? "  " + juce::String(s.processed + s.reused) + "/" + juce::String(s.total) : juce::String())
-            + (s.reused > 0 ? "  reused " + juce::String(s.reused) : juce::String())
-            + "  errors " + juce::String(s.failed) + "  stale " + juce::String(s.stale)
-            + (s.running && s.current.isNotEmpty() ? "  |  " + s.current : juce::String()),juce::dontSendNotification);
-        status.setTooltip(status.getText());
     }
     if (batchService != nullptr && batchContent != nullptr)
     {
@@ -3268,6 +3233,7 @@ void MainComponent::timerCallback()
         const auto now = juce::Time::getMillisecondCounter();
         if (now - lastRefreshMs >= 1500) { lastRefreshMs = now; refreshIfCatalogChanged(); }
     }
+    if (p.running || !smartRunning) autoMetadataStarted = false;
     if (wasRunning && ! p.running)
     {
         // A cancelled scan can still have written complete rows; keep derived groups truthful.
@@ -3278,13 +3244,16 @@ void MainComponent::timerCallback()
         }
         reloadLibrary(); requestFolderTreeRefresh(); refreshFavorites();
         // New or changed audio invalidates its smart result; rebuild metadata in the background.
-        if (!fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running) smart->start();
+        if (!fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running)
+            autoMetadataStarted = smart->start();
     }
     wasRunning = p.running;
     if (smartWasRunning && ! smartRunning) reloadLibrary();
-    smartWasRunning = smartRunning;
+    smartWasRunning = smartRunning || autoMetadataStarted;
     pollSpectralAnalysis();
-    pollFullScan();
+    // Advance only after the footer has observed the finished stage. Otherwise a
+    // worker finishing mid-tick can overwrite the combined summary on the next tick.
+    if (!p.running && !smartRunning) pollFullScan();
     if (taggingWasRunning && ! taggingRunning) reloadLibrary();
     taggingWasRunning = taggingRunning;
     if (autoTagPreparing && autoTagWasRunning && ! autoTagRunning)

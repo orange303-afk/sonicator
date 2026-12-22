@@ -59,10 +59,10 @@ bool IndexingService::beginScan(const juce::StringArray& roots, bool force, Scan
     folders = roots; forceAnalysis = force; scanMode = mode; registerRoots = registerNewRoots;
     cancelled = false;
     { std::lock_guard lock(pauseMutex); paused = false; }
-    { std::lock_guard lock(stateMutex); state = {}; state.running = true; state.message = "Discovering audio files..."; }
+    { std::lock_guard lock(stateMutex); state = {}; state.clock.start(); state.running = true; state.message = "Discovering audio files..."; }
     if (! startThread())
     {
-        std::lock_guard lock(stateMutex); state.running = false; state.message = "Cannot start indexing thread"; return false;
+        std::lock_guard lock(stateMutex); state.clock.pause(true); state.running = false; state.message = "Cannot start indexing thread"; return false;
     }
     return true;
 }
@@ -81,7 +81,11 @@ void IndexingService::cancel()
 void IndexingService::setPaused(bool value)
 {
     { std::lock_guard lock(pauseMutex); paused = value; }
-    { std::lock_guard lock(stateMutex); state.paused = value; }
+    {
+        std::lock_guard lock(stateMutex);
+        state.paused = value;
+        if (state.running) state.clock.pause(value);
+    }
     pauseCondition.notify_all();
 }
 IndexingProgress IndexingService::progress() const { std::lock_guard lock(stateMutex); return state; }
@@ -317,6 +321,7 @@ void IndexingService::run()
             std::lock_guard lock(stateMutex);
             state.total = (int)files.size();
             if (!cancelled) state.filesFound = files.size();
+            state.clock.nextPhase();
             state.stage = IndexingStage::Checking;
             state.message = "Checking catalog";
             state.current.clear();
@@ -349,11 +354,13 @@ void IndexingService::run()
             paths.reserve(end - start);
             for (size_t i = start; i < end; ++i) paths.push_back(files[i].file.getFullPathName());
             const auto stamps = repo.indexStamps(paths);
-            int skipped = 0;
+            int skipped = 0, added = 0, changed = 0;
             for (size_t i = start; i < end; ++i)
             {
                 const auto& entry = files[i];
                 const auto& prior = stamps[i - start];
+                if (!prior) ++added;
+                else if (prior->size != entry.fileSize || prior->modified != entry.dateModified) ++changed;
                 if (prior && (scanMode == ScanMode::NewOnly
                     || (!forceAnalysis && !prior->failed && !prior->missing
                         && prior->size == entry.fileSize && prior->modified == entry.dateModified
@@ -368,12 +375,15 @@ void IndexingService::run()
             std::lock_guard lock(stateMutex);
             state.current = files[end - 1].file.getFileName();
             state.checked = end;
+            state.newFiles += added;
+            state.changedFiles += changed;
             state.processed += skipped;
             state.skipped += skipped;
         }
         if (pending.size() > 1024) rebuild = true;
         {
             std::lock_guard lock(stateMutex);
+            state.clock.nextPhase();
             state.stage = IndexingStage::Analyzing;
             state.message = scanMode == ScanMode::NewOnly ? "Analyzing new files" : "Analyzing";
             state.current.clear();
@@ -458,6 +468,7 @@ void IndexingService::run()
         std::lock_guard lock(stateMutex); state.fatalError = true; state.message = juce::String::fromUTF8(e.what()); state.finalizing = false;
     }
     std::lock_guard lock(stateMutex);
+    state.clock.pause(true);
     state.running = false; state.paused = false; state.cancelled = cancelled;
 }
 }

@@ -544,11 +544,14 @@ TEST_CASE("Parallel incremental analysis pauses publication and drains all batch
     CHECK(paused.paused);
     juce::Thread::sleep(100);
     CHECK(smart.progress().processed == paused.processed);
+    CHECK(smart.progress().clock.elapsed() == paused.clock.elapsed());
     smart.setPaused(false);
     REQUIRE(smart.waitUntilFinished(30000));
     CHECK(smart.progress().processed == (int)ids.size());
     CHECK(smart.progress().failed == 0);
     CHECK(smart.progress().verified == (int)ids.size());
+    CHECK(smart.progress().verificationTotal == (int)ids.size());
+    CHECK(smart.progress().total == (int)ids.size());
     for (auto id : ids) CHECK(repo.smartRevision(id) == 1);
 
     // A verification-only run can finish while the inspector is submitting a request.

@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/ProgressClock.h"
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -19,6 +20,7 @@ public:
         int done = 0, total = 0, skipped = 0, failed = 0;
         juce::String current;
         juce::int64 bytes = 0;
+        ProgressClock clock;
     };
 
     explicit SpectralAnalysisService(juce::File cacheFolder = defaultSpectrumCacheFolder());

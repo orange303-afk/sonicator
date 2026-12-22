@@ -63,6 +63,7 @@ void SpectralAnalysisService::startLoading(FileLoader load)
         current.clear();
         finished = false;
         lastSummary = {};
+        lastSummary.clock.start();
     }
     running = true;
     try { worker = std::thread([this, load = std::move(load)]() mutable { run(std::move(load)); }); }
@@ -70,6 +71,7 @@ void SpectralAnalysisService::startLoading(FileLoader load)
     {
         const std::lock_guard lock(mutex);
         fatalError = true;
+        lastSummary.clock.pause(true);
         lastSummary.fatalError = true;
         finished = true;
         running = false;
@@ -93,6 +95,7 @@ SpectralAnalysisService::Progress SpectralAnalysisService::progress() const
     p.failed = failed.load();
     p.bytes = spectrumCacheBytes(folder);
     const std::lock_guard<std::mutex> guard(mutex);
+    p.clock = lastSummary.clock;
     p.current = current;
     return p;
 }
@@ -172,6 +175,8 @@ void SpectralAnalysisService::run(FileLoader load)
     summary.bytes = spectrumCacheBytes(folder);
     const std::lock_guard<std::mutex> guard(mutex);
     current.clear();
+    summary.clock = lastSummary.clock;
+    summary.clock.pause(true);
     lastSummary = summary;
     finished = true;
     running = false;

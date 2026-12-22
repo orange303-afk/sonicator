@@ -7,6 +7,7 @@
  #include <filesystem>
 #endif
 #include "ui/MainComponent.h"
+#include "ui/ScanStatus.h"
 #include "ui/analysis/AnalysisCard.h"
 #include "ui/analysis/KeyBpmBlock.h"
 #include "ui/library/FileListPanel.h"
@@ -955,6 +956,8 @@ TEST_CASE("Full scan indexes and analyzes metadata while folder spectra stay opt
     REQUIRE(app.startFullScan(folder.getFullPathName()));
     CHECK(app.fullScanRunning());
     CHECK_FALSE(app.startFolderSpectra(folder.getFullPathName()));
+    auto* progressLabel = dynamic_cast<juce::Label*>(app.findChildWithID("importStatus"));
+    REQUIRE(progressLabel);
     REQUIRE(pumpUntil([&app] { return ! app.fullScanRunning(); }, 180000));
 
     auto* library = dynamic_cast<FileListPanel*>(findDescendantWithID(app, "library"));
@@ -972,16 +975,21 @@ TEST_CASE("Full scan indexes and analyzes metadata while folder spectra stay opt
     const auto revisionB = verify.smartRevision(b->id);
     REQUIRE(revisionA > 0);
     REQUIRE(revisionB > 0);
+    CHECK(progressLabel->getTooltip().contains("2 new"));
     REQUIRE(app.startFullScan(folder.getFullPathName()));
     REQUIRE(pumpUntil([&app] { return !app.fullScanRunning(); }, 180000));
     CHECK(verify.smartRevision(a->id) == revisionA);
     CHECK(verify.smartRevision(b->id) == revisionB);
 
+    CHECK(progressLabel->getTooltip().contains("2 reused"));
+    CHECK(progressLabel->getTooltip().contains("2 skipped"));
     t.wave("lib/b.wav", 550.0, 1, 55000);
     REQUIRE(app.startFullScan(folder.getFullPathName()));
     REQUIRE(pumpUntil([&app] { return !app.fullScanRunning(); }, 180000));
     CHECK(verify.smartRevision(a->id) == revisionA);
     CHECK(verify.smartRevision(b->id) == revisionB + 1);
+    CHECK(progressLabel->getTooltip().contains("1 changed"));
+    CHECK(progressLabel->getTooltip().contains("1 reused"));
     // The new metadata records the actual fingerprint of the changed source.
     const auto changed = verify.findByPath(folder.getChildFile("b.wav").getFullPathName());
     REQUIRE(changed);
@@ -1364,4 +1372,63 @@ TEST_CASE("Deleting from the file list keeps its scroll position", "[ui][delete-
             app.setVisible(false);
         }
     }
+}
+
+TEST_CASE("Scan clocks exclude pauses and estimate only measurable work", "[scan-status]")
+{
+    ProgressClock clock;
+    clock.start(100);
+    clock.nextPhase(1100);
+    clock.pause(true, 3100);
+    clock.pause(true, 4100);
+    CHECK(clock.elapsed(6000) == 3.0);
+    clock.pause(false, 7100);
+    CHECK(clock.phaseSeconds(8100) == 3.0);
+    CHECK(clock.elapsed(8100) == 4.0);
+    CHECK(scanstatus::duration(3672) == "1:01:12");
+    CHECK(scanstatus::timing(12, 4, 20, 100, false).contains("5.0 files/s   ETA 00:16"));
+    CHECK_FALSE(scanstatus::timing(12, 4, 20, 0, false).contains("ETA"));
+    CHECK_FALSE(scanstatus::timing(12, 4, 20, 100, true).contains("ETA"));
+    CHECK_FALSE(scanstatus::timing(12, 4, 100, 100, false).contains("ETA"));
+    CHECK_FALSE(scanstatus::timing(12, 0, 0, 100, false).contains("files/s"));
+}
+
+TEST_CASE("Progress shows pending work and retains the complete narrow footer tooltip", "[scan-status]")
+{
+    IndexingProgress p;
+    p.running = true;
+    CHECK(scanstatus::fraction(p) < 0);
+    p.stage = IndexingStage::Checking;
+    p.checked = 500;
+    p.total = 1000;
+    CHECK(scanstatus::fraction(p) == 0.5);
+    p.stage = IndexingStage::Analyzing;
+    p.processed = 925;
+    p.skipped = 900;
+    p.newFiles = 80;
+    p.changedFiles = 20;
+    CHECK(scanstatus::fraction(p) == 0.25);
+    SmartProgress s;
+    s.stage = SmartStage::Verifying;
+    s.verified = 600;
+    s.verificationTotal = 800;
+    CHECK(scanstatus::fraction(s) == 0.75);
+    s.stage = SmartStage::Extracting;
+    s.processed = 50;
+    s.reused = 900;
+    s.total = 1000;
+    CHECK(scanstatus::fraction(s) == 0.95);
+    juce::Label footer;
+    footer.setSize(300, 24);
+    scanstatus::show(footer, scanstatus::summary(p, s, false, true, "folder"));
+    CHECK(footer.getText().contains("Cancelled"));
+    CHECK(footer.getTooltip().contains("20 changed"));
+    CHECK(footer.getTooltip().contains("900 reused"));
+    scanstatus::Spectra spectra;
+    spectra.total = 100;
+    spectra.done = 50;
+    spectra.failed = 2;
+    spectra.skipped = 38;
+    CHECK(scanstatus::fraction(spectra) == 0.5);
+    CHECK(scanstatus::spectra(spectra).text().contains("10 built"));
 }

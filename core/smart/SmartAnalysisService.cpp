@@ -121,6 +121,7 @@ bool SmartAnalysisService::start()
     {
         std::lock_guard lock(stateMutex);
         state = {};
+        state.clock.start();
         state.running = true;
         state.stage = SmartStage::Scanning;
         state.message = "Finding missing and stale metadata";
@@ -128,6 +129,7 @@ bool SmartAnalysisService::start()
     if (! startThread())
     {
         std::lock_guard lock(stateMutex);
+        state.clock.pause(true);
         state.running = false;
         state.stage = SmartStage::Failed;
         state.message = "Cannot start smart analysis thread";
@@ -153,6 +155,7 @@ bool SmartAnalysisService::startSelected(const std::vector<int64_t>& sampleIds)
     {
         std::lock_guard lock(stateMutex);
         state = {};
+        state.clock.start();
         state.running = true;
         state.stage = SmartStage::Extracting;
         state.total = (int) visible.size();
@@ -161,6 +164,7 @@ bool SmartAnalysisService::startSelected(const std::vector<int64_t>& sampleIds)
     if (! startThread())
     {
         std::lock_guard lock(stateMutex);
+        state.clock.pause(true);
         state.running = false;
         state.stage = SmartStage::Failed;
         state.message = "Cannot start smart analysis thread";
@@ -184,6 +188,7 @@ bool SmartAnalysisService::startFolder(const juce::String& folder, FolderPolicy 
     {
         std::lock_guard lock(stateMutex);
         state = {};
+        state.clock.start();
         state.running = true;
         state.stage = SmartStage::Extracting;
         state.message = "Analyzing folder metadata";
@@ -191,6 +196,7 @@ bool SmartAnalysisService::startFolder(const juce::String& folder, FolderPolicy 
     if (! startThread())
     {
         std::lock_guard lock(stateMutex);
+        state.clock.pause(true);
         state.running = false;
         state.stage = SmartStage::Failed;
         state.message = "Cannot start smart analysis thread";
@@ -225,6 +231,7 @@ bool SmartAnalysisService::requestSample(int64_t sampleId)
     {
         std::lock_guard lock(stateMutex);
         state = {};
+        state.clock.start();
         state.running = true;
         state.stage = SmartStage::Extracting;
         state.total = (int)queue.size();
@@ -235,6 +242,7 @@ bool SmartAnalysisService::requestSample(int64_t sampleId)
         queue.clear();
         queued.clear();
         std::lock_guard lock(stateMutex);
+        state.clock.pause(true);
         state.running = false;
         state.stage = SmartStage::Failed;
         state.message = "Cannot start smart analysis thread";
@@ -253,7 +261,11 @@ void SmartAnalysisService::cancel()
 void SmartAnalysisService::setPaused(bool value)
 {
     { std::lock_guard lock(pauseMutex); paused = value; }
-    { std::lock_guard lock(stateMutex); state.paused = value; }
+    {
+        std::lock_guard lock(stateMutex);
+        state.paused = value;
+        if (state.running) state.clock.pause(value);
+    }
     pauseCondition.notify_all();
 }
 SmartProgress SmartAnalysisService::progress() const
@@ -911,7 +923,7 @@ void SmartAnalysisService::run()
             const auto ids = repo.idsInFolder(folderScope, false, true);
             {
                 std::lock_guard lock(stateMutex);
-                state.total = (int) ids.size();
+                state.total += (int) ids.size();
             }
             processBatch(ids, folderPolicy == FolderPolicy::Resume);
         }
@@ -920,34 +932,56 @@ void SmartAnalysisService::run()
             int staleBeforeVerify = 0;
             for (int pass = 0; pass < 2; ++pass)
             {
-                setStage(SmartStage::Scanning, "Finding missing and stale metadata");
-                int64_t lastId = 0;
-                for (;;)
+                // Collect only IDs in keyset pages (about 2.4 MB for 300k files).
+                // This gives each phase a real denominator without a second SQL
+                // scan. Audio extraction and publication remain bounded batches.
+                const auto worklist = [&](bool verify)
                 {
-                    if (checkpoint()) break;
-                    processQueued();
-                    const auto ids = repo.samplesNeedingSmartAnalysis(lastId, batchSize);
-                    if (ids.empty()) break;
+                    setStage(SmartStage::Scanning, verify ? "Finding metadata to verify"
+                                                        : "Finding missing and stale metadata");
+                    std::deque<std::vector<int64_t>> pages;
+                    int64_t lastId = 0;
+                    constexpr int pageSize = 1024;
+                    while (!checkpoint())
                     {
+                        auto ids = verify ? repo.samplesWithSmartResultAfterId(lastId, pageSize)
+                                          : repo.samplesNeedingSmartAnalysis(lastId, pageSize);
+                        if (ids.empty()) break;
+                        lastId = ids.back();
+                        pages.push_back(std::move(ids));
                         std::lock_guard lock(stateMutex);
-                        state.total += (int) ids.size();
+                        (verify ? state.verificationTotal : state.total) += (int) pages.back().size();
+                        if (pages.back().size() < pageSize) break;
                     }
-                    processBatch(ids, false);
-                    lastId = ids.back();
+                    std::lock_guard lock(stateMutex);
+                    state.clock.nextPhase();
+                    state.phaseBaseline = state.processed;
+                    state.current.clear();
+                    return pages;
+                };
+                auto pending = worklist(false);
+                setStage(SmartStage::Extracting, "Analyzing metadata");
+                while (!pending.empty() && !checkpoint())
+                {
+                    const auto& page = pending.front();
+                    for (size_t i = 0; i < page.size() && !checkpoint(); i += batchSize)
+                    {
+                        processQueued();
+                        const auto end = std::min(page.size(), i + batchSize);
+                        processBatch(std::vector<int64_t>(page.begin() + i, page.begin() + end), false);
+                    }
+                    pending.pop_front();
                 }
-                if (pass == 1) break;
+                if (pass == 1 || cancelled) break;
                 {
                     std::lock_guard lock(stateMutex);
                     staleBeforeVerify = state.stale;
                 }
+                auto verification = worklist(true);
                 setStage(SmartStage::Verifying, "Checking stored metadata against the files");
-                lastId = 0;
-                for (;;)
+                while (!verification.empty() && !checkpoint())
                 {
-                    if (checkpoint()) break;
-                    const auto ids = repo.samplesWithSmartResultAfterId(lastId, batchSize);
-                    if (ids.empty()) break;
-                    for (auto id : ids)
+                    for (auto id : verification.front())
                     {
                         if (cancelled || checkpoint()) break;
                         try { verifySample(id); }
@@ -959,7 +993,7 @@ void SmartAnalysisService::run()
                         std::lock_guard lock(stateMutex);
                         ++state.verified;
                     }
-                    lastId = ids.back();
+                    verification.pop_front();
                 }
                 {
                     std::lock_guard lock(stateMutex);
@@ -989,7 +1023,9 @@ void SmartAnalysisService::run()
     queue.clear();
     queued.clear();
     std::lock_guard lock(stateMutex);
+    state.clock.pause(true);
     state.running = false;
+    state.paused = false;
     state.current.clear();
     if (cancelled)
     {

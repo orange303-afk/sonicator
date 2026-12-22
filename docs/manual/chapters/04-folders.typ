@@ -34,8 +34,16 @@ decode them, so they are neither catalogued nor turned into error rows.
 
 #section("The first scan and its controls")
 
-A scan reads each file's header, hashes its bytes and measures it. The toolbar shows the current
-path and a counter. While a job runs:
+A scan reads each file's header, hashes its bytes and measures it. The status bar shows files
+and folders found during discovery. Once the amount of work is known, the bar tracks the current
+stage. Elapsed time excludes pauses. Speed is in files per second. ETA estimates the time left
+in this stage after enough files have finished. Long files may change the estimate.
+
+Hover over the status for the current file and full counts. The summary distinguishes new and
+changed files, skipped indexing work, analyzed and reused metadata, and errors. Spectral analysis
+shows newly built and cached spectrograms separately.
+
+While a job runs:
 
 - *Pause* stops between files and keeps the position.
 - *Resume* continues from the same point.

@@ -954,7 +954,10 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
                         return;
                     }
                     if (safe->indexer->startSubtree(folderPath))
+                    {
+                        safe->wasRunning = true;
                         safe->status.setText("Scanning " + folderPath, juce::dontSendNotification);
+                    }
                     else
                         safe->status.setText("Scan could not start.", juce::dontSendNotification);
                 }
@@ -971,8 +974,11 @@ void MainComponent::showFolderContextMenu(const juce::String& path, bool allSamp
                         return;
                     }
                     if (safe->smart->startFolder(folderPath))
+                    {
+                        safe->smartWasRunning = true;
                         safe->status.setText("Analyzing metadata for " + juce::String(catalogued)
                             + " catalogued file(s)", juce::dontSendNotification);
+                    }
                     else
                         safe->status.setText("Smart analysis could not start.", juce::dontSendNotification);
                 }
@@ -1710,8 +1716,11 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                             + " sample(s) for smart analysis", juce::dontSendNotification);
                     }
                     else if (safe->smart->startSelected(selectedIds))
+                    {
+                        safe->smartWasRunning = true;
                         safe->status.setText("Analyzing " + juce::String(selectedIds.size())
                             + " selected sample(s)", juce::dontSendNotification);
+                    }
                     else
                         safe->status.setText("Smart analysis could not start", juce::dontSendNotification);
                 }
