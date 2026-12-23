@@ -1,4 +1,5 @@
 #include "CatalogDbInternal.h"
+#include "CatalogVerification.h"
 #include "core/audio/StereoPair.h"
 #include "core/smart/GenreContextExtractor.h"
 #include "core/smart/KeyNames.h"
@@ -6,8 +7,52 @@
 #include "core/smart/SmartResolver.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <set>
 #include <stdexcept>
+
+namespace sonicator {
+
+void verifyCatalogCopy(Database& source, Database& copy)
+{
+    auto* original = detail::DatabaseAccess::handle(source);
+    auto* destination = detail::DatabaseAccess::handle(copy);
+    if (sqlite3_txn_state(original, "main") != SQLITE_TXN_WRITE
+        || sqlite3_txn_state(destination, "main") != SQLITE_TXN_WRITE)
+        throw std::runtime_error("Catalog verification requires both writer reservations.");
+
+    // Read through the pager so committed WAL pages participate. Compare in page order
+    // with bounded memory even when the catalog contains large analysis vectors.
+    constexpr auto sql = "SELECT pgno, data FROM sqlite_dbpage('main') ORDER BY pgno";
+    detail::Statement before(original, sql), after(destination, sql);
+    int64_t page = 0;
+    while (before.step())
+    {
+        ++page;
+        if (!after.step() || before.integer(0) != page || after.integer(0) != page
+            || before.bytes(1) < 512 || before.bytes(1) != after.bytes(1))
+            throw std::runtime_error("Catalog copy has missing or incomplete pages.");
+        const auto* a = static_cast<const unsigned char*>(before.blob(1));
+        const auto* b = static_cast<const unsigned char*>(after.blob(1));
+        const auto size = (size_t) before.bytes(1);
+        // SQLite backup updates the change counter, schema cookie, version-valid-for
+        // counter and writer version. All other header bytes and all payloads must match.
+        const bool same = a && b && (page == 1
+            ? std::memcmp(a, b, 24) == 0 && std::memcmp(a + 28, b + 28, 12) == 0
+                && std::memcmp(a + 44, b + 44, 48) == 0 && std::memcmp(a + 100, b + 100, size - 100) == 0
+            : std::memcmp(a, b, size) == 0);
+        if (!same)
+            throw std::runtime_error("Catalog copy differs on page " + std::to_string(page));
+    }
+    if (page == 0 || after.step())
+        throw std::runtime_error("Catalog copy has an unexpected page count.");
+
+    detail::Statement check(destination, "PRAGMA main.integrity_check");
+    if (!check.step() || check.text(0) != "ok" || check.step())
+        throw std::runtime_error("Catalog copy failed SQLite integrity_check.");
+}
+
+} // namespace sonicator
 
 namespace sonicator::detail {
 
@@ -693,10 +738,11 @@ void backupDatabase(sqlite3* source, const juce::File& destination)
         if (rc == SQLITE_OK) continue;
         break;
     }
+    const bool complete = rc == SQLITE_DONE && sqlite3_backup_remaining(backup) == 0;
     const int finishResult = sqlite3_backup_finish(backup);
     const juce::String error(sqlite3_errmsg(out));
     sqlite3_close(out);
-    if (rc != SQLITE_DONE || finishResult != SQLITE_OK)
+    if (!complete || finishResult != SQLITE_OK)
     {
         destination.deleteFile();
         throw std::runtime_error("Database backup failed: " + error.toStdString());

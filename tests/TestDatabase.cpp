@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "core/database/CatalogSchema.h"
+#include "core/database/CatalogVerification.h"
 #include "core/smart/NameHeuristics.h"
 #include "core/database/SampleRepository.h"
 #include "TestHelpers.h"
@@ -293,6 +294,46 @@ TEST_CASE("User backup is a consistent copy and refuses unsafe destinations", "[
     REQUIRE_THROWS(repo.backupTo(file));
     REQUIRE_THROWS(repo.backupTo(backup));
 }
+TEST_CASE("Catalog relocation compares every page including committed WAL data", "[database][backup][move]")
+{
+    TestDirectory t;
+    const auto source = t.dir.getChildFile("source.sqlite");
+    const auto target = t.dir.getChildFile("snapshot.sqlite");
+    Database db(source);
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto id = repo.upsert(sample("/backup/sample.wav", "sample.wav"));
+    const auto tag = repo.createTag("Keep", 0xff112233);
+    repo.setSampleTag(id, tag, true);
+    Database guard(source, Database::AccessMode::moveGuard);
+    repo.backupTo(target);
+    auto verify = [&]
+    {
+        Database copy(target, Database::AccessMode::moveGuard);
+        verifyCatalogCopy(guard, copy);
+    };
+    REQUIRE_NOTHROW(verify());
+    SECTION("A structurally valid copy missing a tag must fail")
+    {
+        {
+            Database copy(target);
+            SampleRepository(copy).setSampleTag(id, tag, false);
+        }
+        REQUIRE(SampleRepository::isCatalog(target));
+        REQUIRE_THROWS(verify());
+    }
+    SECTION("A truncated file must fail")
+    {
+        juce::MemoryBlock bytes;
+        REQUIRE(target.loadFileAsData(bytes));
+        REQUIRE(bytes.getSize() > 4096);
+        REQUIRE(target.replaceWithData(bytes.getData(), bytes.getSize() - 4096));
+        REQUIRE_THROWS(verify());
+    }
+    CHECK(repo.tagsForSample(id).size() == 1);
+    CHECK(repo.count() == 1);
+}
+
 TEST_CASE("Catalog detection rejects unrelated SQLite files", "[database][backup]")
 {
     TestDirectory t;

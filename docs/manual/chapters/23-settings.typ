@@ -33,8 +33,10 @@ are hidden.
 
 The *Library* block shows the current database path and four actions:
 
-- *Move catalog…* copies a consistent snapshot to a new location and switches to it. The previous file
-  is left in place, not deleted, so you can go back.
+- *Move catalog…* opens a folder picker. Choose a folder to transfer the database under its current
+  name. Sonicator compares every database page and checks SQLite integrity before switching.
+  It confirms the saved location before removing the old file. Large catalogs can take a while.
+  Choose another folder if the name is taken. Close other catalog users before moving.
 - *Open catalog…* opens an existing SONICATOR catalog. A file that is not a catalog is refused with a
   message.
 - *Relocate folders…* maps old roots to new ones after the samples moved. Each old root is paired with

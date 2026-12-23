@@ -10,17 +10,18 @@ and `services/contribute-worker/README.md`. Pre-upgrade markers without a versio
 | File | Location | Contents |
 |---|---|---|
 | Log | macOS `~/Library/Logs/Sonicator/sonicator.log`, Windows `%APPDATA%\Sonicator\logs\sonicator.log` | One line per event with a timestamp. Rotated at 2 MB into `sonicator.1.log`, so the folder holds at most two files. |
-| Crash marker | `crash.txt` next to the log | Signal number, time and stack backtrace, written by the crash handler. |
+| Crash marker | `crash.txt` next to the log | Signal or exception code and version. macOS records an instruction offset when available. Other platforms include the time and backtrace. |
 
 The log starts and stops with the application (`app/Main.cpp`): `diagnostics::install()` before any
 window is created, `uninstall()` during shutdown. The background logger is a `juce::Logger` subclass
 that appends under a mutex, so lines from the indexer, the smart worker and the message thread never
 interleave.
 
-The crash handler runs inside a dying process. It writes one small file and nothing else: no logger
-call, because taking the log mutex after a crash could deadlock. JUCE passes the signal number and
-terminates the process with `SIGKILL` after the handler returns, so the marker is the only chance to
-record anything.
+The macOS standalone resolves the marker path and executable base at startup. The signal handler
+uses a fixed buffer and POSIX file operations, then restores the default disposition and raises the
+original signal for the system crash reporter. It avoids Foundation, heap allocation, stack unwinding
+and the logger in the signal context. The detailed thread stacks belong to the macOS crash report.
+Other platforms use the JUCE crash handler.
 
 ## Recovering after an interrupted session
 
@@ -46,7 +47,7 @@ already selected:
 
 Every report body starts with the environment (version, operating system, architecture and the catalog
 placeholder), then the tail of the log (60 lines, at most 6 000 characters) and, when a crash marker is
-present, the previous session's backtrace. The body is capped at 7 000 characters so the URL stays
+present, the previous session's crash marker. The body is capped at 7 000 characters so the URL stays
 usable; when the cap is hit, the report says where the full log file is.
 
 Templates are markdown, not issue forms, for one reason: only markdown templates accept a prefilled

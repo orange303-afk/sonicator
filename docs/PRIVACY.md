@@ -28,7 +28,7 @@ reviewed excerpt in the browser request. Dismissing the dialog sends nothing.
 
 Settings → Report opens a prefilled issue in your browser. You read it, edit it and press Submit
 yourself; the application never posts it. The body holds the version, the OS, the last 60 lines of
-the log and, if the previous session crashed, its backtrace. Your home folder becomes `~`, the
+the log and, if available, the previous crash marker (including a backtrace on Windows and Linux). Your home folder becomes `~`, the
 catalog path becomes `<catalog>` and your account name becomes `<user>`. File names inside the
 catalog stay, because a report without the failing file is usually useless. Details:
 `docs/DIAGNOSTICS.md`.

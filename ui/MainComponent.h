@@ -138,7 +138,7 @@ public:
     // Registered roots that do not exist on this computer.
     juce::StringArray missingRoots() const;
     void showRelocateDialog();
-    // Copies (moveCurrent) or opens an existing catalog and switches every repository to it.
+    // Moves (moveCurrent) or opens an existing catalog and switches every repository to it.
     bool switchCatalog(const juce::File& target, bool moveCurrent, juce::String& error);
     // Applies a whole-catalog search immediately (typing uses a 250 ms debounce instead).
     void searchLibrary(const juce::String&);

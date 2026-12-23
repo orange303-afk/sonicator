@@ -168,7 +168,7 @@ browser and play it from MIDI in *Oneshot*, *Loop*, *Slice* or *Instrument* mode
 Use the waveform to adjust start and end points, the loop range or individual slices. *Mod* opens
 the modulation matrix, and *LFO* opens the two LFOs and sample-and-hold controls. Right-drag a
 waveform range or slices to place the resulting audio in the DAW. See the
-#link("https://github.com/orange303-afk/sonicator/blob/v0.8.2/docs/PLAY.md")[SONICATOR Play guide]
+#link("https://github.com/orange303-afk/sonicator/blob/v0.8.3/docs/PLAY.md")[SONICATOR Play guide]
 for the controls and supported instruments.
 
 With Play installed and scanned by REAPER, *Load to SONICATOR Play* in a ReaSonicator row menu

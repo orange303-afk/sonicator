@@ -2,6 +2,13 @@
 #include "core/Version.h"
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_MAC
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <mach-o/dyld.h>
+ #include <signal.h>
+ #include <sys/ucontext.h>
+ #include <unistd.h>
 #endif
 #include <atomic>
 #include <mutex>
@@ -87,6 +94,80 @@ private:
     int keepCount;
 };
 
+#if JUCE_MAC
+// Resolve the marker and executable base while the allocator and Foundation are available.
+// A signal can interrupt either of them, including on the CoreAudio thread.
+char markerPath[PATH_MAX] {};
+uintptr_t imageBase = 0;
+std::atomic_flag writingMarker = ATOMIC_FLAG_INIT;
+
+void macCrashHandler(int number, siginfo_t*, void* context) noexcept
+{
+    if (!writingMarker.test_and_set(std::memory_order_relaxed))
+    {
+        char message[192];
+        size_t used = 0;
+        const auto append = [&](const char* text)
+        {
+            while (*text && used < sizeof(message)) message[used++] = *text++;
+        };
+        const auto decimal = [&](uintptr_t value)
+        {
+            char digits[24];
+            size_t n = 0;
+            do
+            {
+                digits[n++] = (char) ('0' + value % 10);
+                value /= 10;
+            } while (value);
+            while (n && used < sizeof(message)) message[used++] = digits[--n];
+        };
+        append("signal ");
+        decimal((uintptr_t) number);
+        append("\nversion " SONICATOR_VERSION "\nat native macOS fault\n");
+        const auto* state = static_cast<const ucontext_t*>(context);
+        if (state && state->uc_mcontext)
+        {
+           #if defined(__aarch64__)
+            const auto pc = (uintptr_t) __darwin_arm_thread_state64_get_pc(state->uc_mcontext->__ss);
+           #else
+            const auto pc = (uintptr_t) state->uc_mcontext->__ss.__rip;
+           #endif
+            if (pc >= imageBase)
+            {
+                append("offset ");
+                decimal(pc - imageBase);
+                append("\n");
+            }
+        }
+        const int fd = ::open(markerPath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (fd >= 0)
+        {
+            (void) ::write(fd, message, used);
+            ::close(fd);
+        }
+    }
+    // Deliver the original signal with its default disposition for macOS crash reporting.
+    ::signal(number, SIG_DFL);
+    ::raise(number);
+}
+
+void installMacCrashHandler()
+{
+    const auto marker = defaultCrashMarker();
+    if (!marker.getParentDirectory().createDirectory()) return;
+    const auto path = marker.getFullPathName();
+    if (path.getNumBytesAsUTF8() >= sizeof(markerPath)) return;
+    path.copyToUTF8(markerPath, sizeof(markerPath));
+    imageBase = reinterpret_cast<uintptr_t>(_dyld_get_image_header(0));
+    struct sigaction action {};
+    action.sa_sigaction = macCrashHandler;
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    for (const int number : { SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGABRT, SIGSYS })
+        ::sigaction(number, &action, nullptr);
+}
+#else
 /** Runs inside a dying process: no locks, no logging, only a small marker file. JUCE terminates the
     process after this returns, so the file just has to reach the filesystem. */
 void crashHandler (void* context)
@@ -116,6 +197,7 @@ void crashHandler (void* context)
     }
     catch (...) {}
 }
+#endif
 } // namespace
 
 juce::File defaultLogFile()
@@ -211,7 +293,11 @@ void install()
     auto& logger = installedLogger();
     logger = std::make_unique<RotatingFileLogger> (defaultLogFile(), logLimitBytes, logKeepCount);
     juce::Logger::setCurrentLogger (logger.get());
+   #if JUCE_MAC
+    installMacCrashHandler();
+   #else
     juce::SystemStats::setApplicationCrashHandler (crashHandler);
+   #endif
 }
 
 void uninstall()

@@ -1,4 +1,5 @@
 #include "MainComponentInternal.h"
+#include "core/database/CatalogVerification.h"
 
 namespace sonicator {
 using namespace ui_detail;
@@ -817,9 +818,8 @@ void MainComponent::showSettings()
                 if (safePanel != nullptr)
                 {
                     safePanel->setDatabaseFile(dbPath);
-                    safePanel->setDatabaseStatus(moveCurrent
-                        ? "Catalog copied and switched. The previous file was kept."
-                        : "Catalog opened.",false);
+                    safePanel->setDatabaseStatus(error.isNotEmpty() ? error
+                        : moveCurrent ? "Catalog moved." : "Catalog opened.", error.isNotEmpty());
                 }
                 if (! moveCurrent && ! missingRoots().isEmpty() && settingsDialog != nullptr)
                     settingsDialog->exitModalState(0);
@@ -868,9 +868,11 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         error = "Stop indexing before switching catalogs.";
         return false;
     }
-    if (isSplitRunning())
+    if (isSplitRunning() || isExtractRunning() || isNormalizeRunning() || isBatchRunning()
+        || (smart && smart->progress().running) || (tagging && tagging->progress().running)
+        || (autoTag && autoTag->progress().running))
     {
-        error = "Wait for Split to finish before switching catalogs.";
+        error = "Wait for the running job to finish before switching catalogs.";
         return false;
     }
     if (target.getFullPathName().isEmpty())
@@ -883,9 +885,26 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         error = "This catalog is already open.";
         return false;
     }
-    if (moveCurrent && target.existsAsFile())
+    const auto hasSidecars = [](const juce::File& file)
     {
-        error = "Choose a new file for the catalog copy.";
+        for (const auto* suffix : { "-wal", "-shm", "-journal" })
+        {
+            const auto sidecar = file.getSiblingFile(file.getFileName() + suffix);
+            if (sidecar.exists() || sidecar.isSymbolicLink()) return true;
+        }
+        return false;
+    };
+    const auto hasPendingJournal = [&target]
+    {
+        const auto journal = target.getSiblingFile(target.getFileName() + ".pending-deletions.json");
+        if (journal.isSymbolicLink()) return true;
+        if (!journal.exists()) return false;
+        const auto groups = juce::JSON::parse(journal.loadFileAsString());
+        return !groups.isArray() || !groups.getArray()->isEmpty();
+    };
+    if (moveCurrent && (target.exists() || target.isSymbolicLink() || hasSidecars(target) || hasPendingJournal()))
+    {
+        error = "A catalog or its journal already exists there. Choose another folder.";
         return false;
     }
     if (! moveCurrent && ! SampleRepository::isCatalog(target))
@@ -898,31 +917,49 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         error = "Undo the pending file deletions or close Sonicator before moving this catalog.";
         return false;
     }
-    if (moveCurrent)
+    const bool transfer = moveCurrent && writeRepo != nullptr;
+    if (moveCurrent && !transfer && dbPath.exists())
     {
-        try { writeRepo->backupTo(target); }
-        catch (const std::exception& e)
-        {
-            error = "Cannot copy the catalog: " + juce::String::fromUTF8(e.what());
-            return false;
-        }
+        error = "Cannot move an unreadable catalog.";
+        return false;
+    }
+    // SQLite can checkpoint the WAL on close, changing size and time. Compare the
+    // stable volume and file ID portion of the stamp across that close.
+    const auto catalogIdentity = [](const juce::File& file)
+    {
+        return files::deletionStamp(file, false).upToFirstOccurrenceOf("/", false, false);
+    };
+    const auto sourceId = catalogIdentity(dbPath);
+    if (transfer && (sourceId.isEmpty() || !diskDeletionLock))
+    {
+        error = "Cannot verify the current catalog or another window is using it.";
+        return false;
     }
     std::unique_ptr<Database> newWriteDb, newReadDb;
     std::unique_ptr<SampleRepository> newWriteRepo, newReadRepo;
-    try
+    const auto openTarget = [&]
     {
-        newWriteDb = std::make_unique<Database>(target);
+        const auto mode = moveCurrent ? Database::AccessMode::existing : Database::AccessMode::createOrOpen;
+        newWriteDb = std::make_unique<Database>(target, mode);
         newWriteRepo = std::make_unique<SampleRepository>(*newWriteDb);
-        newWriteRepo->createTables();
-        purgeUnsupportedRows(*newWriteRepo);
-        newReadDb = std::make_unique<Database>(target);
+        if (moveCurrent)
+            newWriteRepo->requireCompatibleSchema();
+        else
+        {
+            newWriteRepo->createTables();
+            purgeUnsupportedRows(*newWriteRepo);
+        }
+        newReadDb = std::make_unique<Database>(target, mode);
         newReadRepo = std::make_unique<SampleRepository>(*newReadDb);
-    }
-    catch (const std::exception& e)
+    };
+    if (!moveCurrent)
     {
-        error = "Cannot open the catalog: " + juce::String::fromUTF8(e.what());
-        if (moveCurrent) error += " The copy was kept at " + target.getFullPathName();
-        return false;
+        try { openTarget(); }
+        catch (const std::exception& e)
+        {
+            error = "Cannot open the catalog: " + juce::String::fromUTF8(e.what());
+            return false;
+        }
     }
     if (issuesDialog) { issuesDialog->exitModalState(0); issuesDialog = nullptr; }
     spectralAnalysis.reset();
@@ -961,6 +998,11 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
         feedbackStop = false;
         feedbackReloadPending = true;
     }
+    cancelFeatureV2 = true;
+    if (featureV2Worker && featureV2Worker->joinable()) featureV2Worker->join();
+    featureV2Worker.reset();
+    cancelSymlinkFlags = true;
+    if (symlinkFlagWork.valid()) symlinkFlagWork.wait();
     cancelCreatedDates = true;
     if (createdDateWork.valid()) createdDateWork.wait();
     cancelSearchIndex = true;
@@ -977,10 +1019,77 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     filter.similarOrdered = false;
     filter.idOrder.clear();
     similarChip.setVisible(false);
-    writeRepo.reset(); writeDb.reset(); readRepo.reset(); readDb.reset();
-    writeDb = std::move(newWriteDb); writeRepo = std::move(newWriteRepo);
-    readDb = std::move(newReadDb); readRepo = std::move(newReadRepo);
-    session.attachCatalog(*readRepo, target);
+    // Take the snapshot after all local writers have stopped. Keep other SQLite writers
+    // out until the new catalog is open and its path has been committed to settings.
+    const auto previous = dbPath;
+    const auto savedPath = target == defaultDatabaseFile() ? juce::String() : target.getFullPathName();
+    const auto pathWasSaved = [&]
+    {
+        const auto json = juce::JSON::parse(settingsStore.file().loadFileAsString());
+        return json.hasProperty("database") && json["database"].isString()
+            && json["database"].toString() == savedPath;
+    };
+    juce::String publishedId;
+    std::unique_ptr<Database> guard, destinationGuard;
+    if (moveCurrent)
+    {
+        bool settingsWritten = false;
+        try
+        {
+            juce::TemporaryFile staging(target);
+            if (transfer)
+            {
+                guard = std::make_unique<Database>(previous, Database::AccessMode::moveGuard);
+                writeRepo->backupTo(staging.getFile());
+            }
+            else
+            {
+                Database empty(staging.getFile());
+                SampleRepository(empty).createTables();
+            }
+            const auto stagedId = catalogIdentity(staging.getFile());
+            if (stagedId.isEmpty() || !SampleRepository::isCatalog(staging.getFile())
+                || hasSidecars(target) || !files::renameWithoutReplacing(staging.getFile(), target))
+                throw std::runtime_error("Cannot create the catalog in this folder.");
+            publishedId = stagedId;
+            destinationGuard = std::make_unique<Database>(target, Database::AccessMode::moveGuard);
+            if (transfer) verifyCatalogCopy(*guard, *destinationGuard);
+            openTarget();
+            LibraryQueryRequest probe;
+            probe.pageSize = 1;
+            const auto result = executeLibraryQuery(*newReadRepo, probe);
+            if (result.error.isNotEmpty())
+                throw std::runtime_error("Cannot read the new catalog: " + result.error.toStdString());
+            if (hasPendingJournal() || catalogIdentity(target) != publishedId || catalogIdentity(previous) != sourceId)
+                throw std::runtime_error("The catalog changed during verification.");
+            settingsStore.update([&](AppSettings& saved) { saved.databasePath = savedPath; });
+            settingsWritten = true;
+            if (!pathWasSaved())
+                throw std::runtime_error("Cannot confirm the saved catalog location.");
+        }
+        catch (const std::exception& e)
+        {
+            destinationGuard.reset();
+            guard.reset();
+            error = "Cannot move the catalog: " + juce::String::fromUTF8(e.what());
+            newReadRepo.reset(); newWriteRepo.reset();
+            newReadDb.reset(); newWriteDb.reset();
+            // An unconfirmed settings write may already point to the new file.
+            // Keep both copies in that case and continue using the original in memory.
+            if (publishedId.isNotEmpty() && (settingsWritten || hasSidecars(target)
+                || catalogIdentity(target) != publishedId
+                || !target.deleteFile()))
+                error += " A copy remains at " + target.getFullPathName();
+            if (!readRepo || !writeRepo) return false;
+        }
+    }
+    if (error.isEmpty())
+    {
+        writeRepo.reset(); readRepo.reset();
+        writeDb = std::move(newWriteDb); writeRepo = std::move(newWriteRepo);
+        readDb = std::move(newReadDb); readRepo = std::move(newReadRepo);
+    }
+    session.attachCatalog(*readRepo, error.isEmpty() ? target : previous);
     AcousticClassifierService::getSharedAdaptiveClassifier().loadFromRepository(*readRepo);
     loadShippedGlobalPrototypes();
     {
@@ -1006,13 +1115,25 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     taggingWasRunning = false;
     autoTagPreparing = false;
     autoTagWasRunning = false;
-    const auto previous = dbPath;
+    if (error.isNotEmpty())
+    {
+        requestFolderTreeRefresh();
+        reloadLibrary();
+        startContribution();
+        return false;
+    }
     pendingDeletions.clear();
     diskDeletionLock.reset();
     dbPath = target;
     if (!embeddedUi) loadDiskDeletions();
-    const auto isDefault = dbPath.getFullPathName() == defaultDatabaseFile().getFullPathName();
-    appSettings.databasePath = isDefault ? juce::String() : dbPath.getFullPathName();
+    appSettings.databasePath = savedPath;
+    if (catalogOpenError.isNotEmpty())
+    {
+        catalogOpenError.clear();
+        registerBackgroundJobs();
+        for (auto* button : { &addFolder, &rescan, &reanalyze, &newFiles, &smartButton })
+            button->setEnabled(!embeddedUi);
+    }
     selectedFolder.clear(); selectedSampleId = 0; pageOffset = 0;
     sessionSamplePath.clear(); markSessionStateDirty();
     favorites.clearSelection();
@@ -1026,21 +1147,38 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     search.clear(); pendingSearch.clear();
     showAnalysisPlaceholder();
     selectedTags.setTags({});
-    writeRepo->refreshDuplicates();
+    if (!transfer)
+    {
+        destinationGuard.reset();
+        writeRepo->refreshDuplicates();
+    }
     requestFolderTreeRefresh();
     refreshFavorites();
     reloadLibrary();
+    // Only retire the source once the session, services, library and saved path use the copy.
+    // Keep the reservation until the last possible moment. SQLite closes its WAL on release.
+    if (transfer)
+    {
+        const bool switched = diskDeletionLock && pendingDeletions.empty() && pathWasSaved()
+            && catalogIdentity(dbPath) == publishedId
+            && SampleRepository::isCatalog(dbPath);
+        guard.reset();
+        if (!switched || hasSidecars(previous) || !previous.existsAsFile()
+            || catalogIdentity(previous) != sourceId || !previous.deleteFile())
+            error = "Previous catalog retained at " + previous.getFullPathName();
+    }
+    destinationGuard.reset();
     if (filter.ignoreSymlinks && readRepo != nullptr && ! readRepo->symlinkFlagsComplete())
         startSymlinkFlagRefresh();
     juce::String message = "Catalog: " + dbPath.getFullPathName();
-    if (moveCurrent) message += "  |  previous catalog kept at " + previous.getFullPathName();
-    try
+    if (error.isNotEmpty()) message += "  |  " + error;
+    if (!moveCurrent)
     {
-        settingsStore.update([this](AppSettings& saved) { saved.databasePath = appSettings.databasePath; });
-    }
-    catch (const std::exception& e)
-    {
-        message += "  |  settings were not saved: " + juce::String::fromUTF8(e.what());
+        try { settingsStore.update([this](AppSettings& saved) { saved.databasePath = appSettings.databasePath; }); }
+        catch (const std::exception& e)
+        {
+            message += "  |  settings were not saved: " + juce::String::fromUTF8(e.what());
+        }
     }
     status.setText(message,juce::dontSendNotification);
     if (! moveCurrent && ! missingRoots().isEmpty())

@@ -97,6 +97,22 @@ TEST_CASE("Unknown basc version is reported, never guessed", "[smart][aiff]")
     REQUIRE(bpm != nullptr);
     REQUIRE(bpm->status == CandidateStatus::Unsupported);
 }
+TEST_CASE("Apple Loops skips invalid category bytes and ignores binary tails", "[smart][aiff]")
+{
+    TestDirectory t;
+    Big body, cate;
+    cate.u32be(1);
+    cate.v.insert(cate.v.end(), { 0x80, 0x80, 0, 0xf0, 0x9f, 0 });
+    cate.ascii("  Drums  ");
+    cate.v.insert(cate.v.end(), { 0, 0x80, 0xff, 0xe2 });
+    chunk(body, "cate", cate);
+    const auto result = extractAiffMetadata(writeAiff(t, "binary-cate.aif", body));
+    REQUIRE(result.error.isEmpty());
+    const auto* type = findCandidate(result, SmartField::Type, "aiff_cate");
+    REQUIRE(type != nullptr);
+    CHECK(type->textValue == "percussion");
+}
+
 TEST_CASE("Truncated AIFF chunk stops safely", "[smart][aiff]")
 {
     TestDirectory t;

@@ -17,8 +17,6 @@
 
 namespace sonicator::files
 {
-namespace
-{
 bool renameWithoutReplacing(const juce::File& from, const juce::File& to)
 {
    #if JUCE_WINDOWS
@@ -32,7 +30,6 @@ bool renameWithoutReplacing(const juce::File& from, const juce::File& to)
     return false;
    #endif
 }
-} // namespace
 
 namespace
 {

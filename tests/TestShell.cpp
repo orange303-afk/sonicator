@@ -372,7 +372,73 @@ TEST_CASE("Backup database lives in Settings and writes a consistent copy", "[ui
     REQUIRE_FALSE(copies[0].isDirectory());
     modal->exitModalState(0);
 }
-TEST_CASE("Settings switch to an existing catalog or copy the current one", "[ui][settings][database]")
+TEST_CASE("Choosing a writable catalog folder recovers from a missing database", "[ui][settings][database]")
+{
+    TestDirectory t;
+    const auto blocked = t.dir.getChildFile("blocked");
+    REQUIRE(blocked.replaceWithText("not a directory"));
+    const auto settings = t.dir.getChildFile("settings.json");
+    MainComponent app(blocked.getChildFile("catalog.sqlite"), false, {}, settings);
+    REQUIRE(app.catalogError().isNotEmpty());
+    const auto target = t.dir.getChildFile("catalog.sqlite");
+    juce::String error;
+    REQUIRE(app.switchCatalog(target, true, error));
+    CHECK(app.catalogError().isEmpty());
+    CHECK(SampleRepository::isCatalog(target));
+    CHECK(SettingsStore(settings).load().databasePath == target.getFullPathName());
+    CHECK(blocked.loadFileAsString() == "not a directory");
+}
+
+TEST_CASE("A failed integrity check leaves the original catalog selected", "[ui][settings][database][move]")
+{
+    TestDirectory t;
+    const auto source = t.dir.getChildFile("source.sqlite");
+    const auto target = t.dir.getChildFile("destination.sqlite");
+    const auto settings = t.dir.getChildFile("settings.json");
+    AppSettings initial;
+    initial.databasePath = source.getFullPathName();
+    SettingsStore(settings).save(initial);
+    MainComponent app(source, false, initial, settings);
+    // A copy of damaged data can match the original byte for byte.
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open(source.getFullPathName().toRawUTF8(), &db) == SQLITE_OK);
+    const auto rc = sqlite3_exec(db, "CREATE TABLE verification_probe(n INTEGER CHECK(n > 0));"
+        "PRAGMA ignore_check_constraints=ON; INSERT INTO verification_probe VALUES(-1);",
+        nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    REQUIRE(rc == SQLITE_OK);
+    juce::String error;
+    REQUIRE_FALSE(app.switchCatalog(target, true, error));
+    CHECK(error.contains("integrity_check"));
+    CHECK(SettingsStore(settings).load().databasePath == source.getFullPathName());
+    CHECK(SampleRepository::isCatalog(source));
+    CHECK_FALSE(target.exists());
+    CHECK(app.backupCatalog().existsAsFile());
+}
+
+TEST_CASE("A failed settings save keeps the live catalog and permits a retry", "[ui][settings][database]")
+{
+    TestDirectory t;
+    const auto source = t.dir.getChildFile("catalog.sqlite");
+    const auto settingsFolder = t.dir.getChildFile("settings");
+    const auto settings = settingsFolder.getChildFile("preferences.json");
+    const auto folder = t.dir.getChildFile("destination");
+    REQUIRE(folder.createDirectory().wasOk());
+    const auto target = folder.getChildFile("catalog.sqlite");
+    REQUIRE(settingsFolder.replaceWithText("blocks directory creation"));
+    MainComponent app(source, false, {}, settings);
+    juce::String error;
+    REQUIRE_FALSE(app.switchCatalog(target, true, error));
+    CHECK(error.isNotEmpty());
+    CHECK(SampleRepository::isCatalog(source));
+    CHECK_FALSE(target.exists());
+    REQUIRE(settingsFolder.deleteFile());
+    REQUIRE(app.switchCatalog(target, true, error));
+    CHECK_FALSE(source.exists());
+    CHECK(SettingsStore(settings).load().databasePath == target.getFullPathName());
+}
+
+TEST_CASE("Settings switch to an existing catalog or move the current one", "[ui][settings][database]")
 {
     TestDirectory t;
     auto a = t.wave("a.wav");
@@ -398,10 +464,33 @@ TEST_CASE("Settings switch to an existing catalog or copy the current one", "[ui
     REQUIRE(library->getNumRows() == 2);
     REQUIRE(SettingsStore(settingsFile).load().databasePath == dbB.getFullPathName());
 
-    auto moved = t.dir.getChildFile("moved.sqlite");
+    const auto folder = t.dir.getChildFile("New catalog folder");
+    REQUIRE(folder.createDirectory().wasOk());
+    const auto moved = folder.getChildFile(dbB.getFileName());
+    REQUIRE(moved.replaceWithText("existing"));
+    REQUIRE_FALSE(app.switchCatalog(moved,true,error));
+    REQUIRE(moved.loadFileAsString() == "existing");
+    REQUIRE(dbB.existsAsFile());
+    REQUIRE(moved.deleteFile());
+    const auto sidecar = moved.getSiblingFile("b.sqlite-wal");
+    REQUIRE(sidecar.replaceWithText("existing WAL"));
+    REQUIRE_FALSE(app.switchCatalog(moved,true,error));
+    REQUIRE(sidecar.loadFileAsString() == "existing WAL");
+    REQUIRE(sidecar.deleteFile());
+    const auto journal = moved.getSiblingFile("b.sqlite.pending-deletions.json");
+    for (const auto* content : { "invalid", "[[{}]]" })
+    {
+        REQUIRE(journal.replaceWithText(content));
+        REQUIRE_FALSE(app.switchCatalog(moved,true,error));
+        CHECK(journal.loadFileAsString() == content);
+        CHECK(dbB.existsAsFile());
+    }
+    REQUIRE(journal.replaceWithText("[]"));
     REQUIRE(app.switchCatalog(moved,true,error));
     REQUIRE(error.isEmpty());
     REQUIRE(moved.existsAsFile());
+    REQUIRE_FALSE(dbB.exists());
+    REQUIRE(dbA.existsAsFile());
     REQUIRE(library->getNumRows() == 2);
     {
         Database db(moved); SampleRepository repo(db); REQUIRE(repo.count() == 2);

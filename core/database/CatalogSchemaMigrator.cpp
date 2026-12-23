@@ -481,6 +481,12 @@ bool CatalogSchemaMigrator::isCatalog(const juce::File& file)
 void CatalogSchemaMigrator::backupTo(const juce::File& destination)
 {
     std::lock_guard lock(detail::DatabaseAccess::mutex(db));
+   #if JUCE_MAC || JUCE_LINUX
+    int moved = 0;
+    if (sqlite3_file_control(detail::DatabaseAccess::handle(db), "main",
+                             SQLITE_FCNTL_HAS_MOVED, &moved) != SQLITE_OK || moved)
+        throw std::runtime_error("The catalog path no longer identifies the open database");
+   #endif
     if (destination == db.file()) throw std::runtime_error("Backup destination must differ from the live database");
     if (destination.existsAsFile()) throw std::runtime_error("Backup destination already exists");
     if (! destination.getParentDirectory().createDirectory()) throw std::runtime_error("Cannot create backup directory");

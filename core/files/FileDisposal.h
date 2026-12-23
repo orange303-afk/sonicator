@@ -25,6 +25,7 @@ struct DisposalOutcome
 // A failed Trash move never falls back to permanent deletion.
 // Empty means the object could not be verified. Rename changes ctime.
 juce::String deletionStamp(const juce::File&, bool includeChangeTime = true);
+bool renameWithoutReplacing(const juce::File& from, const juce::File& to);
 bool intersectsProtectedPath(const juce::File&, const juce::File&, bool tree);
 bool hasLinkedParent(const juce::File& file);
 inline constexpr auto pendingDeletePrefix = ".sonicator-undo-";

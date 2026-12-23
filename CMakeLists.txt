@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 # systems). 10.15 is the last system the Intel Macs that cannot run Big Sur receive; an arm64 slice
 # is promoted to 11.0 by the toolchain because no Apple Silicon Mac runs anything older.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(Sonicator VERSION 0.8.2 LANGUAGES C CXX)
+project(Sonicator VERSION 0.8.3 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -289,7 +289,7 @@ add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/ucs/UcsCatalog.cpp core/ucs/UcsInference.cpp core/ucs/UcsModel.cpp core/modules/ModuleRegistry.cpp
     core/search/SimilaritySearch.cpp core/search/LibraryVectorPass.cpp)
 set_source_files_properties(resources/sqlite/sqlite3.c PROPERTIES
-    COMPILE_DEFINITIONS SQLITE_ENABLE_FTS5)
+    COMPILE_DEFINITIONS "SQLITE_ENABLE_FTS5;SQLITE_ENABLE_DBPAGE_VTAB")
 target_include_directories(SonicatorCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} resources/sqlite)
 target_compile_definitions(SonicatorCore PUBLIC
     SONICATOR_VERSION="${PROJECT_VERSION}"

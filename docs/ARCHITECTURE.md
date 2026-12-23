@@ -155,8 +155,14 @@ its ascent+descent box, and Manrope's box is taller than the system sans, so the
 credits use `studio::Paragraph`, which wraps at the component width and reports its own height instead
 of letting a `juce::Label` squeeze or clip the text.
 
-The Settings dialog can copy the current catalog to a new path through `backupTo` and switch every
-repository to it, or open an existing catalog. The old file is kept. Switching is refused while
+Move catalog selects a folder and preserves the database filename. After draining workers, a
+separate SQLite connection reserves the writer during `backupTo`. A temporary snapshot in the new
+folder is published without replacing existing files. With both writers reserved, the app compares
+every SQLite page through the pager, including WAL data. Only SQLite's backup-specific header
+counters, schema cookie and writer version may differ. The copy must pass `integrity_check`, schema
+validation and a library query. The app reads back the new path from settings and attaches the new
+session before retiring the original. A changed identity or residual journal keeps the source with a warning.
+Open catalog switches to an existing database and keeps the previous one. Switching is refused while
 indexing and for files that fail `SampleRepository::isCatalog` (a `samples` and `roots` schema with
 a nonzero `user_version`), so a foreign SQLite database is never altered. A saved catalog path that
 is missing, invalid or unreadable falls back to the default location at startup.

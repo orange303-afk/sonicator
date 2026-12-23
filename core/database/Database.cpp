@@ -12,6 +12,7 @@ int openFlags(Database::AccessMode mode)
     {
         case Database::AccessMode::readOnly:
             return SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX;
+        case Database::AccessMode::moveGuard:
         case Database::AccessMode::existing:
             return SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX;
         case Database::AccessMode::createOrOpen:
@@ -45,6 +46,8 @@ Database::Database(const juce::File& f, AccessMode requestedMode) : path(f), mod
     {
         sqlite3_busy_timeout(handle, 5000);
         detail::exec(handle, connectionPragmas(mode));
+        // Reserve the writer until close while another connection takes the relocation snapshot.
+        if (mode == AccessMode::moveGuard) detail::exec(handle, "BEGIN IMMEDIATE");
     }
     catch (...) { sqlite3_close(handle); handle = nullptr; throw; }
 }

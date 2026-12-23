@@ -432,7 +432,7 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
                                                        &reportFormat, &reportDiscuss, &close,
                                                        &contributionPreview, &contributionDelete })
         button->setWantsKeyboardFocus(true);
-    moveDatabase.setTooltip("Copy the current catalog through SQLite and switch to the copy");
+    moveDatabase.setTooltip("Choose a folder for the current catalog");
     openDatabase.setTooltip("Open an existing SONICATOR catalog without moving the current one");
     relocateDatabase.setTooltip("Rewrite catalog paths for folders that moved to this computer");
     backupDatabase.setTooltip("Save a consistent copy of the catalog database; original audio files are not included");
@@ -556,7 +556,7 @@ void SettingsPanel::setBusyState(bool busy)
     relocateDatabase.setEnabled(!busy);
     libraryNote.setText(busy
         ? "Indexing is running. Stop it before moving or opening another catalog."
-        : "Move copies a consistent snapshot to a new location and switches to it; the old file is kept. "
+        : "Move transfers the current catalog to a folder you choose. "
           "Open uses an existing catalog.", juce::dontSendNotification);
     if (!busy && databaseStatus.getText().containsIgnoreCase("Unavailable"))
         setDatabaseStatus("Original audio files are not included in the database.", false);
@@ -705,18 +705,20 @@ void SettingsPanel::notifySettings()
 void SettingsPanel::chooseDatabase(bool moveCurrent)
 {
     if (indexing) { setDatabaseStatus("Stop indexing before switching catalogs.", true); return; }
-    chooser = std::make_unique<juce::FileChooser>(moveCurrent ? "Copy catalog to..." : "Open catalog",
-                                                 database.getParentDirectory(), "*.sqlite");
+    chooser = std::make_unique<juce::FileChooser>(moveCurrent ? "Choose a catalog folder" : "Open catalog",
+                                                 database.getParentDirectory(), moveCurrent ? "*" : "*.sqlite");
     const auto flags = moveCurrent
-        ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-            | juce::FileBrowserComponent::warnAboutOverwriting
+        ? juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories
         : juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     chooser->launchAsync(flags, [safe = juce::Component::SafePointer<SettingsPanel>(this), moveCurrent](const juce::FileChooser& chooser)
     {
         if (safe == nullptr) return;
         const auto file = chooser.getResult();
         if (file == juce::File()) return;
-        if (safe->onDatabaseChosen) safe->onDatabaseChosen(file, moveCurrent);
+        if (moveCurrent && !file.isDirectory()) return;
+        if (safe->onDatabaseChosen)
+            safe->onDatabaseChosen(moveCurrent ? file.getChildFile(safe->database.getFileName()) : file,
+                                   moveCurrent);
     });
 }
 

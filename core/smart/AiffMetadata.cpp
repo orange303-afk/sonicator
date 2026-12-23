@@ -30,23 +30,28 @@ double extended80(const juce::uint8* data, int size)
     const double value = (double) mantissa / std::ldexp(1.0, 63) * std::ldexp(1.0, exponentValue - 16383);
     return negative ? -value : value;
 }
-std::vector<juce::String> cStrings(const std::vector<juce::uint8>& payload)
+// Apple Loops can include a big-endian version and binary fields in cate.
+// Only the first usable text field is needed. Never trim unvalidated byte strings.
+juce::String firstCategory(const std::vector<juce::uint8>& payload)
 {
-    std::vector<juce::String> out;
-    size_t start = 0;
-    for (size_t i = 0; i <= payload.size(); ++i)
+    size_t start = payload.size() >= 4 && payload[0] == 0 && payload[1] == 0
+        && payload[2] == 0 && payload[3] == 1 ? 4 : 0;
+    for (size_t i = start; i <= payload.size(); ++i)
     {
-        if (i == payload.size() || payload[i] == 0)
+        if (i < payload.size() && payload[i] != 0) continue;
+        if (i > start)
         {
-            if (i > start)
+            const auto* bytes = reinterpret_cast<const char*>(payload.data() + start);
+            const auto size = (int) (i - start);
+            if (juce::CharPointer_UTF8::isValidString(bytes, size))
             {
-                auto text = juce::String::fromUTF8((const char*) payload.data() + start, (int) (i - start)).trim();
-                if (text.isNotEmpty()) out.push_back(text);
+                const auto text = juce::String::fromUTF8(bytes, size).trim();
+                if (text.isNotEmpty()) return text;
             }
-            start = i + 1;
         }
+        start = i + 1;
     }
-    return out;
+    return {};
 }
 juce::String normalizedCategory(const juce::String& value)
 {
@@ -145,10 +150,9 @@ AiffMetadataResult extractAiffMetadata(const juce::File& file)
         }
         else if (idIs(id, "cate"))
         {
-            const auto strings = cStrings(payload);
-            if (! strings.empty())
+            const auto raw = firstCategory(payload);
+            if (raw.isNotEmpty())
             {
-                const auto raw = strings.front();
                 juce::String display, family;
                 if (GenreContextExtractor::interpret(raw, display, family))
                 {
