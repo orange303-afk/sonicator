@@ -16,7 +16,7 @@ version = re.search(r"project\(Sonicator VERSION ([\d.]+)", (repo / "CMakeLists.
 commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 # Archive exactly the committed tree. A dirty or line-ending-normalized working copy must
 # never replace the source that produced the binaries, nor abort packaging (Windows CRLF).
-committed = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=repo,
+committed = subprocess.run(["git", "-c", "core.autocrlf=false", "archive", "--format=tar", "HEAD"], cwd=repo,
                            check=True, capture_output=True).stdout
 sources = {name: build / "_deps" / f"{name}-src" for name in
            ("juce", "libxmp", "libsamplerate", "rubberband", "wavpack")}
