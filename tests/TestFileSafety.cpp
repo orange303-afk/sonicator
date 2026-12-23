@@ -124,9 +124,6 @@ TEST_CASE("Disposal removes a file and refuses links and missing paths", "[files
 TEST_CASE("Folder disposal checks identity and pending undo before touching descendants", "[files][folder-delete]")
 {
     TestDirectory t;
-#if JUCE_MAC
-    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
-#endif
     const auto folder = t.dir.getChildFile("samples");
     const auto child = writeText(folder.getChildFile("nested/notes.txt"), "not catalogued");
     const auto identifier = folder.getFileIdentifier();
@@ -151,9 +148,6 @@ TEST_CASE("Folder disposal checks identity and pending undo before touching desc
 TEST_CASE("Folder disposal stops on a late insertion or inaccessible subtree", "[files][folder-delete]")
 {
     TestDirectory t;
-   #if JUCE_MAC
-    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
-   #endif
     const auto folder = t.dir.getChildFile("samples");
     const auto child = writeText(folder.getChildFile("nested/child"), "keep");
     const auto nested = child.getParentDirectory();
@@ -236,9 +230,6 @@ TEST_CASE("A drive alias cannot bypass a protected tree", "[files][folder-delete
 TEST_CASE("Folder trash uses the system trash", "[files][folder-delete]")
 {
     TestDirectory t;
-#if JUCE_MAC
-    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
-#endif
     const auto folder = t.dir.getChildFile("trash-folder");
     const auto child = writeText(folder.getChildFile("nested/notes.txt"), "not catalogued");
     const auto result = files::disposeFolder(folder, files::DisposalPolicy::Trash, folder.getFileIdentifier());

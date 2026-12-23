@@ -1,12 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include "ui/MainComponent.h"
 #if JUCE_WINDOWS
  #include <share.h>
 #endif
-#if JUCE_MAC
- #include <filesystem>
-#endif
-#include "ui/MainComponent.h"
 #include "ui/ScanStatus.h"
 #include "ui/analysis/AnalysisCard.h"
 #include "ui/analysis/KeyBpmBlock.h"
@@ -1347,9 +1344,6 @@ TEST_CASE("Restart verifies staged identity before Undo and shutdown", "[ui][del
 TEST_CASE("Folder context menus confirm removal of whole directories", "[ui][folder-delete]")
 {
     TestDirectory t;
-#if JUCE_MAC
-    t.dir = juce::File(std::filesystem::canonical(t.dir.getFullPathName().toRawUTF8()).string());
-#endif
     const auto catalog = t.dir.getChildFile("catalog.sqlite");
     const auto source = t.wave("samples/sub/sample.wav");
     const auto folder = t.dir.getChildFile("samples");

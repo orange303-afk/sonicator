@@ -67,7 +67,13 @@ std::vector<AudioFileInfo> FileScanner::scanDirectory(const juce::File& dir, Can
                                        && !isReasonPackPreview(f)) pending.push_back(f); }
             else if (isSupportedFormat(f))
             {
-                out.push_back({f, entry.getFileSize(), entry.getModificationTime().toMilliseconds()});
+               #if JUCE_MAC
+                // The macOS iterator drops fractional seconds. Match the timestamp used by the index.
+                const auto modified = f.getLastModificationTime();
+               #else
+                const auto modified = entry.getModificationTime();
+               #endif
+                out.push_back({f, entry.getFileSize(), modified.toMilliseconds()});
                 if (onProgress && (out.size() % 32 == 1)) publish(false);
             }
         }

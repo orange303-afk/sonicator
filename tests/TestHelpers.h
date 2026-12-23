@@ -2,6 +2,9 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
+#if JUCE_MAC
+ #include <filesystem>
+#endif
 #include <vector>
 // The catalog stores the separator of the platform, so a test that builds a path from a folder and
 // a relative name joins them the same way instead of hard-coding '/'. On macOS and Linux the result
@@ -38,7 +41,14 @@ struct TestDirectory
 {
     juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getNonexistentChildFile("sonicator-test", "");
-    TestDirectory() { dir.createDirectory(); }
+    TestDirectory()
+    {
+        dir.createDirectory();
+       #if JUCE_MAC
+        // macOS puts temporary files under /var, a symlink rejected by the deletion guards.
+        dir = juce::File(std::filesystem::canonical(dir.getFullPathName().toRawUTF8()).string());
+       #endif
+    }
     ~TestDirectory() { dir.deleteRecursively(); }
     juce::File wave(juce::String name = "sine.wav", double hz = 440.0, int channels = 1,
                     int samples = 44100, bool invertedStereo = false)
