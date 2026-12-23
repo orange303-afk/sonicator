@@ -551,6 +551,18 @@ TEST_CASE("PlayEngine Mono Legato glides pitch without retriggering voice", "[pl
     REQUIRE(zcLow > 50);
     CHECK((double) zcHigh / (double) zcLow == Catch::Approx(2.0).margin(0.15));
     CHECK(bufMid.getRMSLevel(0, 0, 512) > 0.25f);
+
+    midi.addEvent(juce::MidiMessage::noteOff(1, 72), 0);
+    engine.processBlock(bufMid, midi, params);
+    CHECK(engine.readTelemetry().activeVoices == 1);
+
+    // Releasing back to the held note must leave the block reader idle.
+    auto snapshot = std::make_shared<SliceTableSnapshot>();
+    std::weak_ptr<SliceTableSnapshot> retired = snapshot;
+    engine.publishSlices(snapshot);
+    snapshot.reset();
+    engine.publishSlices(std::make_shared<SliceTableSnapshot>());
+    CHECK(retired.expired());
 }
 
 TEST_CASE("PlayEngine Instrument mode honors master Pan parameter", "[play][dsp]")

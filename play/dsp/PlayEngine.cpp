@@ -593,7 +593,7 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
 {
     if (asset == nullptr) return;
     const float vel01 = std::clamp(velocity, 0.0f, 1.0f);
-    if (vel01 <= 0.0f) { triggerNoteOff(note, params); return; }
+    if (vel01 <= 0.0f) { triggerNoteOff(note, asset, params); return; }
 
     telLastNote.store(note, std::memory_order_relaxed);
     telLastVel.store(vel01, std::memory_order_relaxed);
@@ -909,15 +909,13 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
     evaluateVoiceModMatrix(v, params);
 }
 
-void PlayEngine::triggerNoteOff(int note, const PlayRuntimeParams& params) noexcept
+void PlayEngine::triggerNoteOff(int note, const LoadedPlayAsset* asset, const PlayRuntimeParams& params) noexcept
 {
     removeMonoNote(note);
 
     if (params.monoMode && params.legato && monoHeldCount > 0 && ! sustainPedal)
     {
         const int fallbackNote = monoHeldNotes[(size_t) (monoHeldCount - 1)];
-        audioBlockEpoch.fetch_add(1);
-    const LoadedPlayAsset* asset = activeAsset.load();
         const int root = asset != nullptr ? asset->effectiveRootMidi(params.rootNoteOverride) : 60;
         bool slidAny = false;
         for (auto& v : voices)
@@ -957,7 +955,7 @@ void PlayEngine::handleMidi(const juce::MidiMessage& msg, const LoadedPlayAsset*
     }
     else if (msg.isNoteOff())
     {
-        triggerNoteOff(msg.getNoteNumber(), params);
+        triggerNoteOff(msg.getNoteNumber(), asset, params);
     }
     else if (msg.isPitchWheel())
     {
@@ -1570,7 +1568,7 @@ void PlayEngine::processBlock(juce::AudioBuffer<float>& output,
         const UiMidiEvent ev = uiQueue[(size_t) r];
         uiRead.store((r + 1) % uiQueueCap, std::memory_order_release);
         if (ev.type == 1) triggerNoteOn(ev.note, ev.velocity, asset, slices, params);
-        else if (ev.type == 2) triggerNoteOff(ev.note, params);
+        else if (ev.type == 2) triggerNoteOff(ev.note, asset, params);
         else if (ev.type == 3)
         {
             for (auto& v : voices)

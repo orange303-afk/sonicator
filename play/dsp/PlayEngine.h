@@ -262,7 +262,7 @@ private:
                     const SliceTableSnapshot* slices, const PlayRuntimeParams& params) noexcept;
     void triggerNoteOn(int note, float velocity, const LoadedPlayAsset* asset,
                        const SliceTableSnapshot* slices, const PlayRuntimeParams& params) noexcept;
-    void triggerNoteOff(int note, const PlayRuntimeParams& params) noexcept;
+    void triggerNoteOff(int note, const LoadedPlayAsset* asset, const PlayRuntimeParams& params) noexcept;
     void releaseVoice(Voice& v, bool fastChoke) noexcept;
     void chokeGroup(int group) noexcept;
     void renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, int count,
