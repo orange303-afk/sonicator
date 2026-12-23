@@ -2,6 +2,12 @@
 #include "core/audio/FormatRegistry.h"
 #include "core/audio/SonicatorFormats.h"
 #include "core/scanner/FileScanner.h"
+#include "core/dsp/BasicAnalyzer.h"
+#include "core/smart/RhythmCandidates.h"
+#include "play/dsp/PlayAssetLoader.h"
+#include "TestHelpers.h"
+#include <wavpack.h>
+#include <cstring>
 
 namespace {
 juce::File fakeFile(const juce::String& name)
@@ -16,7 +22,7 @@ TEST_CASE("FormatRegistry classifies audio, instrument, tracker, disc, and Reaso
 
     SECTION("Indexed PCM/compressed audio extensions")
     {
-        for (const char* ext : { "wav", "WAV", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd",
+        for (const char* ext : { "wav", "WAV", "aif", "aiff", "flac", "wv", "WV", "mp3", "ogg", "ebl", "voc", "caf", "snd",
                                  "iff", "8svx", "16sv", "svx" })
         {
             const auto file = fakeFile(juce::String("sample.") + ext);
@@ -123,4 +129,87 @@ TEST_CASE("FormatRegistry registers CafAudioFormat ahead of JUCE basic formats a
     REQUIRE(hasIff);
     REQUIRE(hasSniffer);
     REQUIRE(manager.getKnownFormat(manager.getNumKnownFormats() - 1)->getFormatName().containsIgnoreCase("Sniffed"));
+}
+
+TEST_CASE("WavPack streams PCM and float, seeks and rejects incomplete headers", "[formats][wavpack]")
+{
+    TestDirectory t;
+    juce::AudioFormatManager manager;
+    sonicator::registerSonicatorFormats(manager);
+    const auto file = t.dir.getChildFile("test.WV");
+    REQUIRE(file.replaceWithText("wvpk"));
+    REQUIRE(manager.createReaderFor(file) == nullptr);
+
+    for (const int bits : { 16, 24, 32 })
+    {
+        CAPTURE(bits);
+        const int channels = bits == 16 ? 1 : 2;
+        juce::MemoryBlock bytes;
+        const auto append = [](void* id, void* data, int32_t size)
+        {
+            static_cast<juce::MemoryBlock*>(id)->append(data, (size_t) size);
+            return 1;
+        };
+        std::unique_ptr<WavpackContext, decltype(&WavpackCloseFile)> encoder(
+            WavpackOpenFileOutput(append, &bytes, nullptr), WavpackCloseFile);
+        REQUIRE(encoder);
+        WavpackConfig config {};
+        config.sample_rate = 48000;
+        config.num_channels = channels;
+        config.channel_mask = channels == 1 ? 4 : 3;
+        config.bits_per_sample = bits;
+        config.bytes_per_sample = bits / 8;
+        config.float_norm_exp = bits == 32 ? 127 : 0;
+        constexpr int frames = 50000;
+        REQUIRE(WavpackSetConfiguration(encoder.get(), &config, frames));
+        REQUIRE(WavpackPackInit(encoder.get()));
+        std::vector<int32_t> samples((size_t) frames * channels);
+        for (int i = 0; i < frames * channels; ++i)
+        {
+            const int amplitude = i % 127 - 63;
+            if (bits == 32)
+            {
+                const float value = (float) amplitude / 128.0f;
+                std::memcpy(&samples[(size_t) i], &value, sizeof(value));
+            }
+            else samples[(size_t) i] = amplitude * (1 << (bits - 8));
+        }
+        REQUIRE(WavpackPackSamples(encoder.get(), samples.data(), frames));
+        REQUIRE(WavpackFlushSamples(encoder.get()));
+        REQUIRE(file.replaceWithData(bytes.getData(), bytes.getSize()));
+        REQUIRE(sonicator::hasDecodableAudioExtension("WV"));
+        const auto record = sonicator::BasicAnalyzer().analyze(file);
+        REQUIRE(record.error.isEmpty());
+        CHECK(record.format == "WV");
+        CHECK(record.bitsPerSample == bits);
+        CHECK(record.numChannels == channels);
+        sonicator::play::PlayLoadRequest request;
+        request.file = file;
+        request.useCatalog = false;
+        const auto loaded = sonicator::play::PlayAssetLoader::loadSynchronously(request);
+        REQUIRE(loaded.ok);
+        REQUIRE(loaded.asset->primaryAudio);
+        CHECK(loaded.asset->primaryAudio->frames == frames);
+        CHECK(loaded.asset->primaryAudio->floatingPoint == (bits == 32));
+        const auto correction = t.dir.getChildFile("test.wvc");
+        REQUIRE(correction.replaceWithData(bytes.getData(), bytes.getSize()));
+        CHECK_FALSE(sonicator::FileScanner::isSupportedFormat(correction));
+        std::unique_ptr<juce::AudioFormatReader> reader(manager.createReaderFor(file));
+        REQUIRE(reader);
+        CHECK(reader->lengthInSamples == frames);
+        CHECK(reader->sampleRate == 48000);
+        CHECK(reader->usesFloatingPointData == (bits == 32));
+        CHECK(reader->numChannels == (unsigned) channels);
+        juce::AudioBuffer<float> audio(channels, 5000);
+        for (const int pos : { 0, 48000, 127 })
+        {
+            REQUIRE(reader->read(&audio, 0, 5000, pos, true, true));
+            for (int ch = 0; ch < channels; ++ch)
+                for (int i : { 0, 1, 1999, 2000, 4096, 4999 })
+                {
+                    const auto value = ((pos + i) * channels + ch) % 127 - 63;
+                    CHECK(std::abs(audio.getSample(ch, i) - (pos + i < frames ? (float) value / 128.0f : 0.0f)) < 1e-6f);
+                }
+        }
+    }
 }

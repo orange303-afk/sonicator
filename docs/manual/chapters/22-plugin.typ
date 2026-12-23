@@ -167,8 +167,12 @@ browser and play it from MIDI in *Oneshot*, *Loop*, *Slice* or *Instrument* mode
 
 Use the waveform to adjust start and end points, the loop range or individual slices. *Mod* opens
 the modulation matrix, and *LFO* opens the two LFOs and sample-and-hold controls. Right-drag a
-waveform range or slices to place the resulting audio in the DAW. See the
-#link("https://github.com/orange303-afk/sonicator/blob/v0.8.3/docs/PLAY.md")[SONICATOR Play guide]
+waveform range or slices to place the resulting audio in the DAW.
+Click the star beside a file to change its favorite status in the shared catalog.
+
+In Oneshot, choose *MSEG → Edit curve*. Double-click to add or remove a point. Drag points to move them, or drag between two points vertically to bend the segment. Choose a destination and depth, then select *Enable modulation*. The curve follows each note from its playback start to its end alongside the ADSR. Targets include pitch, gain, pan, cutoff, resonance and either LFO's depth or rate. Projects and Play presets remember the curve.
+
+See the #link("https://github.com/orange303-afk/sonicator/blob/v0.9.0/docs/PLAY.md")[SONICATOR Play guide]
 for the controls and supported instruments.
 
 With Play installed and scanned by REAPER, *Load to SONICATOR Play* in a ReaSonicator row menu

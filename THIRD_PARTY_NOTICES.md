@@ -17,6 +17,7 @@ component is present and what the project does not ship.
 | ONNX Runtime | 1.20.1 | NuGet package `Microsoft.ML.OnnxRuntime`, per-platform native libraries (macOS arm64 + x64 combined, Windows x64, Linux x64) | MIT | <https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.20.1> (`LICENSE` in the package) |
 | Manrope | 4 static faces (Regular, Medium, SemiBold, Bold) | Embedded in the binary as `resources/fonts/*.ttf` | SIL Open Font License 1.1 | [`resources/fonts/OFL.txt`](resources/fonts/OFL.txt) |
 | zlib | system copy on macOS (1.2.12 in the SDK), fetched 1.3.1 on Windows | Linked by JUCE and by `core/sampler/FileInstrument.cpp` | Zlib | <https://zlib.net/zlib_license.html> |
+| WavPack | 5.9.0 | FetchContent archive pinned by SHA256, linked statically | BSD-3-Clause | <https://github.com/dbry/WavPack/blob/5.9.0/COPYING> |
 | libsamplerate | 0.2.2 | FetchContent archive pinned by SHA256, linked statically | BSD-2-Clause | <https://github.com/libsndfile/libsamplerate/blob/0.2.2/COPYING> |
 | LAME | 3.100 | Pinned archive, encoder sources compiled into a static library | LGPL-2.1-or-later | <https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz> (`COPYING` in the archive) |
 | Rubber Band Library | 3.3.0 | FetchContent archive pinned by SHA256, single-file amalgamation compiled into a static library for the plugin's offline Match renderer | GPL-2.0-or-later | <https://github.com/breakfastquay/rubberband/blob/v3.3.0/COPYING> |
@@ -34,6 +35,36 @@ LAME is linked statically and is used only as the MP3 encoder: the pinned archiv
 its `libmp3lame` encoder sources, without the mpglib decoder, the CLI frontend or any modification
 to its source. Distribution keeps LAME's source and licence available and lets a recipient relink
 the application against a modified LAME. The archive is fetched by the build and verified by SHA256.
+
+### WavPack
+
+```text
+Copyright (c) 1998 - 2025 David Bryant
+                          All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ### libxmp and the LGPL
 

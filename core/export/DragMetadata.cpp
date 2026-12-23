@@ -88,7 +88,7 @@ bool canMaterialiseWithMetadata(const juce::File& source)
     const auto extension = extensionOf(source);
     if (extension == ".wav" || extension == ".wave" || extension == ".aif"
         || extension == ".aiff" || extension == ".aifc" || extension == ".mp3"
-        || extension == ".flac" || extension == ".ogg" || extension == ".caf"
+        || extension == ".wv" || extension == ".flac" || extension == ".ogg" || extension == ".caf"
         || extension == ".w64" || extension == ".iff" || extension == ".8svx"
         || extension == ".16sv" || extension == ".svx")
         return true;

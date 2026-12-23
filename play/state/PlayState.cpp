@@ -74,6 +74,11 @@ juce::MemoryBlock PlayExtraState::serialize(const PlayExtraState& extra,
     // Placeholder for future multi-layer expansion.
     root.setAttribute("layerCount", 1);
 
+    auto* mseg = writeEnvelopeXml("OneshotMseg", extra.mseg.curve);
+    mseg->setAttribute("enabled", extra.mseg.enabled);
+    mseg->setAttribute("target", (int) extra.mseg.target);
+    mseg->setAttribute("depth", (double) extra.mseg.depth);
+    root.addChildElement(mseg);
     root.addChildElement(writeEnvelopeXml("SingleEnvelope", extra.singleEnvelope));
 
     auto* slicesEl = root.createNewChildElement("Slices");
@@ -155,6 +160,14 @@ bool PlayExtraState::deserialize(const void* data, size_t size,
                                        root->getIntAttribute("windowHeight", defaultHeight));
     parsed.sidebarWidth = juce::jlimit(200, 420, root->getIntAttribute("sidebarWidth", 252));
 
+    if (const auto* m = root->getChildByName("OneshotMseg"))
+    {
+        parsed.mseg.enabled = m->getBoolAttribute("enabled");
+        parsed.mseg.target = (ModTarget) m->getIntAttribute("target", (int) ModTarget::Pitch);
+        parsed.mseg.depth = juce::jlimit(-1.0f, 1.0f, (float) m->getDoubleAttribute("depth", 1.0));
+        parsed.mseg.curve = readEnvelopeXml(m, {});
+        parsed.mseg.validate();
+    }
     parsed.singleEnvelope = readEnvelopeXml(root->getChildByName("SingleEnvelope"),
                                             EnvelopeCurve::makeDefaultOneshot());
 

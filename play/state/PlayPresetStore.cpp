@@ -101,6 +101,10 @@ bool PlayPresetStore::save(const juce::String& name,
     root->setProperty("sampleIndex", extra.sampleIndex);
     root->setProperty("selectedSlice", extra.selectedSlice);
     root->setProperty("layerCount", 1);
+    root->setProperty("msegEnabled", extra.mseg.enabled);
+    root->setProperty("msegTarget", (int) extra.mseg.target);
+    root->setProperty("msegDepth", extra.mseg.depth);
+    root->setProperty("msegCurve", envelopeToVar(extra.mseg.curve));
     root->setProperty("singleEnvelope", envelopeToVar(extra.singleEnvelope));
 
     static const char* modeNames[] = { "Oneshot", "Loop", "Slice", "Instrument" };
@@ -173,6 +177,14 @@ bool PlayPresetStore::load(const juce::File& file,
     extra.subIndex = juce::jmax(0, (int) root->getProperty("subIndex"));
     extra.sampleIndex = juce::jmax(0, (int) root->getProperty("sampleIndex"));
     extra.selectedSlice = juce::jlimit(0, maxPlaySlices - 1, (int) root->getProperty("selectedSlice"));
+    if (root->hasProperty("msegCurve"))
+    {
+        extra.mseg.enabled = root->getProperty("msegEnabled");
+        extra.mseg.target = (ModTarget) (int) root->getProperty("msegTarget");
+        extra.mseg.depth = juce::jlimit(-1.0f, 1.0f, (float) root->getProperty("msegDepth"));
+        extra.mseg.curve = envelopeFromVar(root->getProperty("msegCurve"), {});
+        extra.mseg.validate();
+    }
     extra.singleEnvelope = envelopeFromVar(root->getProperty("singleEnvelope"),
                                            EnvelopeCurve::makeDefaultOneshot());
 

@@ -1,4 +1,5 @@
 #include "ContentSniffer.h"
+#include "WavPackAudioFormat.h"
 #include "core/caf/CafAudioFormat.h"
 #include "core/iff/IffAudioFormat.h"
 #include "core/voc/VocAudioFormat.h"
@@ -97,6 +98,8 @@ juce::AudioFormatReader* createConcreteReader(SniffedContainer container,
             return juce::AiffAudioFormat().createReaderFor(stream, deleteStreamOnFail);
         case SniffedContainer::iff:
             return IffAudioFormat().createReaderFor(stream, deleteStreamOnFail);
+        case SniffedContainer::wavpack:
+            return WavPackAudioFormat().createReaderFor(stream, deleteStreamOnFail);
         case SniffedContainer::flac:
             return juce::FlacAudioFormat().createReaderFor(stream, deleteStreamOnFail);
         case SniffedContainer::ogg:
@@ -150,6 +153,9 @@ ContentSniffResult sniffAudioBytes(const uint8_t* data, size_t size)
     if (bytesMatch(data, size, 0, "FORM", 4)
         && (bytesMatch(data, size, 8, "8SVX", 4) || bytesMatch(data, size, 8, "16SV", 4)))
         return { SniffedContainer::iff, FormatKind::AudioPcm, "IFF" };
+
+    if (size >= 32 && bytesMatch(data, size, 0, "wvpk", 4) && data[9] == 4)
+        return { SniffedContainer::wavpack, FormatKind::AudioPcm, "WV" };
 
     if (bytesMatch(data, size, 0, "fLaC", 4))
         return { SniffedContainer::flac, FormatKind::AudioPcm, "FLAC" };
@@ -213,7 +219,7 @@ bool shouldSniffFileExtension(const juce::File& file)
         "mid", "midi", "syx", "asd", "als", "cpr", "rpp", "bwproject", "ptx", "logicx", "flp",
         "fxp", "fxb", "vstpreset", "aupreset", "ens", "ism", "nks", "nkm", "nkx", "nkr",
         "nabs", "glo", "nfm8", "ksd", "nmsv", "dat", "db", "sqlite",
-        "reapeaks", "peak", "pkf", "sfk", "ovw", "bak", "part", "ds_store"
+        "wvc", "reapeaks", "peak", "pkf", "sfk", "ovw", "bak", "part", "ds_store"
     };
     for (const char* blocked : blocklist)
     {

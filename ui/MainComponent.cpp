@@ -1,5 +1,6 @@
 #include "MainComponentInternal.h"
 #include "ScanStatus.h"
+#include "ui/preview/PluginMatchControls.h"
 
 namespace sonicator {
 using namespace ui_detail;
@@ -2995,6 +2996,16 @@ void MainComponent::timerCallback()
     finishFolderDeletion();
     if (folderDeletionWork.valid()) return;
     engine.servicePendingHostActions();
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (readRepo && isShowing() && (int32_t)(nowMs - nextExternalCatalogCheck) >= 0)
+    {
+        nextExternalCatalogCheck = nowMs + 1500;
+        const auto version = session.observedDataVersion();
+        const bool changed = observedCatalogVersion >= 0 && version >= 0 && version != observedCatalogVersion;
+        observedCatalogVersion = version;
+        if (changed && (!indexer || !indexer->progress().running) && (!smart || !smart->progress().running))
+            reloadLibraryInteractive();
+    }
     pollMatchBatch();
     pollSimilarSearch();
     pollCloudBuild();
@@ -3437,7 +3448,14 @@ void MainComponent::resized()
     selectionStatus.setBounds(r.removeFromBottom(24).reduced(12,1));
     // One model decides the split; the dividers only edit its preference. Effective sizes are
     // recomputed here, so shrinking the window never writes a smaller value back to settings.
-    layoutBounds = computePanelLayout(r, layoutPreferences);
+    auto effectiveLayout = layoutPreferences;
+    if (embeddedUi)
+    {
+        constexpr int transportHeight = 30 + studio::circleButtonSize + PluginMatchControls::preferredHeight
+            + 2 * studio::chipSmallHeight + 4 * studio::spacingTight + 2 * studio::spacing;
+        effectiveLayout.previewHeight = juce::jmax(effectiveLayout.previewHeight, transportHeight);
+    }
+    layoutBounds = computePanelLayout(r, effectiveLayout);
     const int previewHeight = juce::jlimit(0, juce::jmax(0, r.getHeight() - 40), layoutBounds.preview.getHeight());
     preview.setBounds(r.removeFromBottom(previewHeight));
     previewDivider.setVisible(previewHeight > 0 && r.getHeight() > panelDividerThickness);

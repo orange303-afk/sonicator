@@ -295,6 +295,39 @@ struct EnvelopeCurve
     }
 };
 
+struct OneshotMseg
+{
+    bool enabled = false;
+    ModTarget target = ModTarget::Pitch;
+    float depth = 1.0f;
+    EnvelopeCurve curve = [] {
+        EnvelopeCurve c;
+        c.count = 2;
+        c.nodes[0] = {0, 0.5f, 0};
+        c.nodes[1] = {1, 0.5f, 0};
+        return c;
+    }();
+
+    void validate() noexcept
+    {
+        const auto id = (int)target;
+        if (id < (int)ModTarget::Pitch || id >= modTargetCount ||
+            target == ModTarget::LoopPos || target == ModTarget::Xfade || target == ModTarget::SampleStart ||
+            !std::isfinite(depth) || curve.count < 2 || curve.count > maxEnvelopeNodes)
+        {
+            *this = OneshotMseg{};
+            return;
+        }
+        depth = std::clamp(depth, -1.0f, 1.0f);
+        curve.sanitise();
+    }
+
+    float modulation(ModTarget destination, float value) const noexcept
+    {
+        return enabled && target == destination ? value : 0.0f;
+    }
+};
+
 struct SliceRegion
 {
     int64_t startFrame = 0;
@@ -307,6 +340,7 @@ struct SliceTableSnapshot
 {
     std::array<SliceRegion, maxPlaySlices> slices {};
     int count = 0;
+    OneshotMseg mseg;
     EnvelopeCurve singleSampleEnvelope = EnvelopeCurve::makeDefaultOneshot();
 };
 

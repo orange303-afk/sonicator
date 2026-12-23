@@ -51,6 +51,7 @@ public:
     void hideSearchSyntaxHelp();
     juce::TextButton& eqButton() noexcept { return eqBtn; }
     juce::TextButton& modButton() noexcept { return modBtn; }
+    juce::TextButton& msegButton() noexcept { return msegBtn; }
     juce::TextButton& lfoButton() noexcept { return lfoBtn; }
     juce::TextButton& filterButton() noexcept { return filterBtn; }
     juce::TextButton& loopDirButton() noexcept { return loopDirBtn; }
@@ -132,6 +133,7 @@ private:
     juce::TextButton filterBtn { "Filter" };
     juce::TextButton eqBtn { "EQ" };
     juce::TextButton modBtn { "Mod" };
+    juce::TextButton msegBtn { "MSEG" };
     juce::TextButton lfoBtn { "LFO" };
     PlayContextPanel contextPanel;
     std::unique_ptr<SearchSyntaxCard> searchSyntaxCard;

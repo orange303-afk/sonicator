@@ -65,6 +65,72 @@ TEST_CASE("PlayEngine Oneshot transposes chromatically with Hermite resampling",
     CHECK((double) zcHigh / (double) zcLow == Catch::Approx(2.0).margin(0.08));
 }
 
+TEST_CASE("Oneshot MSEG captures gain per note and preserves a sounding voice", "[play][dsp][mseg]")
+{
+    PlayEngine engine;
+    engine.prepare(44100, 256);
+    engine.publishAsset(makeSineAsset(440, 44100));
+    auto muted = std::make_shared<SliceTableSnapshot>();
+    muted->mseg.enabled = true;
+    muted->mseg.target = ModTarget::Gain;
+    muted->mseg.curve.nodes[0].level = muted->mseg.curve.nodes[1].level = 0;
+    engine.publishSlices(muted);
+    PlayRuntimeParams params;
+    params.mode = PlayMode::Oneshot;
+    juce::AudioBuffer<float> audio(2, 1024);
+    juce::MidiBuffer note, empty;
+    note.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    engine.processBlock(audio, note, params);
+    CHECK(audio.getMagnitude(0, 1024) == 0.0f);
+    engine.publishSlices(std::make_shared<SliceTableSnapshot>());
+    engine.processBlock(audio, empty, params);
+    CHECK(audio.getMagnitude(0, 1024) == 0.0f);
+    engine.processBlock(audio, note, params);
+    CHECK(audio.getMagnitude(0, 1024) > 0.05f);
+}
+
+TEST_CASE("All nine Oneshot MSEG destinations change rendered audio", "[play][dsp][mseg]")
+{
+    auto asset = makeSineAsset(523.25, 8192);
+    for (const auto target : {ModTarget::Pitch, ModTarget::Gain, ModTarget::Pan, ModTarget::Cutoff,
+                              ModTarget::Resonance, ModTarget::Lfo1Depth, ModTarget::Lfo1Speed,
+                              ModTarget::Lfo2Depth, ModTarget::Lfo2Speed})
+    {
+        CAPTURE((int)target);
+        auto render = [&](bool enabled)
+        {
+            PlayEngine engine;
+            engine.prepare(44100, 512);
+            engine.publishAsset(asset);
+            auto table = std::make_shared<SliceTableSnapshot>();
+            table->mseg.enabled = enabled;
+            table->mseg.target = target;
+            table->mseg.depth = 0.8f;
+            table->mseg.curve.nodes[0].level = 0.1f;
+            table->mseg.curve.nodes[1].level = 0.95f;
+            engine.publishSlices(table);
+            PlayRuntimeParams params;
+            params.filterMode = PlayFilterMode::LowPass12;
+            params.filterCutoffHz = 680;
+            params.filterResonance = 0.4f;
+            params.lfo1.depth = params.lfo2.depth = 0.4f;
+            params.lfo1.rateHz = 9;
+            params.lfo2.rateHz = 3;
+            params.modSlots[2] = {ModSource::Lfo1, ModTarget::Pan, 0.8f};
+            params.modSlots[3] = {ModSource::Lfo2, ModTarget::Pitch, 0.4f};
+            juce::AudioBuffer<float> audio(2, 4096);
+            juce::MidiBuffer note;
+            note.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 12);
+            engine.processBlock(audio, note, params);
+            return audio;
+        };
+        auto active = render(true);
+        const auto bypass = render(false);
+        active.addFrom(0, 0, bypass, 0, 0, active.getNumSamples(), -1.0f);
+        CHECK(active.getMagnitude(0, 0, active.getNumSamples()) > 0.001f);
+    }
+}
+
 TEST_CASE("PlayEngine Loop crossfade plays continuously without huge boundary step", "[play][dsp]")
 {
     // Deliberately non-integer cycle count so a hard jump would click loudly.

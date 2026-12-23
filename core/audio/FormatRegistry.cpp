@@ -1,4 +1,5 @@
 #include "FormatRegistry.h"
+#include "WavPackAudioFormat.h"
 #include "ContentSniffer.h"
 #include "core/caf/CafAudioFormat.h"
 #include "core/emu/EblAudioFormat.h"
@@ -23,7 +24,7 @@ FormatRegistry::FormatRegistry()
     entries = {
         {
             "audio-pcm", FormatKind::AudioPcm,
-            { "wav", "aif", "aiff", "flac", "mp3", "ogg", "ebl", "voc", "caf", "snd", "iff", "8svx", "16sv", "svx" },
+            { "wav", "aif", "aiff", "flac", "wv", "mp3", "ogg", "ebl", "voc", "caf", "snd", "iff", "8svx", "16sv", "svx" },
             true, false, true
         },
         {
@@ -127,6 +128,7 @@ void FormatRegistry::registerAudioFormats(juce::AudioFormatManager& manager) con
     // Sonicator's own readers go in before JUCE's: on macOS registerBasicFormats() also claims
     // `.caf` through CoreAudioFormat, and the catalog must decode the same way on every platform.
     manager.registerFormat(new CafAudioFormat(), false);
+    manager.registerFormat(new WavPackAudioFormat(), false);
     manager.registerBasicFormats();
     manager.registerFormat(new EblAudioFormat(), false);
     manager.registerFormat(new VocAudioFormat(), false);

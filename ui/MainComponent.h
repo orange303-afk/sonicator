@@ -134,6 +134,8 @@ public:
     // disk stay untouched. Returns false when a background job owns the catalog.
     bool removeFolderFromLibrary(const juce::String& path);
     bool refreshIfCatalogChanged();
+    juce::uint32 nextExternalCatalogCheck = 0;
+    int64_t observedCatalogVersion = -1;
     juce::File backupCatalog();
     // Registered roots that do not exist on this computer.
     juce::StringArray missingRoots() const;

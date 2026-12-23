@@ -19,11 +19,12 @@ commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=Tr
 committed = subprocess.run(["git", "archive", "--format=tar", "HEAD"], cwd=repo,
                            check=True, capture_output=True).stdout
 sources = {name: build / "_deps" / f"{name}-src" for name in
-           ("juce", "libxmp", "libsamplerate", "rubberband")}
+           ("juce", "libxmp", "libsamplerate", "rubberband", "wavpack")}
 # ONNX Runtime is distributed as a NuGet package, extracted into a versioned directory rather
 # than a FetchContent `_deps` checkout. A build without the classifier never downloads it, so a
 # missing runtime here means the archive simply has no matching dependency to carry.
-onnx_sources = sorted(build.glob("onnxruntime-*-src"))
+cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="ignore")
+onnx_sources = [] if "SONICATOR_ENABLE_ONNX:BOOL=OFF" in cache else sorted(build.glob("onnxruntime-*-src"))
 if onnx_sources:
     sources["onnxruntime"] = onnx_sources[-1]
 sources["lame"] = build / "lame-src"
@@ -50,7 +51,7 @@ instructions = f"""# SONICATOR {version} source and relinking materials
 Source commit: {commit}
 
 `source/` contains the matching project. `dependencies/` contains pinned JUCE,
-libxmp, LAME, libsamplerate, Rubber Band sources{", and ONNX's MIT runtime package" if "onnxruntime" in sources else ""}.
+libxmp, LAME, libsamplerate, Rubber Band and WavPack sources{", and ONNX's MIT runtime package" if "onnxruntime" in sources else ""}.
 Licences are preserved inside each dependency. No sample library is included.
 
 To rebuild/relink against modified LGPL libraries, edit dependencies/libxmp or

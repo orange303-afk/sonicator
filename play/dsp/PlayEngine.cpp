@@ -89,7 +89,7 @@ PlayEngine::PlayEngine()
 {
     for (auto& a : telPlayheads) a.store(0.0f, std::memory_order_relaxed);
     ownedSlices = std::make_shared<SliceTableSnapshot>();
-    activeSlices.store(ownedSlices.get(), std::memory_order_release);
+    activeSlices.store(ownedSlices.get());
 }
 
 PlayEngine::~PlayEngine()
@@ -162,21 +162,10 @@ void PlayEngine::publishAsset(std::shared_ptr<const LoadedPlayAsset> asset)
     const juce::ScopedLock sl(publishLock);
     auto previous = std::move(ownedAsset);
     ownedAsset = std::move(asset);
-    activeAsset.store(ownedAsset.get(), std::memory_order_release);
-    if (previous != nullptr)
-    {
-        const uint64_t epoch = audioBlockEpoch.load(std::memory_order_acquire);
-        const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
-        if (retiredAssetCount < retireCap)
-        {
-            retiredAssets[(size_t) retiredAssetCount++] = { std::move(previous), epoch, nowMs };
-        }
-        else
-        {
-            // Queue full: replace oldest entry after checking we won't starve the audio thread.
-            retiredAssets[0] = { std::move(previous), epoch, nowMs };
-        }
-    }
+    activeAsset.store(ownedAsset.get());
+    if (previous)
+        retiredAssets.push_back({std::move(previous), audioBlockEpoch.load()});
+    drainRetired();
 }
 
 void PlayEngine::publishSlices(std::shared_ptr<const SliceTableSnapshot> slices)
@@ -184,20 +173,10 @@ void PlayEngine::publishSlices(std::shared_ptr<const SliceTableSnapshot> slices)
     const juce::ScopedLock sl(publishLock);
     auto previous = std::move(ownedSlices);
     ownedSlices = std::move(slices);
-    activeSlices.store(ownedSlices.get(), std::memory_order_release);
-    if (previous != nullptr)
-    {
-        const uint64_t epoch = audioBlockEpoch.load(std::memory_order_acquire);
-        const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
-        if (retiredSliceCount < retireCap)
-        {
-            retiredSlices[(size_t) retiredSliceCount++] = { std::move(previous), epoch, nowMs };
-        }
-        else
-        {
-            retiredSlices[0] = { std::move(previous), epoch, nowMs };
-        }
-    }
+    activeSlices.store(ownedSlices.get());
+    if (previous)
+        retiredSlices.push_back({std::move(previous), audioBlockEpoch.load()});
+    drainRetired();
 }
 
 void PlayEngine::clearAsset()
@@ -208,36 +187,13 @@ void PlayEngine::clearAsset()
 void PlayEngine::drainRetired(bool forceAll)
 {
     const juce::ScopedLock sl(publishLock);
-    const uint64_t currentEpoch = audioBlockEpoch.load(std::memory_order_acquire);
-    const juce::uint32 nowMs = juce::Time::getMillisecondCounter();
-    auto ready = [forceAll, currentEpoch, nowMs](uint64_t entryEpoch, juce::uint32 retiredAtMs) noexcept
-    {
-        if (forceAll) return true;
-        if (currentEpoch > entryEpoch) return true;
-        return (juce::uint32) (nowMs - retiredAtMs) >= 250u;
-    };
-
-    int writeA = 0;
-    for (int i = 0; i < retiredAssetCount; ++i)
-    {
-        auto& entry = retiredAssets[(size_t) i];
-        if (entry.ptr == nullptr || ready(entry.epoch, entry.retiredAtMs))
-            entry.ptr.reset();
-        else
-            retiredAssets[(size_t) writeA++] = std::move(entry);
-    }
-    retiredAssetCount = writeA;
-
-    int writeS = 0;
-    for (int i = 0; i < retiredSliceCount; ++i)
-    {
-        auto& entry = retiredSlices[(size_t) i];
-        if (entry.ptr == nullptr || ready(entry.epoch, entry.retiredAtMs))
-            entry.ptr.reset();
-        else
-            retiredSlices[(size_t) writeS++] = std::move(entry);
-    }
-    retiredSliceCount = writeS;
+    const auto epoch = audioBlockEpoch.load();
+    const auto* held = retainedVoiceAsset.load();
+    const auto readable = [epoch](const auto& entry) { return (epoch & 1u) && entry.epoch == epoch; };
+    std::erase_if(retiredSlices, [&](const auto& entry) { return !readable(entry); });
+    std::erase_if(retiredAssets, [&](const auto& entry) {
+        return !readable(entry) && (forceAll || entry.ptr.get() != held);
+    });
 }
 
 void PlayEngine::queueUiNoteOn(int note, float velocity) noexcept
@@ -394,6 +350,17 @@ void PlayEngine::evaluateVoiceModMatrix(Voice& v, const PlayRuntimeParams& param
         else if (slot.target == ModTarget::Lfo2Speed) spd2Sum += delta;
         else if (slot.target == ModTarget::Lfo2Depth) dep2Sum += delta;
     }
+    float value = 0.0f;
+    if (v.mseg.enabled)
+    {
+        const auto length = std::max<int64_t>(1, v.endFrame - v.startFrame - 1);
+        const float phase = (float) ((v.position - (double) v.startFrame) / (double) length);
+        value = (2.0f * v.mseg.curve.evaluate(phase) - 1.0f) * v.mseg.depth;
+    }
+    spd1Sum += v.mseg.modulation(ModTarget::Lfo1Speed, value);
+    spd2Sum += v.mseg.modulation(ModTarget::Lfo2Speed, value);
+    dep1Sum += v.mseg.modulation(ModTarget::Lfo1Depth, value);
+    dep2Sum += v.mseg.modulation(ModTarget::Lfo2Depth, value);
     v.modLfo1Speed = std::clamp(spd1Sum, -1.0f, 1.0f);
     v.modLfo1Depth = std::clamp(dep1Sum, -1.0f, 1.0f);
     v.modLfo2Speed = std::clamp(spd2Sum, -1.0f, 1.0f);
@@ -403,14 +370,14 @@ void PlayEngine::evaluateVoiceModMatrix(Voice& v, const PlayRuntimeParams& param
     const float lfo1Val = lfo1Wave * std::clamp(params.lfo1.depth + v.modLfo1Depth, 0.0f, 1.0f) * env1;
     const float lfo2Val = lfo2Wave * std::clamp(params.lfo2.depth + v.modLfo2Depth, 0.0f, 1.0f) * env2;
 
-    float pitchSum = 0.0f;
-    float panSum = 0.0f;
-    float cutSum = 0.0f;
-    float resSum = 0.0f;
+    float pitchSum = v.mseg.modulation(ModTarget::Pitch, value);
+    float panSum = v.mseg.modulation(ModTarget::Pan, value);
+    float cutSum = v.mseg.modulation(ModTarget::Cutoff, value);
+    float resSum = v.mseg.modulation(ModTarget::Resonance, value);
     float loopPosSum = 0.0f;
     float xfadeSum = 0.0f;
     float velGainSum = 0.0f;
-    float otherGainSum = 0.0f;
+    float otherGainSum = v.mseg.modulation(ModTarget::Gain, value);
 
     for (const auto& slot : params.modSlots)
     {
@@ -828,6 +795,13 @@ void PlayEngine::triggerNoteOn(int note, float velocity, const LoadedPlayAsset* 
     v.velocity = vel01;
     v.polyAftertouch = polyAftertouchState[(size_t) note];
     v.gate = (params.mode == PlayMode::Loop) ? true : params.oneshotGate;
+    if (params.mode == PlayMode::Oneshot && slices != nullptr && slices->mseg.enabled && slices->mseg.depth != 0.0f)
+    {
+        v.mseg = slices->mseg;
+        const auto& curve = v.mseg.curve;
+        v.mseg.enabled = std::any_of(curve.nodes.begin(), curve.nodes.begin() + curve.count,
+                                     [](const EnvelopeNode& node) { return node.level != 0.5f; });
+    }
     v.customEnv = slices != nullptr ? slices->singleSampleEnvelope : EnvelopeCurve::makeDefaultOneshot();
     v.customEnv.sanitise();
     v.ampStage = Voice::EnvStage::Attack;
@@ -942,7 +916,8 @@ void PlayEngine::triggerNoteOff(int note, const PlayRuntimeParams& params) noexc
     if (params.monoMode && params.legato && monoHeldCount > 0 && ! sustainPedal)
     {
         const int fallbackNote = monoHeldNotes[(size_t) (monoHeldCount - 1)];
-        const LoadedPlayAsset* asset = activeAsset.load(std::memory_order_acquire);
+        audioBlockEpoch.fetch_add(1);
+    const LoadedPlayAsset* asset = activeAsset.load();
         const int root = asset != nullptr ? asset->effectiveRootMidi(params.rootNoteOverride) : 60;
         bool slidAny = false;
         for (auto& v : voices)
@@ -1146,15 +1121,15 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
             const float exprAt = std::max(channelAftertouch, v.polyAftertouch) * params.aftertouchDepth;
             const float exprMw = modWheel * params.modWheelDepth;
 
-            v.hasVoiceLfo1SpeedMod = anyLfo1SpeedMod;
-            v.hasVoiceLfo2SpeedMod = anyLfo2SpeedMod;
-            if (params.lfo1.retrigger || anyLfo1SpeedMod)
+            v.hasVoiceLfo1SpeedMod = anyLfo1SpeedMod || (v.mseg.enabled && v.mseg.target == ModTarget::Lfo1Speed);
+            v.hasVoiceLfo2SpeedMod = anyLfo2SpeedMod || (v.mseg.enabled && v.mseg.target == ModTarget::Lfo2Speed);
+            if (params.lfo1.retrigger || v.hasVoiceLfo1SpeedMod)
             {
                 const float effRate1 = std::clamp(r1Rate * std::pow(2.0f, v.modLfo1Speed * 3.0f), 0.02f, 60.0f);
                 v.lfo1Phase += (double) effRate1 * dt;
                 if (v.lfo1Phase >= 1.0) v.lfo1Phase -= std::floor(v.lfo1Phase);
             }
-            if (params.lfo2.retrigger || anyLfo2SpeedMod)
+            if (params.lfo2.retrigger || v.hasVoiceLfo2SpeedMod)
             {
                 const float effRate2 = std::clamp(r2Rate * std::pow(2.0f, v.modLfo2Speed * 3.0f), 0.02f, 60.0f);
                 v.lfo2Phase += (double) effRate2 * dt;
@@ -1170,7 +1145,7 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                 }
                 v.shSlewed += (v.shHeld - v.shSlewed) * shVoiceCoeff;
             }
-            if (updateControl)
+            if (updateControl || v.mseg.enabled)
                 evaluateVoiceModMatrix(v, params);
 
             if (v.isInstrument)
@@ -1389,7 +1364,7 @@ void PlayEngine::renderSliceOfBlock(juce::AudioBuffer<float>& out, int start, in
                 readHermiteStereo(audio, v.position, v.startFrame, v.endFrame, sL, sR);
             }
 
-            if (updateControl && params.filterMode != PlayFilterMode::Off)
+            if ((updateControl || v.mseg.enabled) && params.filterMode != PlayFilterMode::Off)
             {
                 const float cutHz = std::clamp(params.filterCutoffHz * std::pow(2.0f, v.modCutoffCents / 1200.0f), 25.0f, 19500.0f);
                 const float res = std::clamp(params.filterResonance + v.modResonance, 0.0f, 0.94f);
@@ -1565,8 +1540,9 @@ void PlayEngine::processBlock(juce::AudioBuffer<float>& output,
     output.clear();
     if (numSamples <= 0) return;
 
-    const LoadedPlayAsset* asset = activeAsset.load(std::memory_order_acquire);
-    const SliceTableSnapshot* slices = activeSlices.load(std::memory_order_acquire);
+    audioBlockEpoch.fetch_add(1);
+    const LoadedPlayAsset* asset = activeAsset.load();
+    const SliceTableSnapshot* slices = activeSlices.load();
 
     if (asset != lastRenderedAsset)
     {
@@ -1671,7 +1647,8 @@ void PlayEngine::processBlock(juce::AudioBuffer<float>& output,
     telShValue.store(lastShVal, std::memory_order_relaxed);
     telHostBpm.store((float) std::clamp(std::isfinite(params.hostBpm) && params.hostBpm > 0.0 ? params.hostBpm : 120.0, 20.0, 300.0),
                      std::memory_order_relaxed);
-    audioBlockEpoch.fetch_add(1, std::memory_order_release);
+    retainedVoiceAsset.store(asset);
+    audioBlockEpoch.fetch_add(1);
 }
 
 PlayTelemetrySnapshot PlayEngine::readTelemetry() const noexcept

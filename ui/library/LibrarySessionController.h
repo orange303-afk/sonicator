@@ -31,6 +31,7 @@ public:
     void requestFolderIndex(SampleRepository& readRepo, const FolderIndexRequest& request,
                             std::function<void(FolderIndex)> onReady);
 
+    int64_t observedDataVersion() const { return libraryQueryRunner ? libraryQueryRunner->dataVersion() : -1; }
     bool hasAsyncQueryRunner() const { return libraryQueryRunner != nullptr; }
 
     LibraryFilter filter;

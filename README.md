@@ -38,6 +38,8 @@ https://boosty.to/ilyaorange
 - **Indexes without touching.** Recursive scans with Pause / Cancel, incremental *Rescan*, *Rescan
   and analyze new files*, hash-based duplicate groups, missing-file tracking and full SHA-256
   identity. Originals are opened read-only.
+- **Reads WavPack** (`.wv`) in mono and stereo, including integer PCM and floating-point files.
+  Hybrid files play from their main stream only. Correction files (`.wvc`) are excluded from indexing.
 - **Finds in one field.** Plain words across names and paths, masks (`*.rx2`, `kick_*`), `ext:wav`,
   `type:kick`, `tag:909`, `key:Am`, `note:C4`, `genre:house`, `name:kick`, `star:yes`, quoted
   phrases, `-term` exclusions, `kick|snare` alternatives, numeric ranges (`bpm:120-130`, `dur:<2`,

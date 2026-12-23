@@ -341,7 +341,7 @@ public:
 
         g.setFont(fonts::font(10.5f));
         g.setColour(theme::muted);
-        g.drawFittedText("Catalog (read-only): " + processor.databaseFile().getFullPathName(),
+        g.drawFittedText("Catalog: " + processor.databaseFile().getFullPathName(),
                          16, getHeight() - 38, getWidth() - 32, 28, juce::Justification::centredLeft, 2);
     }
 
@@ -569,6 +569,17 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
         const float sens = processor.parameters().getRawParameterValue(params::sliceSensitivity)->load();
         processor.redetectSlices(sens);
     };
+    browser.onSetStarred = [this](int64_t id, bool starred, std::function<void(juce::String)> done)
+    {
+        processor.setCatalogStar(id, starred, std::move(done));
+    };
+    waveform.onMsegChanged = [this](const EnvelopeCurve& curve, bool publish)
+    {
+        if (processor.stateGeneration() != lastStateGen) { waveform.cancelMsegDrag(); return; }
+        auto m = processor.extraState().mseg;
+        m.curve = curve;
+        processor.setMseg(m, publish, lastStateGen);
+    };
     waveform.onSingleEnvelopeChanged = [this](const EnvelopeCurve& env) { processor.setSingleEnvelope(env); };
     waveform.onSliceEnvelopeChanged = [this](int idx, const EnvelopeCurve& env) { processor.setSliceEnvelope(idx, env); };
     waveform.onSliceSelected = [this](int idx)
@@ -640,7 +651,7 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
 
     for (auto& k : knobs) addAndMakeVisible(k);
 
-    for (auto* b : { &sliceToggleA, &sliceToggleB, &sliceContBtn, &loopDirBtn, &loopSnapBtn, &filterBtn, &eqBtn, &modBtn, &lfoBtn })
+    for (auto* b : { &sliceToggleA, &sliceToggleB, &sliceContBtn, &loopDirBtn, &loopSnapBtn, &filterBtn, &eqBtn, &modBtn, &lfoBtn, &msegBtn })
     {
         b->getProperties().set(studio::properties::chip, 2);
         studio::setCompactChip(*b, true);
@@ -709,6 +720,37 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
     loopDirBtn.onClick = [this] { showLoopDirPicker(loopDirBtn.getScreenBounds()); };
     filterBtn.onClick = [this] { showFilterPicker(filterBtn.getScreenBounds()); };
     eqBtn.onClick = [this] { openEqPopover(); };
+    msegBtn.setTooltip("Edit the Oneshot modulation curve, destination and depth");
+    msegBtn.onClick = [this]
+    {
+        const auto m = processor.extraState().mseg;
+        juce::PopupMenu menu;
+        menu.addItem(1, "Edit curve", true, waveform.editingMseg());
+        menu.addItem(2, "Enable modulation", true, m.enabled);
+        menu.addSeparator();
+        const std::pair<ModTarget, const char*> targets[] = {
+            {ModTarget::Pitch, "Pitch"}, {ModTarget::Gain, "Gain"}, {ModTarget::Pan, "Pan"},
+            {ModTarget::Cutoff, "Cutoff"}, {ModTarget::Resonance, "Resonance"},
+            {ModTarget::Lfo1Depth, "LFO 1 depth"}, {ModTarget::Lfo1Speed, "LFO 1 rate"},
+            {ModTarget::Lfo2Depth, "LFO 2 depth"}, {ModTarget::Lfo2Speed, "LFO 2 rate"}
+        };
+        for (auto [target, name] : targets) menu.addItem(10 + (int)target, name, true, m.target == target);
+        juce::PopupMenu depths;
+        for (int i = -10; i <= 10; ++i)
+            depths.addItem(100 + i, juce::String(i * 10) + "%", true, std::abs(m.depth - i / 10.0f) < 0.001f);
+        menu.addSubMenu("Depth", depths);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&msegBtn),
+            [safe = juce::Component::SafePointer<PlayEditor>(this), generation = processor.stateGeneration()](int id)
+            {
+                if (!safe || id == 0 || safe->processor.stateGeneration() != generation) return;
+                if (id == 1) { safe->waveform.setMsegEditor(!safe->waveform.editingMseg()); return; }
+                auto current = safe->processor.extraState().mseg;
+                if (id == 2) current.enabled = !current.enabled;
+                else if (id >= 90) current.depth = (id - 100) / 10.0f;
+                else current.target = (ModTarget)(id - 10);
+                safe->processor.setMseg(current, true, generation);
+            });
+    };
     modBtn.onClick = [this] { openModPopover(); };
     lfoBtn.onClick = [this] { openLfoPopover(); };
 
@@ -736,6 +778,7 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
                        extra.browserCategoryLabel);
 
     configureKnobsForMode(PlayMode::Oneshot);
+    lastStateGen = processor.stateGeneration();
     syncFromProcessor();
 
     setSize(juce::roundToInt(extra.windowWidth * editorScale),
@@ -773,6 +816,7 @@ void PlayEditor::applyThemeAndScale()
 void PlayEditor::configureKnobsForMode(PlayMode mode)
 {
     shownMode = mode;
+    msegBtn.setVisible(mode == PlayMode::Oneshot);
     auto& apvts = processor.parameters();
     auto dbFmt = [](float v) { return v <= -47.9f ? "-inf" : ((v > 0.05f ? "+" : "") + juce::String(v, 1) + " dB"); };
     auto pctFmt = [](float v) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; };
@@ -1013,6 +1057,7 @@ void PlayEditor::syncFromProcessor()
     presetNameBtn.setButtonText(extra.presetName.isNotEmpty() ? extra.presetName : "Init");
     waveform.setAsset(asset);
     waveform.setRefToneEnabled(processor.engine().isRefToneEnabled());
+    waveform.setMsegCurve(extra.mseg.curve);
     waveform.setSingleEnvelope(extra.singleEnvelope);
     waveform.setSlices(processor.sliceRegions(), extra.selectedSlice);
     contextPanel.setAsset(asset);
@@ -1032,6 +1077,7 @@ void PlayEditor::timerCallback()
     const int ag = processor.assetGeneration();
     if (sg != lastStateGen || ag != lastAssetGen)
     {
+        waveform.cancelMsegDrag();
         lastStateGen = sg;
         lastAssetGen = ag;
         syncFromProcessor();
@@ -1452,6 +1498,7 @@ void PlayEditor::resized()
     addChipW(eqBtn, wEq);
     addChipW(modBtn, wMod);
     addChipW(lfoBtn, wLfo);
+    addChipW(msegBtn, compact ? 41 : 48);
 
     const int modeW = juce::jlimit(142, 210, topRow.getWidth() - chipsW - 6);
     segmentedMode.setBounds(topRow.removeFromLeft(modeW).withSizeKeepingCentre(modeW, 26));
@@ -1473,6 +1520,7 @@ void PlayEditor::resized()
     placeChip(eqBtn, wEq);
     placeChip(modBtn, wMod);
     placeChip(lfoBtn, wLfo);
+    placeChip(msegBtn, compact ? 41 : 48);
 
     deck.removeFromTop(6);
     auto row1 = deck.removeFromTop(74);
@@ -1505,6 +1553,16 @@ void PlayEditor::resized()
     for (int i = 0; i < 4; ++i)
         knobs[(size_t) (11 + i)].setBounds(outX + i * outW, row2.getY(), outW, row2.getHeight());
 
+    if (shownMode == PlayMode::Instrument || shownMode == PlayMode::Slice)
+    {
+        const int first = shownMode == PlayMode::Instrument ? 1 : 3;
+        const int leftWidth = knobs[12].getX() - row1.getX();
+        for (int i = 0; i < first; ++i)
+            knobs[(size_t)i].setBounds(row1.getX() + i * leftWidth / first, row1.getY(),
+                                        leftWidth / first, row1.getHeight());
+        for (int i = 0; i < 3; ++i)
+            knobs[(size_t)(first+i)].setBounds(knobs[(size_t)(12+i)].getBounds().withY(row1.getY()).withHeight(row1.getHeight()));
+    }
     popover.setBounds(getLocalBounds());
     hideSearchSyntaxHelp();
 

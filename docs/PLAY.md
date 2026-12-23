@@ -1,6 +1,6 @@
 # SONICATOR Play (VST3 / AU)
 
-`play/` builds **SONICATOR Play**, a fast, expressive, non-commercial VST3/AU sampler instrument around Sonicator's existing already-analyzed SQLite catalog (`sonicator.sqlite`), opened strictly **read-only**.
+`play/` builds **SONICATOR Play**, a fast, expressive, non-commercial VST3/AU sampler instrument around Sonicator's existing already-analyzed SQLite catalog (`sonicator.sqlite`), opened read-only for browsing. Clicking a file star updates that favorite in the shared catalog.
 
 ## Identity
 
@@ -81,3 +81,10 @@ Installed paths:
 - Covers Mod Matrix & dual LFO/S&H (including `LFO 1/2 Speed` & `Depth`), `Wide` stereo widener, `LP12` open default filter, DAW automation audit (non-legacy params unique & automatable; legacy `startMod*` hidden), Oneshot raised-sine `Fade In`/`Fade Out`, `Choke` → `Mono` in Slice mode, `A440` ref tone, `EXPRESSION` + `INFO` split card with clickable tag filter, format-only `FILES` badges, collapsible `LIBRARIES`/`FAVORITES` (arrow click + double-click), expandable `FAVORITES` tree, clickable `FILES` display limit (`100`/`500`/`1000`/`5000`/`∞`), `Show` visibility checkboxes, search syntax + `SearchSyntaxCard`, right-drag region/multi-slice DAW export, ReaSonicator `Load to SONICATOR Play` handoff, and mono stereo-pair merging (`04L`/`05R`, `Pad01L`/`Pad01R`, `_Left`/`_Right`).
 - Screenshots generated via `SONICATOR_PLAY_SHOT_DIR` and visually inspected (`940×620` min size and `1140×740` default).
 - **Still open for manual DAW QA**: live DAW scan/load/automation/drag-drop/listening in REAPER, Cubase, Live, Bitwig; `pluginval` (not installed in PATH); macOS AU build and `auval`.
+
+
+## Oneshot modulation envelope
+
+Choose **MSEG → Edit curve** to draw over the playback range. Double-click empty space to add a point or an interior point to remove it. Drag a point to move it, or drag between points vertically to bend the segment. The centre line is neutral. Choose a destination and signed depth in the MSEG menu, then switch on **Enable modulation**. Pitch, Gain, Pan, Cutoff, Resonance, and the depth or rate of either LFO are available. Route the chosen LFO to an audible destination in Mod to hear its changes.
+
+Each note captures the current curve and follows its own sample position from Start to End. ADSR remains active. Existing projects open with modulation disabled. Curves and routing are saved in the host project and in Play presets.

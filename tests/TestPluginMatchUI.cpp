@@ -150,6 +150,12 @@ TEST_CASE ("The plugin places independent match toggles by Play and Stop", "[plu
         // Same transport group: directly below the Play/Stop row, not over the volume slider.
         auto* row = bpm->getParentComponent();
         REQUIRE (row != nullptr);
+        auto* format = findDescendantWithID(*main, "previewFormat");
+        auto* stop = findDescendantWithID(*main, "previewStop");
+        REQUIRE(format != nullptr);
+        REQUIRE(stop != nullptr);
+        CHECK(play->getY() >= format->getBottom());
+        CHECK(stop->getY() >= format->getBottom());
         CHECK (row->getY() >= play->getBottom());
         CHECK (row->getX() == play->getX());
     }

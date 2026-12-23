@@ -245,6 +245,23 @@ TEST_CASE("PlayEditor omits JUCE corner resizer, switches modes and renders Stud
     CHECK(editor->waveformStage().a440Button().isVisible());
     saveSnapshot(*editor, shotDir.getChildFile("play-shot-oneshot.png"));
 
+    {
+        OneshotMseg mseg;
+        mseg.enabled = true;
+        mseg.target = ModTarget::Cutoff;
+        mseg.curve.count = 4;
+        mseg.curve.nodes[0] = {0, 0.1f, 0.5f};
+        mseg.curve.nodes[1] = {0.14f, 0.98f, -0.5f};
+        mseg.curve.nodes[2] = {0.72f, 0.26f, 0.5f};
+        mseg.curve.nodes[3] = {1, 0.5f, 0};
+        proc.setMseg(mseg);
+        editor->waveformStage().setMsegCurve(mseg.curve);
+        editor->waveformStage().setMsegEditor(true);
+        saveSnapshot(*editor, shotDir.getChildFile("play-shot-mseg.png"));
+        editor->waveformStage().setMsegEditor(false);
+        proc.setMseg({});
+    }
+
     // Verify Oneshot fade slopes render cleanly when enabled
     {
         if (auto* p = proc.parameters().getParameter(params::oneshotFadeIn)) p->setValueNotifyingHost(0.35f);
@@ -271,6 +288,8 @@ TEST_CASE("PlayEditor omits JUCE corner resizer, switches modes and renders Stud
     editor->setBounds(0, 0, 940, 620);
     editor->resized();
     editor->waveformStage().setViewRange(0.15, 0.72);
+    CHECK(editor->msegButton().isVisible());
+    CHECK(editor->msegButton().getRight() <= editor->voicingBar().getX());
     CHECK(editor->lfoButton().getRight() <= editor->voicingBar().getX());
     CHECK_FALSE(editor->filterButton().getBounds().intersects(editor->eqButton().getBounds()));
     CHECK_FALSE(editor->eqButton().getBounds().intersects(editor->modButton().getBounds()));
@@ -341,6 +360,8 @@ TEST_CASE("PlayEditor omits JUCE corner resizer, switches modes and renders Stud
     CHECK(editor->sliceContButton().isVisible());
     CHECK(editor->showSliceEnvButton().isVisible());
     CHECK_FALSE(editor->waveformStage().isShowingSliceEnvelope());
+    for (int i = 0; i < 3; ++i)
+        CHECK(editor->knobAt(3 + i).getBounds().getCentreX() == editor->knobAt(12 + i).getBounds().getCentreX());
     CHECK_FALSE(editor->knobAt(11).isVisible()); // Glide removed in Slice mode
     CHECK(editor->knobAt(12).isVisible()); // Wide visible in Slice
     CHECK(editor->knobAt(13).isVisible());

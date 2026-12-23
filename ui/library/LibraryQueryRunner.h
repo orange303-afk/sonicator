@@ -106,16 +106,20 @@ public:
     explicit LibraryQueryRunner(juce::File databaseFile)
         : juce::Thread("Library query"), dbFile(std::move(databaseFile))
     {
+        running = startThread();
     }
 
     ~LibraryQueryRunner() override
     {
         signalThreadShouldExit();
-        stopThread(10000);
+        notify();
+        stopThread(-1);
     }
 
     LibraryQueryRunner(const LibraryQueryRunner&) = delete;
     LibraryQueryRunner& operator=(const LibraryQueryRunner&) = delete;
+
+    int64_t dataVersion() const noexcept { return observedVersion.load(); }
 
     void request(LibraryQueryRequest req, Callback callback)
     {
@@ -124,7 +128,7 @@ public:
         pending = std::move(req);
         pendingCallback = std::move(callback);
         hasPending = true;
-        if (running) return;
+        if (running) { notify(); return; }
         running = startThread();
     }
 
@@ -139,30 +143,35 @@ private:
             workerDb.reset();
         };
 
-        for (;;)
+        auto openWorkerDb = [&]
+        {
+            if (workerRepo) return;
+            workerDb = std::make_unique<Database>(dbFile, Database::AccessMode::readOnly);
+            workerRepo = std::make_unique<SampleRepository>(*workerDb);
+        };
+        while (!threadShouldExit())
         {
             LibraryQueryRequest req;
             Callback callback;
             {
                 const juce::ScopedLock lock(mutex);
-                if (! hasPending)
+                if (hasPending)
                 {
-                    running = false;
-                    closeWorkerDb();
-                    return;
+                    req = std::move(pending);
+                    callback = std::move(pendingCallback);
+                    pendingCallback = nullptr;
+                    hasPending = false;
                 }
-                req = std::move(pending);
-                callback = std::move(pendingCallback);
-                pendingCallback = nullptr;
-                hasPending = false;
             }
 
-            if (threadShouldExit())
+            if (threadShouldExit()) return;
+
+            if (!callback)
             {
-                const juce::ScopedLock lock(mutex);
-                running = false;
-                closeWorkerDb();
-                return;
+                try { openWorkerDb(); observedVersion.store(workerRepo->dataVersion()); }
+                catch (const std::exception&) {}
+                wait(1000);
+                continue;
             }
 
             if (req.generation != latestGeneration.load(std::memory_order_acquire))
@@ -171,11 +180,7 @@ private:
             LibraryQueryResult result;
             try
             {
-                if (workerRepo == nullptr)
-                {
-                    workerDb = std::make_unique<Database>(dbFile, Database::AccessMode::readOnly);
-                    workerRepo = std::make_unique<SampleRepository>(*workerDb);
-                }
+                openWorkerDb();
                 result = executeLibraryQuery(*workerRepo, req);
             }
             catch (const std::exception& e)
@@ -189,13 +194,7 @@ private:
                 closeWorkerDb();
             }
 
-            if (threadShouldExit())
-            {
-                const juce::ScopedLock lock(mutex);
-                running = false;
-                closeWorkerDb();
-                return;
-            }
+            if (threadShouldExit()) return;
 
             if (req.generation != latestGeneration.load(std::memory_order_acquire))
                 continue;
@@ -214,6 +213,7 @@ private:
     Callback pendingCallback;
     bool hasPending = false;
     bool running = false;
+    std::atomic<int64_t> observedVersion {-1};
     std::atomic<uint64_t> latestGeneration { 0 };
 };
 } // namespace sonicator

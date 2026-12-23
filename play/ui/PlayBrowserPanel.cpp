@@ -838,8 +838,11 @@ void PlayBrowserPanel::SectionList::paint(juce::Graphics& g)
         const float badgeW = r.badge.isNotEmpty() ? 42.0f : 0.0f;
         g.setFont(fonts::font(11.5f, isSel ? fonts::Weight::semiBold : fonts::Weight::regular));
         g.setColour(isSel ? theme::text : theme::text.withAlpha(0.88f));
-        g.drawText((r.starred ? juce::String::fromUTF8("\xe2\x98\x85 ") : juce::String()) + r.title,
-                   rect.withTrimmedLeft(6.0f + indent + chevronSpace).withTrimmedRight(badgeW + 6.0f),
+        if (r.sampleId > 0)
+            g.drawText(juce::String::charToString(r.starred ? 0x2605 : 0x2606),
+                       rect.withWidth(23), juce::Justification::centred, false);
+        g.drawText(r.title,
+                   rect.withTrimmedLeft((r.sampleId > 0 ? 25.0f : 6.0f) + indent + chevronSpace).withTrimmedRight(badgeW + 6.0f),
                    juce::Justification::centredLeft, true);
 
         if (badgeW > 0.0f)
@@ -907,6 +910,11 @@ void PlayBrowserPanel::SectionList::mouseDown(const juce::MouseEvent& e)
     const int idx = rowAt(e.y);
     if (idx < 0) return;
     const auto& r = rows[(size_t) idx];
+    if (r.sampleId > 0 && e.x >= 2 && e.x < 26 && onStar && e.mods.isLeftButtonDown())
+    {
+        if (e.getNumberOfClicks() == 1) onStar(r.sampleId, !r.starred);
+        return;
+    }
     if (r.hasChildren && onToggleExpand != nullptr)
     {
         const float chevStart = 4.0f + (float) r.depth * 14.0f;
@@ -1157,6 +1165,17 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
     {
         openFileLimitPopoverAt(anchor);
     };
+    filesList.onStar = [this](int64_t id, bool starred)
+    {
+        if (!onSetStarred) return;
+        auto safe = juce::Component::SafePointer<PlayBrowserPanel>(this);
+        onSetStarred(id, starred, [safe](juce::String error)
+        {
+            if (!safe) return;
+            if (error.isEmpty()) safe->runQuery();
+            else { safe->statusText = "Could not change favorite: " + error; safe->filesList.setTooltip(safe->statusText); }
+        });
+    };
     filesList.onPick = [this](int idx)
     {
         if (const auto* r = filesList.row(idx); r != nullptr && r->path.isNotEmpty())
@@ -1196,6 +1215,7 @@ PlayBrowserPanel::PlayBrowserPanel(const juce::File& databaseFile, const juce::F
 
 PlayBrowserPanel::~PlayBrowserPanel()
 {
+    stopTimer();
     folderRunner.reset();
     queryRunner.reset();
     repo.reset();
@@ -1226,7 +1246,8 @@ void PlayBrowserPanel::openReadOnlyCatalog()
         hasUcsColumns = false;
         folderRunner = std::make_unique<FolderIndexRunner>(dbFile);
         queryRunner = std::make_unique<LibraryQueryRunner>(dbFile);
-        statusText = "Catalog ready (read-only)";
+        startTimer(1000);
+        statusText = "Catalog ready";
     }
     catch (const std::exception& e)
     {
@@ -1235,6 +1256,16 @@ void PlayBrowserPanel::openReadOnlyCatalog()
         statusText = juce::String::fromUTF8(e.what());
     }
     showFilterBtn.setEnabled(true);
+}
+
+void PlayBrowserPanel::timerCallback()
+{
+    if (!queryRunner || !isShowing()) return;
+    const auto version = queryRunner->dataVersion();
+    if (version < 0 || version == observedVersion) return;
+    const bool hadVersion = observedVersion >= 0;
+    observedVersion = version;
+    if (hadVersion) runQuery();
 }
 
 void PlayBrowserPanel::refreshCatalog()
@@ -1252,8 +1283,9 @@ void PlayBrowserPanel::refreshCatalog()
     req.roots = repo->roots();
     req.ignored = repo->ignoredPaths();
     req.showAllSamples = true;
-    folderRunner->request(std::move(req), [this](FolderIndex idx)
+    folderRunner->request(std::move(req), [this, safe = juce::Component::SafePointer<PlayBrowserPanel>(this)](FolderIndex idx)
     {
+        if (!safe) return;
         applyFolderIndex(idx);
     });
     runQuery();
@@ -1504,8 +1536,9 @@ void PlayBrowserPanel::runQuery()
     req.pageSize = (maxDisplayFiles <= 0) ? -1 : maxDisplayFiles;
     req.pageOffset = 0;
 
-    queryRunner->request(std::move(req), [this](LibraryQueryResult res)
+    queryRunner->request(std::move(req), [this, safe = juce::Component::SafePointer<PlayBrowserPanel>(this)](LibraryQueryResult res)
     {
+        if (!safe) return;
         if (res.error.isNotEmpty())
         {
             statusText = res.error;
@@ -1601,9 +1634,9 @@ void PlayBrowserPanel::runQuery()
             juce::String badge = s.format;
             if (filterOpts.mergeStereoPairs && (res.stereoPairs.count(s.id) > 0 || foldedLeftIds.count(s.id) > 0))
                 badge = "L+R";
-            rows.push_back({ s.fileName, badge, s.filePath, s.starred });
+            rows.push_back({ s.fileName, badge, s.filePath, s.starred, 0, false, false, s.id });
         }
-        filesList.setRows(std::move(rows), sel);
+        filesList.setRows(std::move(rows), sel, true);
         updateFilesHeaderCount();
         statusText = juce::String(res.catalogCount) + " samples in view";
     });

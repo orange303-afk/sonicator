@@ -58,6 +58,8 @@ public:
     void selectTrackerSlot(int slotIndex);
 
     // Non-destructive envelope & slice management (message thread only).
+    void setCatalogStar(int64_t id, bool starred, std::function<void(juce::String)> done);
+    void setMseg(OneshotMseg, bool publish = true, int expectedGeneration = -1);
     void setSingleEnvelope(const EnvelopeCurve& env);
     EnvelopeCurve singleEnvelope() const;
     void redetectSlices(float sensitivityPercent);
@@ -103,6 +105,7 @@ private:
     void syncMatrixToLinkedParams();
     void migrateLegacyModParamsToMatrix();
 
+    juce::ThreadPool starWriter {1};
     juce::File database;
     juce::File settings;
     PlayPresetStore presets;

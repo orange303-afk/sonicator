@@ -13,6 +13,7 @@ enum class SniffedContainer
     aiff,
     iff,
     flac,
+    wavpack,
     ogg,
     caf,
     voc,

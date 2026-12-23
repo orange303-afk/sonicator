@@ -313,6 +313,7 @@ void PlayWaveformStage::setShowSliceEnvelope(bool show)
 
 void PlayWaveformStage::setMode(PlayMode m)
 {
+    cancelMsegDrag();
     mode = m;
     clearDragSelection();
     if (a440Btn != nullptr) a440Btn->setVisible(mode != PlayMode::Slice);
@@ -618,6 +619,13 @@ juce::Rectangle<float> PlayWaveformStage::activeEnvelopeRect() const
         const float x1 = normToX((double) sl.endFrame / total, r);
         return juce::Rectangle<float>(x0 + 6.0f, r.getY(), juce::jmax(18.0f, x1 - x0 - 12.0f), r.getHeight());
     }
+    if (editingMseg() && state != nullptr)
+    {
+        const float start = state->getRawParameterValue(params::startPos)->load();
+        const float end = std::max(start + 0.005f, state->getRawParameterValue(params::endPos)->load());
+        const float x = normToX(start, waveRect());
+        return { x, r.getY(), normToX(end, waveRect()) - x, r.getHeight() };
+    }
     return r.reduced(10.0f, 0.0f);
 }
 
@@ -625,14 +633,14 @@ EnvelopeCurve& PlayWaveformStage::editableCurve()
 {
     if (mode == PlayMode::Slice && ! slices.empty() && selectedSlice >= 0 && selectedSlice < (int) slices.size())
         return slices[(size_t) selectedSlice].envelope;
-    return singleEnv;
+    return editingMseg() ? msegCurve : singleEnv;
 }
 
 const EnvelopeCurve& PlayWaveformStage::editableCurve() const
 {
     if (mode == PlayMode::Slice && ! slices.empty() && selectedSlice >= 0 && selectedSlice < (int) slices.size())
         return slices[(size_t) selectedSlice].envelope;
-    return singleEnv;
+    return editingMseg() ? msegCurve : singleEnv;
 }
 
 void PlayWaveformStage::resized()
@@ -1015,6 +1023,16 @@ void PlayWaveformStage::paint(juce::Graphics& g)
         }
     }
 
+    if (editingMseg())
+    {
+        auto area = activeEnvelopeRect();
+        juce::Graphics::ScopedSaveState clip(g);
+        g.reduceClipRegion(waveRect().toNearestInt());
+        g.setColour(theme::muted);
+        g.drawHorizontalLine(juce::roundToInt(area.getCentreY()), area.getX(), area.getRight());
+        paintEnvelope(g, area, msegCurve, true);
+    }
+    else
     // Envelope overlay (hidden in Loop mode; hidden by default in Slice mode until toggled ON)
     if (mode == PlayMode::Slice)
     {
@@ -1662,7 +1680,8 @@ void PlayWaveformStage::updateHoverCursor(const juce::MouseEvent& e)
 
     if (asset != nullptr && r.contains(e.position))
     {
-        if (mode == PlayMode::Slice)
+        if (editingMseg()) nextNode = findEnvNodeAt(e.position, activeEnvelopeRect(), msegCurve);
+        else if (mode == PlayMode::Slice)
         {
             if (showSliceEnvelope)
                 nextNode = findEnvNodeAt(e.position, activeEnvelopeRect(), editableCurve());
@@ -1764,6 +1783,24 @@ void PlayWaveformStage::mouseDown(const juce::MouseEvent& e)
     externalDragLaunched = false;
     dragPressPos = e.getPosition();
 
+    if (editingMseg() && !e.mods.isMiddleButtonDown())
+    {
+        const auto area = activeEnvelopeRect();
+        if (!area.contains(e.position)) return;
+        dragNodeIndex = findEnvNodeAt(e.position, area, msegCurve);
+        selectedMsegNode = dragNodeIndex;
+        if (isShowing()) grabKeyboardFocus();
+        bendingMseg = dragNodeIndex < 0;
+        if (bendingMseg)
+        {
+            const float t = (e.position.x - area.getX()) / area.getWidth();
+            dragNodeIndex = 0;
+            while (dragNodeIndex + 2 < msegCurve.count && msegCurve.nodes[(size_t)dragNodeIndex + 1].timeNorm < t)
+                ++dragNodeIndex;
+        }
+        dragTarget = DragTarget::EnvNode;
+        return;
+    }
     // Right mouse button: drag to select a region (Oneshot/Loop/Instrument) or multiple slices (Slice)
     if (e.mods.isRightButtonDown())
     {
@@ -2120,6 +2157,15 @@ void PlayWaveformStage::mouseDrag(const juce::MouseEvent& e)
         const float tRaw = (e.position.x - envR.getX()) / juce::jmax(1.0f, envR.getWidth());
         const float lRaw = 1.0f - (e.position.y - envR.getY()) / juce::jmax(1.0f, envR.getHeight());
         auto& n = curve.nodes[(size_t) dragNodeIndex];
+        if (editingMseg() && bendingMseg)
+        {
+            const float delta = (float)(dragPressPos.y - e.y) / 80.0f;
+            n.curve = juce::jlimit(-1.0f, 1.0f, n.curve + delta);
+            dragPressPos = e.getPosition();
+            if (onMsegChanged) onMsegChanged(curve, false);
+            repaint();
+            return;
+        }
         n.level = juce::jlimit(0.0f, 1.0f, lRaw);
         if (dragNodeIndex == 0) n.timeNorm = 0.0f;
         else if (dragNodeIndex == curve.count - 1) n.timeNorm = 1.0f;
@@ -2131,6 +2177,7 @@ void PlayWaveformStage::mouseDrag(const juce::MouseEvent& e)
         }
         if (mode == PlayMode::Slice && onSliceEnvelopeChanged != nullptr)
             onSliceEnvelopeChanged(selectedSlice, curve);
+        else if (editingMseg() && onMsegChanged) onMsegChanged(curve, false);
         else if (onSingleEnvelopeChanged != nullptr)
             onSingleEnvelopeChanged(curve);
         repaint();
@@ -2229,6 +2276,8 @@ void PlayWaveformStage::mouseDrag(const juce::MouseEvent& e)
 
 void PlayWaveformStage::mouseUp(const juce::MouseEvent& e)
 {
+    if (editingMseg() && dragTarget == DragTarget::EnvNode && onMsegChanged)
+        onMsegChanged(msegCurve, true);
     switch (dragTarget)
     {
         case DragTarget::AdsrAttack:
@@ -2303,19 +2352,33 @@ void PlayWaveformStage::mouseExit(const juce::MouseEvent&)
     repaint();
 }
 
+bool PlayWaveformStage::keyPressed(const juce::KeyPress& key)
+{
+    if (!editingMseg() || selectedMsegNode <= 0 || selectedMsegNode >= msegCurve.count - 1 ||
+        (key != juce::KeyPress::deleteKey && key != juce::KeyPress::backspaceKey))
+        return false;
+    for (int i = selectedMsegNode; i + 1 < msegCurve.count; ++i)
+        msegCurve.nodes[(size_t)i] = msegCurve.nodes[(size_t)(i + 1)];
+    --msegCurve.count;
+    selectedMsegNode = -1;
+    if (onMsegChanged) onMsegChanged(msegCurve, true);
+    repaint();
+    return true;
+}
+
 void PlayWaveformStage::mouseDoubleClick(const juce::MouseEvent& e)
 {
     if (asset == nullptr) return;
     const auto r = waveRect();
     if (! r.contains(e.position)) return;
 
-    if (mode != PlayMode::Slice || asset->primaryAudio == nullptr) return;
+    if ((!editingMseg() && mode != PlayMode::Slice) || asset->primaryAudio == nullptr) return;
 
     // 1. Double-click on an existing slice marker anywhere along its vertical line removes it.
     std::vector<int64_t> starts;
     for (const auto& sl : slices) starts.push_back(sl.startFrame);
     const int hitSlice = findSliceMarkerAt(e.position, r);
-    if (hitSlice >= 0 && starts.size() > 1)
+    if (!editingMseg() && hitSlice >= 0 && starts.size() > 1)
     {
         starts.erase(starts.begin() + hitSlice);
         if (onSlicesEdited != nullptr) onSlicesEdited(starts);
@@ -2324,7 +2387,7 @@ void PlayWaveformStage::mouseDoubleClick(const juce::MouseEvent& e)
     }
 
     // 2. If per-slice envelope editing is visible, double-clicking a node removes it (or near the line adds one).
-    if (showSliceEnvelope)
+    if (editingMseg() || showSliceEnvelope)
     {
         const auto envR = activeEnvelopeRect();
         if (envR.contains(e.position))
@@ -2337,13 +2400,14 @@ void PlayWaveformStage::mouseDoubleClick(const juce::MouseEvent& e)
                     curve.nodes[(size_t) i] = curve.nodes[(size_t) (i + 1)];
                 --curve.count;
                 curve.sanitise();
-                if (onSliceEnvelopeChanged != nullptr) onSliceEnvelopeChanged(selectedSlice, curve);
+                if (editingMseg()) { if (onMsegChanged) onMsegChanged(curve, true); }
+                else if (onSliceEnvelopeChanged) onSliceEnvelopeChanged(selectedSlice, curve);
                 repaint();
                 return;
             }
             const float t = juce::jlimit(0.01f, 0.99f, (e.position.x - envR.getX()) / juce::jmax(1.0f, envR.getWidth()));
             const float l = juce::jlimit(0.0f, 1.0f, 1.0f - (e.position.y - envR.getY()) / juce::jmax(1.0f, envR.getHeight()));
-            if (curve.count < maxEnvelopeNodes && std::abs(l - curve.evaluate(t)) < 0.12f)
+            if (hitNode < 0 && curve.count < maxEnvelopeNodes && (editingMseg() || std::abs(l - curve.evaluate(t)) < 0.12f))
             {
                 int insertAt = 1;
                 while (insertAt < curve.count && curve.nodes[(size_t) insertAt].timeNorm < t) ++insertAt;
@@ -2352,13 +2416,15 @@ void PlayWaveformStage::mouseDoubleClick(const juce::MouseEvent& e)
                 curve.nodes[(size_t) insertAt] = { t, l, 0.0f };
                 ++curve.count;
                 curve.sanitise();
-                if (onSliceEnvelopeChanged != nullptr) onSliceEnvelopeChanged(selectedSlice, curve);
+                if (editingMseg()) { if (onMsegChanged) onMsegChanged(curve, true); }
+                else if (onSliceEnvelopeChanged) onSliceEnvelopeChanged(selectedSlice, curve);
                 repaint();
                 return;
             }
         }
     }
 
+    if (editingMseg()) return;
     // 3. Double-click anywhere else on the waveform adds a new slice marker at that position.
     if ((int) starts.size() < maxPlaySlices)
     {

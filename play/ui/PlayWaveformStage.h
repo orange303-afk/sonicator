@@ -18,6 +18,18 @@ public:
 
     void setAsset(std::shared_ptr<const LoadedPlayAsset> asset);
     void setMode(PlayMode mode);
+    bool editingMseg() const noexcept { return showMseg && mode == PlayMode::Oneshot; }
+    void cancelMsegDrag()
+    {
+        if (!editingMseg()) return;
+        dragTarget = DragTarget::None;
+        dragNodeIndex = selectedMsegNode = -1;
+        bendingMseg = false;
+    }
+    bool keyPressed(const juce::KeyPress& key) override;
+    void setMsegEditor(bool show) { cancelMsegDrag(); showMseg = show; setWantsKeyboardFocus(show); repaint(); }
+    void setMsegCurve(const EnvelopeCurve& curve) { msegCurve = curve; repaint(); }
+    std::function<void(const EnvelopeCurve&, bool)> onMsegChanged;
     void setSingleEnvelope(const EnvelopeCurve& env);
     void setSlices(const std::vector<SliceRegion>& slices, int selectedIndex);
     void setShowSliceEnvelope(bool show);
@@ -164,6 +176,10 @@ private:
     juce::TextButton zoomResetBtn { "1.0x" };
     juce::TextButton sliceAutoBtn { "Auto" };
 
+    EnvelopeCurve msegCurve = OneshotMseg{}.curve;
+    bool showMseg = false;
+    bool bendingMseg = false;
+    int selectedMsegNode = -1;
     bool showSliceEnvelope = false;
     bool pendingSliceDrag = false;
     bool pendingSelectionDrag = false;

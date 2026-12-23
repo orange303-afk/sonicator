@@ -17,6 +17,9 @@
 stays visible in the tree even when it is empty. Subfolders appear only when they contain catalogued
 files; an empty directory is not discovered.
 
+WavPack files (`.wv`) support mono and stereo playback, including floating-point audio. Search for
+`ext:wv` to see them. Hybrid files use the main stream only. Correction files (`.wvc`) are skipped.
+
 A root is the unit for several actions. *Rescan* walks that root, *Rescan and analyze new files* adds what is new below
 it, *Tag folder* applies a tag to everything catalogued below it. If you add one root per pack, those
 actions stay precise; if you add your whole drive as one root, they become broad.

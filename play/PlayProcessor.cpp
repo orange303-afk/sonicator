@@ -83,6 +83,12 @@ PlayProcessor::PlayProcessor(juce::File databaseFile, juce::File settingsFile, j
 
 PlayProcessor::~PlayProcessor()
 {
+    if (starWriter.getNumJobs() > 0)
+    {
+        juce::WaitableEvent drained;
+        starWriter.addJob([&drained] { drained.signal(); });
+        drained.wait(-1);
+    }
     apvts.removeParameterListener(params::sliceSensitivity, this);
     apvts.removeParameterListener(params::velSens, this);
     apvts.removeParameterListener(params::startRand, this);
@@ -532,6 +538,7 @@ void PlayProcessor::publishCurrentSlices()
     auto snap = std::make_shared<SliceTableSnapshot>();
     {
         const juce::ScopedLock sl(stateLock);
+        snap->mseg = extra.mseg;
         snap->singleSampleEnvelope = extra.singleEnvelope;
         snap->singleSampleEnvelope.sanitise();
         snap->count = (int) std::min<size_t>(currentSlices.size(), maxPlaySlices);
@@ -540,8 +547,38 @@ void PlayProcessor::publishCurrentSlices()
             snap->slices[(size_t) i] = currentSlices[(size_t) i];
             snap->slices[(size_t) i].envelope.sanitise();
         }
+        playEngine.publishSlices(std::move(snap));
     }
-    playEngine.publishSlices(std::move(snap));
+}
+
+void PlayProcessor::setCatalogStar(int64_t id, bool starred, std::function<void(juce::String)> done)
+{
+    starWriter.addJob([file = database, id, starred, done = std::move(done)]
+    {
+        juce::String error;
+        try
+        {
+            Database existing(file, Database::AccessMode::existing);
+            SampleRepository writer(existing);
+            writer.requireCompatibleSchema();
+            writer.setStarred({id}, starred);
+        }
+        catch (const std::exception& e) { error = e.what(); }
+        if (done) juce::MessageManager::callAsync([done, error] { done(error); });
+    });
+}
+
+void PlayProcessor::setMseg(OneshotMseg mseg, bool publish, int expectedGeneration)
+{
+    mseg.validate();
+    {
+        const juce::ScopedLock lock(stateLock);
+        if (expectedGeneration >= 0 && stateGen != expectedGeneration) return;
+        extra.mseg = mseg;
+        if (!publish) return;
+        publishCurrentSlices();
+    }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
 }
 
 void PlayProcessor::setSingleEnvelope(const EnvelopeCurve& env)
@@ -734,6 +771,7 @@ void PlayProcessor::resetToInit()
     {
         const juce::ScopedLock sl(stateLock);
         extra.presetName = "Init";
+        extra.mseg = {};
         extra.singleEnvelope = EnvelopeCurve::makeDefaultOneshot();
         for (auto& r : currentSlices) r.envelope = EnvelopeCurve::makeDefaultSlice();
         extra.sliceEnvelopes.assign(currentSlices.size(), EnvelopeCurve::makeDefaultSlice());

@@ -21,6 +21,7 @@ files = {
     build / "lame-src/COPYING": "LAME-COPYING.txt",
     build / "_deps/libxmp-src/docs/COPYING": "libxmp-COPYING.txt",
     build / "_deps/libsamplerate-src/COPYING": "libsamplerate-COPYING.txt",
+    build / "_deps/wavpack-src/COPYING": "WavPack-COPYING.txt",
     build / "_deps/rubberband-src/COPYING": "RubberBand-COPYING.txt",
     build / "_deps/juce-src/LICENSE.md": "JUCE/LICENSE.md",
     build / "_deps/juce-src/JUCE.spdx.json": "JUCE/JUCE.spdx.json",

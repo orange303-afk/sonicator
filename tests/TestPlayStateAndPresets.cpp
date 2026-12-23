@@ -42,6 +42,10 @@ TEST_CASE("PlayExtraState XML round-trip preserves envelopes, slices and clamps 
     extra.singleEnvelope.nodes[0] = { 0.0f, 0.0f, 0.0f };
     extra.singleEnvelope.nodes[1] = { 0.25f, 0.9f, 0.2f };
     extra.singleEnvelope.nodes[2] = { 1.0f, 0.0f, 0.0f };
+    extra.mseg.enabled = true;
+    extra.mseg.target = ModTarget::Lfo2Speed;
+    extra.mseg.depth = -0.75f;
+    extra.mseg.curve = extra.singleEnvelope;
     extra.sliceStarts = { 0, 2048 };
     extra.sliceEnvelopes = { EnvelopeCurve::makeDefaultSlice(), EnvelopeCurve::makeDefaultOneshot() };
 
@@ -71,6 +75,10 @@ TEST_CASE("PlayExtraState XML round-trip preserves envelopes, slices and clamps 
     CHECK(restored.browserCategoryLabel == "Kick");
     CHECK(restored.singleEnvelope.count == 3);
     CHECK(restored.singleEnvelope.nodes[1].timeNorm == Catch::Approx(0.25f));
+    CHECK(restored.mseg.enabled);
+    CHECK(restored.mseg.target == ModTarget::Lfo2Speed);
+    CHECK(restored.mseg.depth == Catch::Approx(-0.75f));
+    CHECK(restored.mseg.curve.nodes[1].curve == Catch::Approx(0.2f));
     CHECK(restored.sliceStarts.size() == 2);
     CHECK(restored.sliceStarts[1] == 2048);
 
@@ -111,6 +119,11 @@ TEST_CASE("PlayPresetStore saves, lists, loads and deletes non-destructive .spla
     env.nodes[1] = { 0.4f, 0.85f, 0.0f };
     env.nodes[2] = { 1.0f, 0.0f, 0.0f };
     proc.setSingleEnvelope(env);
+    OneshotMseg mseg;
+    mseg.target = ModTarget::Resonance;
+    mseg.enabled = true;
+    mseg.curve = env;
+    proc.setMseg(mseg);
 
     juce::String err;
     REQUIRE(proc.savePreset("Midnight Pad", err));
@@ -123,6 +136,9 @@ TEST_CASE("PlayPresetStore saves, lists, loads and deletes non-destructive .spla
 
     REQUIRE(proc.loadPreset(list[0].file, err));
     CHECK(proc.parameters().getRawParameterValue(params::filterCutoff)->load() == Catch::Approx(1200.0f).margin(5.0f));
+    CHECK(proc.extraState().mseg.enabled);
+    CHECK(proc.extraState().mseg.target == ModTarget::Resonance);
+    CHECK(proc.extraState().mseg.curve.nodes[1].level == Catch::Approx(0.85f));
     CHECK(proc.singleEnvelope().nodes[1].timeNorm == Catch::Approx(0.4f));
 
     // Original audio file is completely untouched
@@ -233,6 +249,30 @@ TEST_CASE("PlayProcessor links velSens and startRand bidirectionally with Mod Ma
     CHECK((int) std::lround(proc.parameters().getRawParameterValue(params::modSlotDst[2])->load()) == (int) ModTarget::SampleStart);
     CHECK(proc.parameters().getRawParameterValue(params::modSlotAmt[2])->load() == Catch::Approx(0.40f).margin(0.01f));
     CHECK(proc.parameters().getRawParameterValue(params::lfo1Rate)->load() == Catch::Approx(3.5f).margin(0.1f));
+}
+
+TEST_CASE("Play commits shared stars even when the editor or processor closes", "[play][database][favorites]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("sonicator.sqlite");
+    Database db(file);
+    SampleRepository repo(db);
+    repo.createTables();
+    SampleRecord record;
+    record.filePath = t.wave("star.wav", 440, 1, 1024).getFullPathName();
+    record.fileName = "star.wav";
+    const auto id = repo.upsert(record);
+    {
+        PlayProcessor proc(file, t.dir.getChildFile("settings.json"), t.dir.getChildFile("presets"));
+        proc.setCatalogStar(id, true, {});
+    }
+    REQUIRE(repo.findById(id).has_value());
+    CHECK(repo.findById(id)->starred);
+    {
+        PlayProcessor proc(file, t.dir.getChildFile("settings.json"), t.dir.getChildFile("presets"));
+        proc.setCatalogStar(id, false, {});
+    }
+    CHECK_FALSE(repo.findById(id)->starred);
 }
 
 TEST_CASE("PlayProcessor consumes fresh play-pending-load handoff and ignores stale entries", "[play][state]")

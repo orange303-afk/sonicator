@@ -108,6 +108,7 @@ private:
         float releaseStep = 0.0f;
 
         // Custom curve (for Oneshot/Loop/Slice)
+        OneshotMseg mseg;
         EnvelopeCurve customEnv;
 
         // Instrument articulation & AHDSR states
@@ -161,23 +162,17 @@ private:
         float velocity = 0.0f;
     };
 
-    // Bounded retirement queue so audio thread never destroys shared_ptr.
-    // Entries are tagged with the audio block epoch and retirement timestamp so a superseded
-    // asset/slice table is only destroyed after at least one full audio block completed post-swap
-    // (or after 250 ms when the host is stopped / unprepared).
+    // Only the publisher owns or destroys snapshots. The single audio reader announces
+    // entry/exit with an odd/even epoch, and retains its last asset between blocks.
     template <typename T>
     struct RetiredEntry
     {
         std::shared_ptr<const T> ptr;
-        uint64_t epoch = 0;
-        juce::uint32 retiredAtMs = 0;
+        uint64_t epoch;
     };
-
-    static constexpr int retireCap = 64;
-    std::array<RetiredEntry<LoadedPlayAsset>, retireCap> retiredAssets {};
-    std::array<RetiredEntry<SliceTableSnapshot>, retireCap> retiredSlices {};
-    int retiredAssetCount = 0;
-    int retiredSliceCount = 0;
+    std::vector<RetiredEntry<LoadedPlayAsset>> retiredAssets;
+    std::vector<RetiredEntry<SliceTableSnapshot>> retiredSlices;
+    std::atomic<const LoadedPlayAsset*> retainedVoiceAsset {nullptr};
     juce::CriticalSection publishLock;
 
     std::atomic<uint64_t> audioBlockEpoch { 0 };

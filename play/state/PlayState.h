@@ -9,7 +9,7 @@ namespace sonicator::play {
 
 struct PlayExtraState
 {
-    static constexpr int currentVersion = 1;
+    static constexpr int currentVersion = 2;
     static constexpr int defaultWidth = 1140;
     static constexpr int defaultHeight = 740;
     static constexpr int minimumWidth = 940;
@@ -44,6 +44,7 @@ struct PlayExtraState
     int windowHeight = defaultHeight;
     int sidebarWidth = 252;
 
+    OneshotMseg mseg;
     EnvelopeCurve singleEnvelope = EnvelopeCurve::makeDefaultOneshot();
     std::vector<int64_t> sliceStarts;
     std::vector<EnvelopeCurve> sliceEnvelopes;

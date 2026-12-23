@@ -15,8 +15,8 @@ namespace sonicator::play {
 // Left sidebar matching the Studio aesthetic:
 // Search + Star filter, Tags/Type/Show filter chips, movable splitters between
 // expandable LIBRARIES folder tree, FAVORITES list, and virtualized FILES list.
-// Strictly read-only against Sonicator's live SQLite catalog.
-class PlayBrowserPanel final : public juce::Component
+// Queries are read-only. File stars are written by the processor.
+class PlayBrowserPanel final : public juce::Component, private juce::Timer
 {
 public:
     struct FilterOptions
@@ -95,6 +95,7 @@ public:
     std::function<void(std::unique_ptr<juce::Component>, juce::Rectangle<int> screenAnchor, int w, int h)> onShowPopover;
     std::function<void()> onDismissPopover;
 
+    std::function<void(int64_t, bool, std::function<void(juce::String)>)> onSetStarred;
     void paint(juce::Graphics&) override;
     void resized() override;
     void mouseMove(const juce::MouseEvent&) override;
@@ -114,6 +115,7 @@ private:
         int depth = 0;
         bool hasChildren = false;
         bool expanded = false;
+        int64_t sampleId = 0;
     };
 
     class SectionList final : public juce::Component,
@@ -137,6 +139,7 @@ private:
         void setHeaderCountText(const juce::String& text);
         juce::Rectangle<int> headerCountBounds() const noexcept { return headerCountRect; }
 
+        std::function<void(int64_t, bool)> onStar;
         std::function<void(int)> onPick;
         std::function<void(int)> onToggleExpand;
         std::function<void()> onToggleCollapsed;
@@ -227,6 +230,8 @@ private:
     void updateFilterChips();
     void updateSearchClearVisibility();
     void openReadOnlyCatalog();
+    void timerCallback() override;
+    int64_t observedVersion = -1;
     int splitterAt(juce::Point<int> p) const noexcept;
 
     juce::File dbFile;

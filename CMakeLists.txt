@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 # systems). 10.15 is the last system the Intel Macs that cannot run Big Sur receive; an arm64 slice
 # is promoted to 11.0 by the toolchain because no Apple Silicon Mac runs anything older.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(Sonicator VERSION 0.8.3 LANGUAGES C CXX)
+project(Sonicator VERSION 0.9.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -201,6 +201,13 @@ FetchContent_Declare(libsamplerate
     URL "https://github.com/libsndfile/libsamplerate/archive/refs/tags/0.2.2.tar.gz"
     URL_HASH SHA256=16e881487f184250deb4fcb60432d7556ab12cb58caea71ef23960aec6c0405a)
 FetchContent_MakeAvailable(libsamplerate)
+set(WAVPACK_ENABLE_ASM OFF CACHE BOOL "" FORCE)
+set(WAVPACK_ENABLE_THREADS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(wavpack
+    URL "https://codeload.github.com/dbry/WavPack/tar.gz/refs/tags/5.9.0"
+    URL_HASH SHA256=2a53e50aefd8c9f04a0828a0e1ef77b6f4c17b0ef6964ad234ab295f313b7d6d)
+FetchContent_MakeAvailable(wavpack)
+set_target_properties(wavpack PROPERTIES POSITION_INDEPENDENT_CODE ON)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 if("${SONICATOR_BUILD_TESTING_SAVED}" STREQUAL "")
     set(BUILD_TESTING ON CACHE BOOL "" FORCE)
@@ -231,6 +238,7 @@ add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/voc/VocAudioFormat.cpp
     core/iff/IffAudioFormat.cpp
     core/caf/CafAudioFormat.cpp
+    core/audio/WavPackAudioFormat.cpp
     core/mpc/MpcSndAudioFormat.cpp core/mpc/MpcProgram.cpp core/mpc/MpcInstrument.cpp
     core/akai/AkpProgram.cpp core/akai/AkpInstrument.cpp
     core/kurzweil/KrzFile.cpp core/kurzweil/KrzInstrument.cpp
@@ -299,7 +307,7 @@ target_compile_definitions(SonicatorCore PUBLIC
     SONICATOR_ENABLE_ONNX=$<BOOL:${SONICATOR_ENABLE_ONNX}>)
 target_link_libraries(SonicatorCore PUBLIC
     juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography ZLIB::ZLIB xmp_static
-    SampleRate::samplerate lame_static)
+    SampleRate::samplerate lame_static WavPack::WavPack)
 if(SONICATOR_ENABLE_ONNX)
     target_sources(SonicatorCore PRIVATE core/ml/OnnxAudioClassifier.cpp)
     target_link_libraries(SonicatorCore PUBLIC onnxruntime_lib)
