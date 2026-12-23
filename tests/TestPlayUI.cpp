@@ -22,11 +22,11 @@ bool hasDefaultCornerResizer(const juce::Component& root)
     return false;
 }
 
-void saveSnapshot(juce::Component& comp, const juce::File& file)
+void saveSnapshot(juce::Component& comp, const juce::File& file, int trimBottom = 0)
 {
     file.getParentDirectory().createDirectory();
     file.deleteFile();
-    auto img = comp.createComponentSnapshot(comp.getLocalBounds(), true, 1.0f);
+    auto img = comp.createComponentSnapshot(comp.getLocalBounds().withTrimmedBottom(trimBottom), true, 1.0f);
     juce::PNGImageFormat png;
     juce::FileOutputStream os(file);
     REQUIRE(os.openedOk());
@@ -255,11 +255,13 @@ TEST_CASE("PlayEditor omits JUCE corner resizer, switches modes and renders Stud
         mseg.curve.nodes[2] = {0.72f, 0.26f, 0.5f};
         mseg.curve.nodes[3] = {1, 0.5f, 0};
         proc.setMseg(mseg);
+        editor->msegButton().setToggleState(true, juce::dontSendNotification);
         editor->waveformStage().setMsegCurve(mseg.curve);
         editor->waveformStage().setMsegEditor(true);
-        saveSnapshot(*editor, shotDir.getChildFile("play-shot-mseg.png"));
+        saveSnapshot(*editor, shotDir.getChildFile("play-shot-mseg.png"), 26); // Omit the machine-specific status path.
         editor->waveformStage().setMsegEditor(false);
         proc.setMseg({});
+        editor->msegButton().setToggleState(false, juce::dontSendNotification);
     }
 
     // Verify Oneshot fade slopes render cleanly when enabled

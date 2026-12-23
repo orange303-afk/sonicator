@@ -1329,30 +1329,28 @@ void PlayWaveformStage::paintEnvelope(juce::Graphics& g, const juce::Rectangle<f
                                       const EnvelopeCurve& env, bool editable)
 {
     if (env.count < 2 || r.getWidth() < 8.0f) return;
-    constexpr int samples = 192;
-    std::array<juce::Point<float>, samples + 1> pts {};
-    for (int i = 0; i <= samples; ++i)
+    const auto point = [&](float time, float level)
     {
-        const float t = (float) i / (float) samples;
-        pts[(size_t) i] = {
-            r.getX() + r.getWidth() * t,
-            r.getBottom() - r.getHeight() * env.evaluate(t)
-        };
-    }
-
-    juce::Path line;
-    juce::Path fill;
-    line.startNewSubPath(pts[0]);
-    fill.startNewSubPath(pts[0].x, r.getBottom());
-    fill.lineTo(pts[0]);
-    for (size_t i = 1; i + 1 < pts.size(); ++i)
+        return juce::Point<float>(r.getX() + r.getWidth() * time, r.getBottom() - r.getHeight() * level);
+    };
+    juce::Path line, fill;
+    const auto first = point(env.nodes[0].timeNorm, env.nodes[0].level);
+    line.startNewSubPath(first);
+    fill.startNewSubPath(first.x, r.getBottom());
+    fill.lineTo(first);
+    for (int i = 1; i < env.count; ++i)
     {
-        const auto mid = (pts[i] + pts[i + 1]) * 0.5f;
-        line.quadraticTo(pts[i], mid);
-        fill.quadraticTo(pts[i], mid);
+        const auto& left = env.nodes[(size_t)i - 1];
+        const auto& right = env.nodes[(size_t)i];
+        const int steps = std::max(1, juce::roundToInt((right.timeNorm - left.timeNorm) * 192));
+        for (int step = 1; step <= steps; ++step)
+        {
+            const float t = left.timeNorm + (right.timeNorm - left.timeNorm) * ((float)step / (float)steps);
+            const auto p = step == steps ? point(right.timeNorm, right.level) : point(t, env.evaluate(t));
+            line.lineTo(p);
+            fill.lineTo(p);
+        }
     }
-    line.lineTo(pts.back());
-    fill.lineTo(pts.back());
     fill.lineTo(r.getRight(), r.getBottom());
     fill.closeSubPath();
 

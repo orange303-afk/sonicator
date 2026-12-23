@@ -172,6 +172,8 @@ Click the star beside a file to change its favorite status in the shared catalog
 
 In Oneshot, choose *MSEG → Edit curve*. Double-click to add or remove a point. Drag points to move them, or drag between two points vertically to bend the segment. Choose a destination and depth, then select *Enable modulation*. The curve follows each note from its playback start to its end alongside the ADSR. Targets include pitch, gain, pan, cutoff, resonance and either LFO's depth or rate. Projects and Play presets remember the curve.
 
+#plate("/docs/manual/assets/play-mseg.png", [Figure 22.2 — A four-point cutoff envelope over the Oneshot playback range. The horizontal centre line is neutral. Filled stars in Files mark shared favorites.])
+
 See the #link("https://github.com/orange303-afk/sonicator/blob/v0.9.0/docs/PLAY.md")[SONICATOR Play guide]
 for the controls and supported instruments.
 

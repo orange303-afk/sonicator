@@ -749,6 +749,7 @@ PlayEditor::PlayEditor(PlayProcessor& owner)
                 else if (id >= 90) current.depth = (id - 100) / 10.0f;
                 else current.target = (ModTarget)(id - 10);
                 safe->processor.setMseg(current, true, generation);
+                safe->msegBtn.setToggleState(current.enabled, juce::dontSendNotification);
             });
     };
     modBtn.onClick = [this] { openModPopover(); };
@@ -1057,6 +1058,7 @@ void PlayEditor::syncFromProcessor()
     presetNameBtn.setButtonText(extra.presetName.isNotEmpty() ? extra.presetName : "Init");
     waveform.setAsset(asset);
     waveform.setRefToneEnabled(processor.engine().isRefToneEnabled());
+    msegBtn.setToggleState(extra.mseg.enabled, juce::dontSendNotification);
     waveform.setMsegCurve(extra.mseg.curve);
     waveform.setSingleEnvelope(extra.singleEnvelope);
     waveform.setSlices(processor.sliceRegions(), extra.selectedSlice);

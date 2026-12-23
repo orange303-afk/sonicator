@@ -1538,7 +1538,7 @@ void PlayBrowserPanel::runQuery()
 
     queryRunner->request(std::move(req), [this, safe = juce::Component::SafePointer<PlayBrowserPanel>(this)](LibraryQueryResult res)
     {
-        if (!safe) return;
+        if (!safe || res.generation + 1 != nextQueryGen) return;
         if (res.error.isNotEmpty())
         {
             statusText = res.error;

@@ -251,6 +251,58 @@ TEST_CASE("PlayProcessor links velSens and startRand bidirectionally with Mod Ma
     CHECK(proc.parameters().getRawParameterValue(params::lfo1Rate)->load() == Catch::Approx(3.5f).margin(0.1f));
 }
 
+TEST_CASE("Closed Play instances restore independent MSEG patches and reproduce the saved audio", "[play][state][mseg]")
+{
+    TestDirectory t;
+    const auto sample = t.wave("recall.wav", 440, 2, 16384);
+    const auto db = t.dir.getChildFile("catalog.sqlite");
+    const auto settings = t.dir.getChildFile("settings.json");
+    const auto presets = t.dir.getChildFile("presets");
+    auto waitForLoad = [](PlayProcessor& processor)
+    {
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000;
+        while (!processor.currentAsset() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+        REQUIRE(processor.currentAsset() != nullptr);
+    };
+    auto render = [](PlayProcessor& processor)
+    {
+        processor.prepareToPlay(44100, 2048);
+        juce::AudioBuffer<float> audio(2, 2048);
+        juce::MidiBuffer notes;
+        notes.addEvent(juce::MidiMessage::noteOn(1, 60, 0.9f), 7);
+        notes.addEvent(juce::MidiMessage::noteOn(1, 65, 0.7f), 179);
+        processor.processBlock(audio, notes);
+        return audio;
+    };
+
+    PlayProcessor original(db, settings, presets);
+    original.requestLoadFile(sample);
+    waitForLoad(original);
+    OneshotMseg shape;
+    shape.enabled = true;
+    shape.target = ModTarget::Pitch;
+    shape.depth = -0.5f;
+    shape.curve.nodes[0] = {0, 0.95f, -0.3f};
+    shape.curve.nodes[1] = {1, 0.1f, 0};
+    original.setMseg(shape);
+    juce::MemoryBlock saved;
+    original.getStateInformation(saved);
+    const auto reference = render(original);
+    REQUIRE(reference.getMagnitude(0, 2048) > 0.001f);
+
+    PlayProcessor restored(db, settings, presets);
+    restored.setStateInformation(saved.getData(), (int)saved.getSize());
+    waitForLoad(restored);
+    auto actual = render(restored);
+    for (int ch = 0; ch < actual.getNumChannels(); ++ch)
+        actual.addFrom(ch, 0, reference, ch, 0, 2048, -1.0f);
+    CHECK(actual.getMagnitude(0, 2048) < 1.0e-5f);
+    restored.resetToInit();
+    CHECK_FALSE(restored.extraState().mseg.enabled);
+    CHECK(original.extraState().mseg.enabled);
+}
+
 TEST_CASE("Play commits shared stars even when the editor or processor closes", "[play][database][favorites]")
 {
     TestDirectory t;

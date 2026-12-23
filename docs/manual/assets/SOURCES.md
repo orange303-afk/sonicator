@@ -1,6 +1,6 @@
 # Manual plate provenance
 
-Every PNG in this folder is rendered by `tests/TestManualShots.cpp`
+Except for the Play plate described below, each PNG is rendered by `tests/TestManualShots.cpp`
 (`[.manual-shots]`) from the real components, against a temporary synthetic catalog of 313
 short WAV files, twelve tags, stars, metadata overrides, one duplicate pair, one missing file and
 one decode-error row. No image is a mockup and nothing comes from the owner's library.
@@ -15,6 +15,7 @@ SONICATOR_MANUAL_SHOT_DIR=$PWD/docs/manual/assets \
 
 | Plate | Chapter | Rendered from | State |
 |---|---|---|---|
+| `play-mseg.png` | 22 | `TestPlayUI.cpp` via `SONICATOR_PLAY_SHOT_DIR` | Four-point Oneshot MSEG and shared stars in a synthetic library. The status path is cropped. |
 | `workspace.png` | 3 | `MainComponent`, 1400×900 at 2× | Desktop library, 313 rows, no selection |
 | `folder-tree.png` | 3, 4 | folder tree component | Library root open, `Drums/Kicks` selected |
 | `table.png` | 5 | library table | First row selected, all columns visible |
