@@ -112,5 +112,18 @@ if /usr/bin/otool -l "$reaper_root/reaper_reasonicator.dylib" | /usr/bin/grep -q
     echo 'ReaSonicator payload carries a build-tree rpath' >&2
     exit 1
 fi
-/bin/sh "$temporary/expanded/reaper.pkg/Scripts/postinstall" "$package" / "$reaper_payload"
+# The integration script resolves the console user's home independently of the
+# staging volume. Redirect only the extracted copy to a disposable REAPER tree.
+fixture="$temporary/reaper-fixture"
+mv "$reaper_root/reaper-integration.sh" "$reaper_root/integration-under-test.sh"
+cat > "$reaper_root/reaper-integration.sh" <<'SH'
+#!/bin/sh
+exec /bin/sh "$(dirname "$0")/integration-under-test.sh" "$@" --reaper-root "${fixture:?}"
+SH
+export fixture
+postinstall="$temporary/expanded/reaper.pkg/Scripts/postinstall"
+/bin/sh "$postinstall" "$package" / "$reaper_payload" | grep -q 'state=reaper-not-found'
+mkdir -p "$fixture"
+/bin/sh "$postinstall" "$package" / "$reaper_payload"
+cmp "$reaper_root/reaper_reasonicator.dylib" "$fixture/UserPlugins/reaper_reasonicator.dylib"
 echo 'PASS: product choices, fixed payload locations, architecture and signature checks, licences and packaged postinstall scripts'
