@@ -14,8 +14,8 @@
 #section("Roots and folders")
 
 *LIBRARY → Add folder…* registers a folder as a root and indexes everything below it, recursively. The root
-stays visible in the tree even when it is empty. Subfolders appear only when they contain catalogued
-files; an empty directory is not discovered.
+stays visible even when empty. When a registered root is inside another root, the library
+shows it once under its parent. Other subfolders appear when they contain catalogued files.
 
 WavPack files (`.wv`) support mono and stereo playback, including floating-point audio. Search for
 `ext:wv` to see them. Hybrid files use the main stream only. Correction files (`.wvc`) are skipped.

@@ -1,5 +1,6 @@
 #include "core/settings/AppSettings.h"
 #include "core/jobs/AnalysisPermit.h"
+#include "core/smart/SmartAnalysisService.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <thread>
@@ -692,4 +693,49 @@ TEST_CASE("A parked decoder is quiet and a live limit wakes waiting workers", "[
     changed.notify_all();
     worker.join();
     CHECK(phase == 5);
+}
+
+TEST_CASE("A live scan resumes at a lower limit and keeps all rows", "[analysis-load][live-limit]")
+{
+    TestDirectory t;
+    const auto source = t.wave("loops/a.wav");
+    const auto folder = source.getParentDirectory();
+    for (int i = 1; i < 32; ++i)
+        REQUIRE(source.copyFileTo(folder.getChildFile(juce::String(i) + ".wav")));
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto exercise = [](auto& service)
+    {
+        service.setPaused(true);
+        service.setWorkerLimit(4);
+        service.setPaused(false);
+        service.setPaused(true);
+        service.setWorkerLimit(1);
+        for (int i = 0; i < 5000 && service.progress().activeWorkers > 0; ++i)
+            juce::Thread::sleep(1);
+        REQUIRE(service.progress().activeWorkers == 0);
+        service.setPaused(false);
+        int peak = 0;
+        for (int i = 0; i < 10000 && service.progress().running; ++i)
+        {
+            peak = std::max(peak, service.progress().activeWorkers);
+            juce::Thread::sleep(1);
+            if (service.progress().processed >= 4) break;
+        }
+        CHECK(peak <= 1);
+        service.setWorkerLimit(8);
+        REQUIRE(service.waitUntilFinished(60000));
+        CHECK(service.progress().failed == 0);
+        CHECK(service.progress().processed == 32);
+    };
+    IndexingService index(repo);
+    index.setWorkerLimit(8);
+    REQUIRE(index.start({folder.getFullPathName()}));
+    exercise(index);
+    REQUIRE(repo.count() == 32);
+    SmartAnalysisService smart(repo, 8);
+    REQUIRE(smart.startFolder(folder.getFullPathName()));
+    exercise(smart);
+    CHECK(repo.count() == 32);
 }
