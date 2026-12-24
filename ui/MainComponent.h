@@ -265,6 +265,7 @@ private:
     SearchField search;
     studio::Chip libraryMenu { "LIBRARY" };
     juce::TextButton addFolder { "+ Add folder" }, rescan { "Rescan" }, reanalyze { "Reanalyze all" }, newFiles { "New files" }, smartButton { "Smart metadata" };
+    juce::TextButton scanLoad;
     juce::TextButton pause { "Pause" }, cancel { "Cancel" }, settings { "Settings" };
     studio::Chip tagFilter { "Tags" }, starredButton { "Starred" },
                  clearFilters { "Clear filters" };

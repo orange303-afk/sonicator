@@ -296,6 +296,10 @@ TEST_CASE("Analysis presets display the effective count and remember Custom", "[
     auto* threads = dynamic_cast<juce::ComboBox*>(findDescendantWithID(panel, "settingsCustomWorkers"));
     REQUIRE(mode);
     REQUIRE(threads);
+    auto* automatic = dynamic_cast<juce::ToggleButton*>(findDescendantWithID(panel, "settingsAutoSmartAnalysis"));
+    REQUIRE(automatic);
+    automatic->setToggleState(false, juce::sendNotificationSync);
+    CHECK_FALSE(changed.autoSmartAnalysis);
     CHECK(mode->getText() == "Balanced");
     CHECK_FALSE(threads->isEnabled());
     CHECK(threads->getSelectedId() == 2);

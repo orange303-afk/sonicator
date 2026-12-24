@@ -1,4 +1,5 @@
 #include "IndexingService.h"
+#include "core/jobs/AnalysisPermit.h"
 #include "core/audio/StereoPair.h"
 #include "core/disc/DiscContentIndexer.h"
 #include "core/smart/AssetAnalyzer.h"
@@ -93,7 +94,14 @@ void IndexingService::setPaused(bool value)
     }
     pauseCondition.notify_all();
 }
-IndexingProgress IndexingService::progress() const { std::lock_guard lock(stateMutex); return state; }
+IndexingProgress IndexingService::progress() const
+{
+    std::lock_guard lock(stateMutex);
+    auto snapshot = state;
+    snapshot.activeWorkers = activeWorkers.load();
+    snapshot.workers = juce::jlimit(1, workerLimit.load(), (int)std::thread::hardware_concurrency());
+    return snapshot;
+}
 std::vector<int64_t> findMissingIds(const std::vector<PathEntry>& rows,
                                     const std::unordered_set<std::string>& discoveredPaths,
                                     const juce::StringArray& roots,
@@ -124,9 +132,9 @@ bool IndexingService::checkpoint()
 }
 void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, std::set<juce::String>* affected)
 {
-    const int workerCount = juce::jlimit(1, scanWorkers,
+    const int workerCount = juce::jlimit(1, (int)std::min<size_t>(8, pending.size()),
         (int) juce::jmax(1u, std::thread::hardware_concurrency()));
-    { std::lock_guard lock(stateMutex); state.workers = workerCount; }
+
     std::deque<AnalysisOutcome> completed;
     std::atomic<size_t> nextIndex { 0 };
     // Reserve every slot before launching so early exits cannot signal premature completion.
@@ -138,13 +146,6 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
     // Bounded, so a fast analyzer cannot pile thousands of records up in memory.
     const size_t maxPending = (size_t) workerCount * 2 + 1;
     const auto stopRequested = [this, &abort] { return cancelled.load() || abort.load(); };
-
-    const auto workerCheckpoint = [this, &stopRequested]
-    {
-        std::unique_lock lock(pauseMutex);
-        pauseCondition.wait(lock, [&] { return !paused || stopRequested(); });
-        return stopRequested();
-    };
 
     struct WorkerDone
     {
@@ -165,7 +166,7 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
     };
 
     auto body = [this, &pending, &completed, &nextIndex, &runningWorkers, &allWorkersDone,
-                 maxPending, &stopRequested, &workerCheckpoint]
+                 maxPending, &stopRequested]
     {
         WorkerDone done { runningWorkers, allWorkersDone, pipelineMutex, pipelineChanged };
         for (;;)
@@ -173,14 +174,15 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
             if (stopRequested()) break;
             const size_t index = nextIndex.fetch_add(1);
             if (index >= pending.size()) break;
-            if (workerCheckpoint()) break; // pause and cancel are honoured between files
+            AnalysisPermit permit(pauseMutex, pauseCondition, paused, workerLimit, activeWorkers);
+            if (permit.shouldStop(stopRequested)) break;
             const auto& entry = pending[index];
             { std::lock_guard lock(stateMutex); state.current = entry.file.getFileName(); }
             SampleRecord result;
             try
             {
                 ScanIssues::Watch watch(issues, entry.file.getFullPathName());
-                const auto check = [&] { watch.beat(); return workerCheckpoint(); };
+                const auto check = [&] { return permit.shouldStop(stopRequested, &watch); };
                 result = FileScanner::isMetadataOnlyFormat(entry.file)
                     ? analyzeMetadataAsset(entry.file, check)
                     : BasicAnalyzer().analyzeAndHash(entry.file, check);
@@ -285,7 +287,6 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
 }
 void IndexingService::run()
 {
-    scanWorkers = workerLimit.load();
     try
     {
         // The crash-recovery marker belongs to a single scan writer per catalog.

@@ -220,13 +220,22 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
         refreshSpectrumCacheNote();
     };
     generalContent.addAndMakeVisible(loadKey);
+    generalContent.addAndMakeVisible(autoSmartAnalysis);
+    autoSmartAnalysis.setComponentID("settingsAutoSmartAnalysis");
+    autoSmartAnalysis.setToggleState(initial.autoSmartAnalysis, juce::dontSendNotification);
+    autoSmartAnalysis.setTooltip("Basic analysis still runs during indexing. Full scan always includes Smart analysis.");
+    autoSmartAnalysis.onClick = [this]
+    {
+        current.autoSmartAnalysis = autoSmartAnalysis.getToggleState();
+        notifySettings();
+    };
     generalContent.addAndMakeVisible(analysisLoad);
     generalContent.addAndMakeVisible(customWorkers);
     loadKey.setText("Analysis load", juce::dontSendNotification);
     loadKey.setFont(studio::controlFont());
     analysisLoad.setComponentID("settingsAnalysisLoad");
     customWorkers.setComponentID("settingsCustomWorkers");
-    analysisLoad.setTooltip("Thread limit for the next indexing, metadata or spectral analysis job");
+    analysisLoad.setTooltip("Applies to running indexing and Smart analysis jobs and the next spectral analysis");
     customWorkers.setTooltip("Maximum number of worker threads per analysis job");
     analysisLoad.addItemList({"Eco", "Balanced", "Performance", "Custom"}, 1);
     analysisLoad.setSelectedId((int)initial.analysisLoad, juce::dontSendNotification);
@@ -657,6 +666,7 @@ void SettingsPanel::updateSectionVisibility()
     // Plugin mode hides the controls the host owns, not the whole General page.
     const bool showLibrary = !pluginMode;
     loadKey.setVisible(showLibrary);
+    autoSmartAnalysis.setVisible(showLibrary);
     analysisLoad.setVisible(showLibrary);
     customWorkers.setVisible(showLibrary);
     cacheLimit.setVisible(showLibrary);
@@ -1059,6 +1069,10 @@ void SettingsPanel::layoutGeneralPage(juce::Rectangle<int> area)
             customWorkers.setBounds(area.removeFromRight(116));
             area.removeFromRight(studio::spacingTight);
             analysisLoad.setBounds(area);
+        });
+        add(studio::controlHeight, studio::spacingTight, [this](juce::Rectangle<int> area)
+        {
+            autoSmartAnalysis.setBounds(area.withTrimmedLeft(labelColumn));
         });
         add(studio::controlHeight, studio::spacing, [this](juce::Rectangle<int> area)
         {

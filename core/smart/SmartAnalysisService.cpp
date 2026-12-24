@@ -1,6 +1,7 @@
 #include "AcousticClassifierService.h"
 #include "GenreContextExtractor.h"
 #include "SmartAnalysisService.h"
+#include "core/jobs/AnalysisPermit.h"
 #include "AbletonAsd.h"
 #include "AiffMetadata.h"
 #include "NameHeuristics.h"
@@ -281,7 +282,9 @@ void SmartAnalysisService::setPaused(bool value)
 SmartProgress SmartAnalysisService::progress() const
 {
     std::lock_guard lock(stateMutex);
-    return state;
+    auto snapshot = state;
+    snapshot.activeWorkers = activeWorkers.load();
+    return snapshot;
 }
 bool SmartAnalysisService::checkpoint()
 {
@@ -673,17 +676,17 @@ struct SmartAnalysisService::PendingSample
         revision = owner.repo.smartRevision(id);
         result = pool.submit(ExtractionPool::Task([source = *record, &owner, &pool]
         {
-            if (owner.isThreadRunning())
+            if (!owner.isThreadRunning())
             {
-                std::unique_lock lock(owner.pauseMutex);
-                owner.pauseCondition.wait(lock, [&]
-                {
-                    return !owner.paused || owner.cancelled || pool.stoppingWhileLocked();
-                });
-                if (owner.cancelled || pool.stoppingWhileLocked()) return SmartCollection{};
+                ScanIssues::Watch watch(owner.issues, source.filePath);
+                return collect(source, [&] { watch.beat(); return owner.cancelled.load(); });
             }
+            AnalysisPermit permit(owner.pauseMutex, owner.pauseCondition, owner.paused,
+                                  owner.workerLimit, owner.activeWorkers);
+            const auto stop = [&] { return owner.cancelled || pool.stoppingWhileLocked(); };
+            if (permit.shouldStop(stop)) return SmartCollection{};
             ScanIssues::Watch watch(owner.issues, source.filePath);
-            return collect(source, [&owner, &watch] { watch.beat(); return owner.cancelled.load(); });
+            return collect(source, [&] { return permit.shouldStop(stop, &watch); });
         }));
     }
 };
@@ -863,7 +866,6 @@ bool SmartAnalysisService::refreshSample(int64_t sampleId)
 }
 void SmartAnalysisService::run()
 {
-    const int workerCount = workerLimit.load();
     const auto catalogPath = repo.catalogPath();
     std::unique_lock finalDrain(queueMutex, std::defer_lock);
     try
@@ -922,14 +924,14 @@ void SmartAnalysisService::run()
                     }
                     if (!started && ids.size() > 1)
                     {
-                        pool.start(workerCount);
+                        pool.start(8);
                         started = true;
                     }
                     pending.emplace_back(*this, id, pool);
                 }
                 catch (const std::exception& e) { failed(id, e); }
                 // Publish in input order and bound memory even behind a slow decoder.
-                if (pending.size() >= (size_t)workerCount * 2) publishNext();
+                if (pending.size() >= (size_t)workerLimit.load() * 2) publishNext();
             }
             while (!pending.empty() && !checkpoint()) publishNext();
         };

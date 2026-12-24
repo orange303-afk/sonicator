@@ -117,6 +117,7 @@ struct AppSettings
     enum class Load { Eco = 1, Balanced, Performance, Custom };
     Load analysisLoad = Load::Balanced;
     int customWorkers = 3;
+    bool autoSmartAnalysis = true;
     int analysisWorkers() const
     {
         switch (analysisLoad)

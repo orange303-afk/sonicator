@@ -48,8 +48,11 @@ shows newly built and cached spectrograms separately.
 
 In *Settings → General → Library*, choose *Analysis load*. Eco uses one worker, Balanced
 uses two by default, Performance uses four, and Custom lets you choose one to eight.
-The limit applies to each new indexing, metadata or spectral analysis job. Choose Eco to
-leave more CPU time for your DAW. A running job keeps its current setting.
+During indexing or Smart analysis, click *Load* beside Pause to change the limit.
+The two numbers show busy workers and the limit. Active decoders can finish their current
+step before a lower limit takes effect. Spectral analysis reads the limit at startup.
+Turn off *Run Smart analysis after indexing* to defer metadata work during ordinary scans.
+Basic analysis still runs. Full scan always includes Smart analysis.
 
 Before batch *Spectral analysis*, SONICATOR counts all missing or outdated spectra and
 estimates their size from up to 128 of those files. Actual sizes depend on compression. If the estimate exceeds the

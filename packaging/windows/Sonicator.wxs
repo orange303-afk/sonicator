@@ -26,6 +26,14 @@
     </Property>
     <Launch Condition="Installed OR (VersionNT64 AND WINDOWSBUILDNUMBER &gt;= 10240)"
             Message="SONICATOR requires 64-bit Windows 10 or later."/>
+    <!-- The released app has a file key path. Without a Signature row AppSearch
+         returns its containing folder. Keep explicit command-line and UI paths. -->
+    <Property Id="PREVIOUSAPPDIR" Secure="yes">
+      <ComponentSearch Id="PreviousSonicatorExe" Guid="DF116749-95E9-518C-85B0-316617C1F0F1" Type="file"/>
+    </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes"/>
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSAPPDIR]" Before="CostFinalize"
+                 Sequence="both" Condition="WIX_UPGRADE_DETECTED AND PREVIOUSAPPDIR AND NOT INSTALLFOLDER"/>
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="SONICATOR">
 <?if $(var.ReaperPayload) = 1 ?>

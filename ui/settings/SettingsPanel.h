@@ -128,6 +128,7 @@ private:
     // The spectra cache is bulk data; its location is the user's choice, not the system disk's.
     juce::Label loadKey;
     juce::ComboBox analysisLoad, customWorkers;
+    juce::ToggleButton autoSmartAnalysis { "Run Smart analysis after indexing" };
     juce::ComboBox cacheLimit;
     juce::ToggleButton autoReports;
     juce::Label spectraKey, spectraLabel, spectrumCacheNote;

@@ -581,6 +581,7 @@ void MainComponent::applySettings(const AppSettings& next)
     if (!embeddedUi) appSettings.automaticCrashReports = next.automaticCrashReports;
     if (!embeddedUi)
     {
+        appSettings.autoSmartAnalysis = next.autoSmartAnalysis;
         appSettings.analysisLoad = next.analysisLoad;
         appSettings.customWorkers = next.customWorkers;
         if (indexer) indexer->setWorkerLimit(next.analysisWorkers());
@@ -641,6 +642,7 @@ void MainComponent::applySettings(const AppSettings& next)
             {
                 saved.automaticCrashReports = appSettings.automaticCrashReports;
                 saved.confirmPermanentDeletion = appSettings.confirmPermanentDeletion;
+                saved.autoSmartAnalysis = appSettings.autoSmartAnalysis;
                 saved.analysisLoad = appSettings.analysisLoad;
                 saved.customWorkers = appSettings.customWorkers;
                 saved.spectraLimitGB = appSettings.spectraLimitGB;

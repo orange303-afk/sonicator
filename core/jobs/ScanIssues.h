@@ -62,13 +62,19 @@ public:
             const std::lock_guard lock(issues.mutex);
             issues.active.erase(this);
         }
-        void beat(double at = now()) { last.store(at, std::memory_order_relaxed); }
+        void beat(double at = now())
+        {
+            last.store(at, std::memory_order_relaxed);
+            waiting = false;
+        }
+        void park() { waiting = true; }
 
     private:
         friend class ScanIssues;
         ScanIssues& issues;
         juce::String path;
         std::atomic<double> last;
+        std::atomic<bool> waiting { false };
         bool warned = false;
     };
 
@@ -80,6 +86,7 @@ public:
         juce::StringArray paths;
         for (auto* job : active)
         {
+            if (job->waiting) continue;
             if (paused) job->beat(at);
             const bool overdue = at - job->last.load(std::memory_order_relaxed) >= stallMs;
             if (overdue)

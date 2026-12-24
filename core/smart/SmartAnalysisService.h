@@ -17,6 +17,7 @@ struct SmartProgress
     bool running = false, paused = false, cancelled = false;
     SmartStage stage = SmartStage::Idle;
     int total = 0, processed = 0, failed = 0, stale = 0, verified = 0, reused = 0;
+    int activeWorkers = 0;
     ProgressClock clock;
     int verificationTotal = 0, verificationFailed = 0, phaseBaseline = 0;
     juce::String current, message, lastError;
@@ -50,7 +51,11 @@ public:
     bool retryFailed();
     explicit SmartAnalysisService(SampleRepository& r, int workers = 2)
         : Thread("Smart analysis"), repo(r), workerLimit(juce::jlimit(1, 8, workers)) {}
-    void setWorkerLimit(int n) { workerLimit = juce::jlimit(1, 8, n); }
+    void setWorkerLimit(int n)
+    {
+        { std::lock_guard lock(pauseMutex); workerLimit = juce::jlimit(1, 8, n); }
+        pauseCondition.notify_all();
+    }
     ~SmartAnalysisService() override;
     // Incremental pass: missing/stale/old-version results first, then fingerprint verification
     // of completed results so a changed, added or deleted sidecar is discovered at run start.
@@ -94,6 +99,7 @@ private:
     std::mutex pauseMutex;
     std::condition_variable pauseCondition;
     bool paused = false;
+    std::atomic<int> activeWorkers { 0 };
     std::mutex queueMutex;
     std::deque<int64_t> queue;
     std::set<int64_t> queued;

@@ -152,3 +152,35 @@ TEST_CASE("An ignored path only covers its own subtree", "[folder-index]")
     REQUIRE_FALSE(isPathIgnored("/other", entries));
     REQUIRE_FALSE(isPathIgnored("/a", {}));
 }
+
+TEST_CASE("Nested imports keep one visible chain and both registrations", "[folder-index]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("nested.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto drums = t.dir.getChildFile("DRUMS");
+    const auto lives = drums.getChildFile("LIVES");
+    const auto hats = lives.getChildFile("hats");
+    const auto sibling = t.dir.getChildFile("DRUMS2");
+    const auto empty = drums.getChildFile("OFFLINE");
+    const auto path = hats.getChildFile("loop.wav").getFullPathName();
+    repo.addRoot(hats.getFullPathName());
+    repo.addRoot(drums.getFullPathName());
+    repo.upsert(fileRecord(path));
+    const auto id = repo.findByPath(path)->id;
+    FolderIndexRequest request;
+    request.roots = juce::StringArray { hats.getFullPathName(), drums.getFullPathName(), sibling.getFullPathName(), empty.getFullPathName() };
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        const auto index = buildFolderIndex(repo, request);
+        REQUIRE(index.roots.size() == 2);
+        CHECK(index.roots.contains(sibling.getFullPathName()));
+        CHECK(index.children.at(drums.getFullPathName()).count(empty.getFullPathName()) == 1);
+        CHECK(index.children.at(drums.getFullPathName()).count(lives.getFullPathName()) == 1);
+        CHECK(index.children.at(lives.getFullPathName()).count(hats.getFullPathName()) == 1);
+        request.roots.move(0, 1);
+    }
+    CHECK(repo.roots().size() == 2);
+    CHECK(repo.findByPath(path)->id == id);
+}

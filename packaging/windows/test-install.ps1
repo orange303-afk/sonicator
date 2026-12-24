@@ -211,6 +211,20 @@ public static class SonicatorIconProbe {
     Assert-Features $false $false $false
     Assert-ReaperDisconnected
     Assert-UserData
+    # Exercise AppSearch with a custom path and no INSTALLFOLDER on upgrade.
+    $DefaultApp = $App
+    $CustomDirectory = Join-Path $env:ProgramFiles "Sonicator upgrade test $([guid]::NewGuid())"
+    $App = Join-Path $CustomDirectory 'SONICATOR.exe'
+    $ActiveMsi = $Msi
+    Invoke-Msi -Arguments @('/i', "`"$Msi`"", "INSTALLFOLDER=`"$CustomDirectory`"", 'ADDLOCAL=AppFeature')
+    Assert-Features $true $false $false
+    Invoke-Msi -Arguments @('/i', "`"$UpgradeMsi`"", 'ADDLOCAL=AppFeature')
+    $ActiveMsi = $UpgradeMsi
+    Assert-Features $true $false $false
+    if (Test-Path $DefaultApp) { throw 'Upgrade also installed a default copy' }
+    Invoke-Msi -Arguments @('/x', "`"$UpgradeMsi`"")
+    Assert-Features $false $false $false
+    $App = $DefaultApp
     foreach ($Feature in @('AppFeature', 'Vst3Feature', 'PlayFeature', 'ReaperFeature')) {
         $ActiveMsi = $Msi
         Invoke-Msi -Arguments @('/i', "`"$Msi`"", "ADDLOCAL=$Feature")

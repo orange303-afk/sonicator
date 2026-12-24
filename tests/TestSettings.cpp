@@ -280,6 +280,9 @@ TEST_CASE("Analysis load persists and rejects invalid settings", "[settings][ana
     REQUIRE(store.load().analysisWorkers() == 2);
     store.update([](AppSettings& s) { s.analysisLoad = AppSettings::Load::Custom; s.customWorkers = 7; });
     CHECK(store.load().analysisWorkers() == 7);
+    REQUIRE(store.load().autoSmartAnalysis);
+    store.update([](AppSettings& s) { s.autoSmartAnalysis = false; });
+    CHECK_FALSE(store.load().autoSmartAnalysis);
     REQUIRE(path.replaceWithText(R"({"analysisLoad":4,"customWorkers":999})"));
     CHECK(store.load().analysisWorkers() == 3);
     REQUIRE(path.replaceWithText(R"({"analysisLoad":99,"customWorkers":8})"));

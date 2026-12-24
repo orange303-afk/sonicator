@@ -1040,6 +1040,30 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
                 }
             });
     };
+    addChildComponent(scanLoad);
+    scanLoad.setComponentID("scanLoad");
+    scanLoad.setTooltip("Active workers / limit. Change the analysis load now.");
+    scanLoad.onClick = [this]
+    {
+        juce::PopupMenu menu;
+        menu.addItem(1, "Eco (1)");
+        menu.addItem(2, "Balanced (2)");
+        menu.addItem(3, "Performance (4)");
+        juce::PopupMenu custom;
+        for (int n = 1; n <= 8; ++n)
+            custom.addItem(10 + n, juce::String(n), true,
+                           appSettings.analysisLoad == AppSettings::Load::Custom && appSettings.customWorkers == n);
+        menu.addSubMenu("Custom", custom);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&scanLoad),
+            [safe = juce::Component::SafePointer<MainComponent>(this)](int choice)
+            {
+                if (!safe || choice == 0) return;
+                auto next = safe->appSettings;
+                next.analysisLoad = choice > 10 ? AppSettings::Load::Custom : static_cast<AppSettings::Load>(choice);
+                if (choice > 10) next.customWorkers = choice - 10;
+                safe->applySettings(next);
+            });
+    };
     pause.onClick = [this]
     {
         // Pause and Cancel act on whichever background job is running.
@@ -3052,6 +3076,19 @@ void MainComponent::timerCallback()
     const auto p = indexer->progress();
     const auto s = smart ? smart->progress() : SmartProgress {};
     const bool spectraRunning = spectralAnalysis && spectralAnalysis->isRunning();
+    const bool showLoad = !embeddedUi && (p.running || s.running);
+    if (showLoad)
+    {
+        const auto active = p.running ? p.activeWorkers : s.activeWorkers;
+        const auto limit = p.running ? p.workers : appSettings.analysisWorkers();
+        scanLoad.setButtonText("Load " + juce::String(active) + "/" + juce::String(limit));
+        scanLoad.setEnabled(settingsPanel == nullptr && embeddedSettingsPanel == nullptr);
+    }
+    if (scanLoad.isVisible() != showLoad)
+    {
+        scanLoad.setVisible(showLoad);
+        resized();
+    }
     const bool showProgress = p.running || s.running || spectraRunning;
     if (showProgress)
     {
@@ -3254,7 +3291,7 @@ void MainComponent::timerCallback()
     {
         reloadLibrary(); requestFolderTreeRefresh(); refreshFavorites();
         // New or changed audio invalidates its smart result; rebuild metadata in the background.
-        if (!retryingIndex && !fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running)
+        if (appSettings.autoSmartAnalysis && !retryingIndex && !fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running)
             autoMetadataStarted = smart->start();
         retryingIndex = false;
     }
@@ -3463,6 +3500,11 @@ void MainComponent::resized()
     auto footer = r.removeFromBottom(42).reduced(12,5);
     cancel.setBounds(footer.removeFromRight(70)); footer.removeFromRight(6);
     pause.setBounds(footer.removeFromRight(70)); footer.removeFromRight(6);
+    if (scanLoad.isVisible())
+    {
+        scanLoad.setBounds(footer.removeFromRight(96));
+        footer.removeFromRight(6);
+    }
     if (issuesButton.isVisible())
     {
         issuesButton.setBounds(footer.removeFromRight(114));

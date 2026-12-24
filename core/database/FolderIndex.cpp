@@ -1,4 +1,5 @@
 #include "FolderIndex.h"
+#include <algorithm>
 #include "PathRelocation.h"
 #include "core/database/AssetCompatibility.h"
 #include "core/disc/DiscContentIndexer.h"
@@ -33,6 +34,7 @@ bool isUnderAny(const juce::String& path, const juce::StringArray& roots)
 juce::String parentFolderOf(const juce::String& path)
 {
     const auto slash = juce::jmax(path.lastIndexOfChar('/'), path.lastIndexOfChar('\\'));
+    if (slash == 0 && path.length() > 1) return "/";
     return slash <= 0 ? juce::String() : path.substring(0, slash);
 }
 
@@ -60,6 +62,39 @@ FolderIndex buildFolderIndex(SampleRepository& repo, const FolderIndexRequest& r
     if (request.showAllSamples && ! request.revealIgnored)
         for (int i = index.roots.size(); --i >= 0;)
             if (isPathIgnored(index.roots[i], request.ignored)) index.roots.remove(i);
+
+    const auto connect = [&](juce::String folder)
+    {
+        for (const auto& root : index.roots)
+        {
+            if (!isUnder(folder, root)) continue;
+            while (folder != root)
+            {
+                const auto parent = parentFolderOf(folder);
+                if (parent.isEmpty()) break;
+                index.children[parent].insert(folder);
+                folder = parent;
+            }
+            break;
+        }
+    };
+
+    // A folder imported before its parent remains registered and addressable.
+    // Collapse only the library view, before choosing a boundary for each chain.
+    if (request.showAllSamples)
+    {
+        const auto registered = index.roots;
+        index.roots.clear();
+        for (const auto& candidate : registered)
+        {
+            const bool nested = std::any_of(registered.begin(), registered.end(), [&](const auto& parent)
+            {
+                return isUnder(candidate, parent) && !isUnder(parent, candidate);
+            });
+            if (!nested && !isUnderAny(candidate, index.roots)) index.roots.add(candidate);
+        }
+        for (const auto& path : registered) connect(path);
+    }
 
     std::set<juce::String> visitedFolders;
     int64_t last = 0;
@@ -89,19 +124,7 @@ FolderIndex buildFolderIndex(SampleRepository& repo, const FolderIndexRequest& r
 
             // Most files share folders. Build each ancestor chain once, not once per audio file.
             if (! visitedFolders.insert(folder).second) continue;
-            for (const auto& root : index.roots)
-            {
-                const auto boundary = withoutTrailingSeparator(root);
-                if (! isUnder(folder, boundary)) continue;
-                while (folder != boundary)
-                {
-                    const auto parent = parentFolderOf(folder);
-                    if (parent.isEmpty()) break;
-                    index.children[parent].insert(folder);
-                    folder = parent;
-                }
-                break;
-            }
+            connect(folder);
         }
 
         for (const auto& image : repo.recordsByIds(imageIds))

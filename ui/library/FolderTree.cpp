@@ -57,7 +57,7 @@ public:
         auto baseName = virtualFolder ? owner.virtualFolders.at(path).name
             : (image ? "[IMG] " : "") + juce::File(path).getFileName();
         // Only a registered root can be renamed from the library tree; subfolders keep the real name.
-        if (! image && ! virtualFolder && (owner.roots.contains(path) || owner.favoriteRoots.contains(path)))
+        if (! image && ! virtualFolder && owner.aliases.containsKey(path))
         {
             const auto alias = owner.aliases.getValue(path, {});
             if (alias.isNotEmpty()) baseName = alias;

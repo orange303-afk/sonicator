@@ -1,4 +1,5 @@
 #include "core/settings/AppSettings.h"
+#include "core/jobs/AnalysisPermit.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <thread>
@@ -631,4 +632,64 @@ TEST_CASE("An unchanged root scan leaves duplicate groups untouched", "[indexing
     CHECK_FALSE(index.progress().fatalError);
     CHECK(index.progress().skipped == 2);
     CHECK(repo.duplicateInfo(id)->groupSize == 2);
+}
+
+TEST_CASE("A parked decoder is quiet and a live limit wakes waiting workers", "[indexing][analysis-load]")
+{
+    ScanIssues issues;
+    ScanIssues::Watch watch(issues, "waiting.wav", 0);
+    juce::StringArray reports;
+    watch.park();
+    CHECK(issues.stalled(false, reports, 120000).isEmpty());
+    watch.beat(120000);
+    CHECK(issues.stalled(false, reports, 120001).isEmpty());
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::atomic<int> limit { 8 }, busy { 0 };
+    bool paused = false, cancel = false;
+    const auto stop = [&] { return cancel; };
+    AnalysisPermit first(mutex, changed, paused, limit, busy);
+    REQUIRE_FALSE(first.shouldStop(stop));
+    std::atomic<int> phase { 0 };
+    std::thread worker([&]
+    {
+        AnalysisPermit second(mutex, changed, paused, limit, busy);
+        if (second.shouldStop(stop)) return;
+        phase = 1;
+        while (phase == 1) std::this_thread::yield();
+        if (second.shouldStop(stop)) return;
+        phase = 3;
+        while (phase == 3) std::this_thread::yield();
+        if (second.shouldStop(stop)) phase = 5;
+    });
+    const auto waitFor = [](auto predicate)
+    {
+        for (int i = 0; i < 2000 && !predicate(); ++i) juce::Thread::sleep(1);
+        return predicate();
+    };
+    CHECK(waitFor([&] { return phase == 1; }));
+    {
+        std::lock_guard lock(mutex);
+        paused = true;
+        limit = 1;
+        phase = 2;
+    }
+    CHECK(waitFor([&] { return busy == 1; }));
+    { std::lock_guard lock(mutex); paused = false; }
+    changed.notify_all();
+    CHECK(busy == 1);
+    { std::lock_guard lock(mutex); limit = 8; }
+    changed.notify_all();
+    CHECK(waitFor([&] { return phase == 3; }));
+    {
+        std::lock_guard lock(mutex);
+        paused = true;
+        phase = 4;
+    }
+    CHECK(waitFor([&] { return busy == 1; }));
+    { std::lock_guard lock(mutex); cancel = true; }
+    changed.notify_all();
+    worker.join();
+    CHECK(phase == 5);
 }

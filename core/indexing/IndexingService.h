@@ -21,6 +21,7 @@ struct IndexingProgress
     int total = 0, processed = 0, analyzed = 0, skipped = 0, failed = 0, duplicates = 0;
     int discImages = 0, discSkipped = 0, discFailed = 0, discEntries = 0;
     int workers = 0; // analysis threads used by the current (or last) scan
+    int activeWorkers = 0;
     ProgressClock clock;
     int newFiles = 0, changedFiles = 0; // detected at precheck, including pending files
     juce::String current, message, discMessage;
@@ -39,7 +40,11 @@ public:
     bool retryFailed();
     explicit IndexingService(SampleRepository& r) : Thread("Library indexing"), repo(r) {}
     ~IndexingService();
-    void setWorkerLimit(int n) { workerLimit = juce::jlimit(1, 8, n); }
+    void setWorkerLimit(int n)
+    {
+        { std::lock_guard lock(pauseMutex); workerLimit = juce::jlimit(1, 8, n); }
+        pauseCondition.notify_all();
+    }
     bool start(const juce::StringArray& roots, bool force = false);
     // Discovers the registered folders but analyzes only paths that are not in the catalog yet.
     // Known files are left untouched, including changed, failed and older-version records.
@@ -59,7 +64,6 @@ public:
     bool waitUntilFinished(int timeoutMs) { return waitForThreadToExit(timeoutMs); }
 private:
     std::atomic<int> workerLimit { 4 };
-    int scanWorkers = 4;
     SampleRepository& repo;
     juce::StringArray folders;
     bool forceAnalysis = false;
@@ -71,6 +75,7 @@ private:
     std::mutex pauseMutex;
     std::condition_variable pauseCondition;
     bool paused = false;
+    std::atomic<int> activeWorkers { 0 };
     // The analysis pipeline: workers hand finished rows to the writer through these, and cancel()
     // wakes both sides. Only one scan runs at a time, so one set of conditions is enough.
     std::mutex pipelineMutex;
