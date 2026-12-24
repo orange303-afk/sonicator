@@ -115,7 +115,9 @@ for component in app vst3 au play-vst3 play-au; do
     /usr/bin/pkgbuild --analyze --root "$root" "$stage/$component.plist"
     # pkgbuild recognizes .app bundles for relocation, not JUCE's plugin BNDL payloads.
     if test "$component" = app; then
-        /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/$component.plist"
+        # Recent pkgbuild releases omit the relocation key from the generated plist.
+        /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/$component.plist" 2>/dev/null ||
+            /usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$stage/$component.plist"
         /usr/libexec/PlistBuddy -c 'Set :0:BundleOverwriteAction upgrade' "$stage/$component.plist"
     fi
     /usr/bin/pkgbuild --root "$root" --component-plist "$stage/$component.plist" \
