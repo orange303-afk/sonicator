@@ -1181,7 +1181,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     preview.onAction = [this] { if (isShowing()) library.focusForNavigation(); };
     preview.onSettingsChanged = [this] { persistPreviewSettings(); };
     preview.applyPersistedSettings(appSettings);
-    for (auto* button : std::array<juce::Button*,20>{&issuesButton,&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,&pause,&cancel,&settings,
+    for (auto* button : std::array<juce::Button*,21>{&scanLoad,&issuesButton,&addFolder,&rescan,&reanalyze,&newFiles,&smartButton,&pause,&cancel,&settings,
           &tagFilter,&starredButton,&typeFilter,&categoryFilter,&hideEmpty,&showLoops,&showOneShots,&clearFilters,&editTags,&previousPage,&nextPage})
     {
         button->setWantsKeyboardFocus(false); button->setMouseClickGrabsKeyboardFocus(false);

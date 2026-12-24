@@ -66,7 +66,8 @@ TEST_CASE("Toolbar buttons do not steal keyboard focus from library navigation",
     // Includes the compact library menu, the List/Cloud switch, the filters, the collection Save
     // chip and the Find similar results chip (hidden until a result set exists), and the Sound
     // Design category chip and the scan issues button (hidden until a failure or stall).
-    REQUIRE(buttons == 26);
+    REQUIRE(app.findChildWithID("scanLoad") != nullptr);
+    REQUIRE(buttons == 27);
 }
 TEST_CASE("Hide empty restores on startup and saves toggles without losing other settings", "[ui][settings][hide-empty]")
 {

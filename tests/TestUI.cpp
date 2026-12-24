@@ -144,8 +144,14 @@ TEST_CASE("Nested added roots share the same descendant hierarchy", "[ui][folder
     SampleRecord r; r.filePath = path+"/Drums/deep/kick.wav"; r.fileName = "kick.wav"; repo.upsert(r);
     FolderTree folders; folders.refresh(repo);
     auto* tree = dynamic_cast<juce::TreeView*>(folders.getChildComponent(0)); REQUIRE(tree != nullptr);
-    REQUIRE(tree->getRootItem()->getNumSubItems() == 2);
-    auto* nested = tree->getRootItem()->getSubItem(1); nested->setOpen(true);
+    REQUIRE(tree->getRootItem()->getNumSubItems() == 1);
+    auto* parent = tree->getRootItem()->getSubItem(0);
+    REQUIRE(parent->getUniqueName() == path);
+    parent->setOpen(true);
+    REQUIRE(parent->getNumSubItems() == 1);
+    auto* nested = parent->getSubItem(0);
+    REQUIRE(nested->getUniqueName() == testPath(path, "Drums"));
+    nested->setOpen(true);
     REQUIRE(nested->getNumSubItems() == 1);
     REQUIRE(nested->getSubItem(0)->getUniqueName() == testPath(path, "Drums/deep"));
 }
