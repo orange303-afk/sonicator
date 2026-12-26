@@ -8,18 +8,15 @@ CatalogSource::CatalogSource() : juce::Thread("ReaSonicator catalog") {}
 
 CatalogSource::~CatalogSource()
 {
-    signalThreadShouldExit();
-    stopThread(4000);
-    // The runner owns its own thread and joins in its destructor, before the repository goes.
-    indexRunner.reset();
-    repo.reset();
-    database.reset();
+    close();
 }
 
 void CatalogSource::close()
 {
-    signalThreadShouldExit();
-    stopThread(4000);
+    stopThread();
+    ++*generation;
+    pendingCallback = nullptr;
+    hasPending = false;
     indexRunner.reset();
     repo.reset();
     database.reset();
@@ -111,11 +108,12 @@ void CatalogSource::query(const LibraryFilter& filter, int offset, int limit, Pa
         pendingLimit = limit;
         pendingCallback = std::move(callback);
         hasPending = true;
-        ++generation;
+        ++*generation;
     }
-    // Thread::isThreadRunning is the authority, not a bool of ours: a worker that finished between
-    // this request and the last one must be restarted, or the request waits forever.
+    // Keep the worker alive between pages. A request used to arrive after the
+    // worker decided to exit but before isThreadRunning() became false.
     if (! isThreadRunning()) startThread();
+    notify();
 }
 
 void CatalogSource::setStarred(const std::vector<int64_t>& ids, bool starred)
@@ -127,18 +125,20 @@ void CatalogSource::setStarred(const std::vector<int64_t>& ids, bool starred)
 
 void CatalogSource::run()
 {
-    for (;;)
+    while (! threadShouldExit())
     {
+        wait(-1);
+        if (threadShouldExit()) return;
         LibraryFilter filter;
         int offset = 0, limit = 0, requestGeneration = 0;
         PageCallback callback;
         {
             const juce::ScopedLock lock(requestLock);
-            if (! hasPending) return;
+            if (! hasPending) continue;
             filter = pendingFilter;
             offset = pendingOffset;
             limit = pendingLimit;
-            requestGeneration = generation;
+            requestGeneration = generation->load();
             callback = std::move(pendingCallback);
             pendingCallback = nullptr;
             hasPending = false;
@@ -172,16 +172,11 @@ void CatalogSource::run()
 
         if (threadShouldExit()) return;
         auto shared = std::make_shared<Page>(std::move(page));
-        juce::MessageManager::callAsync([this, callback = std::move(callback),
+        juce::MessageManager::callAsync([generation = generation, callback = std::move(callback),
                                          shared, requestGeneration]
         {
             // A page that was overtaken while it ran is dropped, not painted over a newer one.
-            bool current = false;
-            {
-                const juce::ScopedLock lock(requestLock);
-                current = requestGeneration == generation;
-            }
-            if (current && callback) callback(std::move(*shared));
+            if (requestGeneration == generation->load() && callback) callback(std::move(*shared));
         });
     }
 }

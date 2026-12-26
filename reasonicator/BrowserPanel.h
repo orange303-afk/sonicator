@@ -37,8 +37,7 @@ public:
 private:
     void openCatalog();
     void refreshFolders();
-    void refreshRows(bool reset);
-    void requestPage();
+    void requestPage(bool append = false);
     void scheduleQuery(int delayMs = 250);
     void applyFilterChange();
     void showFiltersMenu();
@@ -77,11 +76,8 @@ private:
 
     LibraryFilter filter;
     int total = 0;
-    int requestedOffset = 0;
     bool queryPending = false;
     bool pageInFlight = false;
-    bool refreshAfterPage = false;
-    bool pageAppend = false;
     bool layoutLoaded = false;
     int treeHeight = 180, previewHeight = 180;
     int dragStartTree = 180, dragStartPreview = 180;

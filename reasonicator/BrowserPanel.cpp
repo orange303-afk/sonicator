@@ -20,10 +20,11 @@ constexpr int volumeHeight = 24;
 constexpr int pageSize = 400;
 constexpr int catalogTimer = 1;
 constexpr int playbackTimer = 2;
+constexpr int searchTimer = 3;
 
 juce::String countText(int shown, int total)
 {
-    if (total <= 0) return {};
+    if (total <= 0) return "No matching samples";
     if (shown >= total) return juce::String(total) + " samples";
     return juce::String(shown) + " of " + juce::String(total) + " samples";
 }
@@ -108,8 +109,7 @@ BrowserPanel::BrowserPanel()
     search.setIndents(8, 0);
     search.onTextChange = [this]
     {
-        filter.text = search.getText();
-        scheduleQuery();
+        if (filter.text != search.getText() || queryPending) scheduleQuery();
     };
     search.onReturnKey = [this]
     {
@@ -241,12 +241,7 @@ BrowserPanel::BrowserPanel()
     {
         showRowContextMenu(rows, screenPos);
     };
-    list.onNearEnd = [this]
-    {
-        if ((int) list.rowCount() >= total) return;
-        pageAppend = true;
-        requestPage();
-    };
+    list.onNearEnd = [this] { requestPage(true); };
     addAndMakeVisible(list);
 
     playButton.setTooltip("Play the selected sample through REAPER");
@@ -545,64 +540,39 @@ void BrowserPanel::refreshFolders()
 
 void BrowserPanel::scheduleQuery(int delayMs)
 {
-    queryPending = true;
-    if (delayMs <= 0) { queryPending = false; applyFilterChange(); return; }
-    juce::Component::SafePointer<BrowserPanel> safe(this);
-    juce::Timer::callAfterDelay(delayMs, [safe]
-    {
-        if (safe == nullptr) return;
-        safe->queryPending = false;
-        safe->applyFilterChange();
-    });
+    queryPending = delayMs > 0;
+    if (queryPending) startTimer(searchTimer, delayMs);
+    else applyFilterChange();
 }
 
 void BrowserPanel::applyFilterChange()
 {
-    pageAppend = false;
-    requestedOffset = 0;
+    stopTimer(searchTimer);
+    queryPending = false;
+    filter.text = search.getText();
+    statusLabel.setText("Searching...", juce::dontSendNotification);
     filtersButton.setButtonText(filter.hasTextOrTagFilter() || filter.folder.isNotEmpty()
                                     ? "Filters *" : "Filters");
-    refreshRows(true);
-}
-
-void BrowserPanel::refreshRows(bool reset)
-{
-    if (! catalog.isReady()) return;
-    if (reset)
-    {
-        if (pageInFlight)
-        {
-            refreshAfterPage = true;
-            return;
-        }
-        requestedOffset = 0;
-        pageAppend = false;
-    }
     requestPage();
 }
 
-void BrowserPanel::requestPage()
+void BrowserPanel::requestPage(bool append)
 {
     if (! catalog.isReady()) return;
-    if (pageInFlight) return;
+    if (append && (pageInFlight || queryPending || list.rowCount() >= total)) return;
+
+    // A replacement always starts at zero. CatalogSource delivers only the latest request.
+    const int offset = append ? list.rowCount() : 0;
     pageInFlight = true;
-    const bool append = pageAppend;
     juce::Component::SafePointer<BrowserPanel> safe(this);
-    catalog.query(filter, requestedOffset, pageSize, [safe, append](CatalogSource::Page page)
+    catalog.query(filter, offset, pageSize, [safe, append](CatalogSource::Page page)
     {
         if (safe == nullptr) return;
         safe->pageInFlight = false;
-        if (std::exchange(safe->refreshAfterPage, false))
-        {
-            safe->refreshRows(true);
-            return;
-        }
-        // An append that raced a filter change is dropped: the panel is already showing a new list.
-        if (append && safe->list.rowCount() != safe->requestedOffset) return;
+        if (safe->queryPending) return;
         safe->total = page.total;
         if (append) safe->list.appendRows(std::move(page.samples), std::move(page.smart));
         else safe->list.setRows(std::move(page.samples), std::move(page.smart));
-        safe->requestedOffset = safe->list.rowCount();
         safe->updateStatus();
         safe->list.repaint();
     });
@@ -782,7 +752,6 @@ void BrowserPanel::showHistoryMenu()
         const int index = result - 1;
         if (index < 0 || index >= history.size()) return;
         safe->search.setText(history[index], juce::dontSendNotification);
-        safe->filter.text = history[index];
         safe->applyFilterChange();
     });
 }
@@ -861,6 +830,8 @@ void BrowserPanel::showFiltersMenu()
         auto& f = safe->filter;
         if (result == 1)
         {
+            safe->search.setText({}, false);
+            safe->tree.clearSelection();
             f = LibraryFilter();
             f.hideEmpty = safe->hideEmpty.getToggleState();
         }
@@ -971,6 +942,11 @@ void BrowserPanel::saveLayout()
 
 void BrowserPanel::timerCallback(int timerId)
 {
+    if (timerId == searchTimer)
+    {
+        if (queryPending) applyFilterChange();
+        return;
+    }
     if (timerId == playbackTimer)
     {
         // The arrangement has the room: starting playback in REAPER ends the audition here.
@@ -981,12 +957,12 @@ void BrowserPanel::timerCallback(int timerId)
     if (! catalog.isReady()) return;
     // Never start a second ask while one is still running: a page query on a large catalog takes
     // as long as it takes, and stacking them only delays the answer that will be shown.
-    if (pageInFlight) return;
+    if (pageInFlight || queryPending) return;
     // Another window (the application) committed: show the library as it is now.
     if (catalog.catalogChanged())
     {
         refreshFolders();
-        refreshRows(false);
+        requestPage();
     }
 }
 } // namespace sonicator::rea

@@ -29,6 +29,14 @@ and keep `REASONICATOR_LOG=1` in the environment (`launchctl setenv REASONICATOR
 REAPER). The log is `$TMPDIR/reaper_reasonicator/reasonicator.log`, and it names the load result, the
 action id, the docker state, the docked geometry and every click that reaches JUCE.
 
+### 0.9.1 regression check for folder changes during search
+
+1. Give two library roots distinct display names in SONICATOR. Use roots with different samples and at least one with more than 400 matches.
+2. In ReaSonicator, scroll until the next page starts loading. Switch between the renamed roots and an ordinary folder while typing a search, then press Enter.
+3. Verify that only the last folder and query determine the rows and count. Wait for older requests to finish and confirm that their rows never reappear.
+4. Choose a tag and a sample type, then enter a query with no matches. Check for an empty list and “No matching samples”.
+5. Choose **Clear filters**. Check that the search field and folder selection clear, the library returns and both renamed folders still respond.
+
 ### Windows, REAPER 7.86 x64 — 2026-11-30
 
 - [x] The tab docks, shows the real catalog (400 of 350448) and the folder tree.

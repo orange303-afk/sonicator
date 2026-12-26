@@ -69,7 +69,8 @@ private:
     int pendingOffset = 0, pendingLimit = 0;
     PageCallback pendingCallback;
     bool hasPending = false;
-    int generation = 0;
+    // Queued deliveries can outlive the panel. Invalidate them without dereferencing it.
+    std::shared_ptr<std::atomic<int>> generation = std::make_shared<std::atomic<int>>(0);
     // Written by the worker, read by the message thread: no message-thread database access at all.
     std::atomic<int64_t> observedDataVersion { 0 };
     int64_t lastSeenVersion = 0;
