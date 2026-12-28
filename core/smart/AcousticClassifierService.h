@@ -32,7 +32,8 @@ public:
         double sampleRate,
         const juce::File& file,
         const std::vector<SmartCandidate>& existingCandidates = {},
-        const std::vector<float>& precomputedV2 = {}
+        const std::vector<float>& precomputedV2 = {},
+        const AcousticSpectrum* spectrum = nullptr
     );
 
     // The 84 schema-2 feature values for a decoded buffer, shared by the type classifier and the

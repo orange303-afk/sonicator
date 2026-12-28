@@ -45,6 +45,7 @@ juce::String sampleStatusText(const SampleRecord& r, bool ignored)
     if (r.compatibility == AssetCompatibility::unsupported) return "Unsupported";
     if (r.compatibility == AssetCompatibility::invalid) return "Invalid";
     if (r.error.isNotEmpty()) return "Decode error";
+    if (r.version == pendingAnalysisVersion && !ignored) return "Pending";
     return ignored ? "Ignored" : "Analyzed";
 }
 namespace {
@@ -746,7 +747,7 @@ void FileListPanel::paintCell(juce::Graphics& g,int row,int col,int w,int h,bool
     {
         case 1: value = r.fileName; break;
         case 2: value = r.format; break;
-        case 3: value = formatLengthText(r.duration); break;
+        case 3: value = r.version == pendingAnalysisVersion ? "--" : formatLengthText(r.duration); break;
         case 4: value = r.sampleRate > 0 ? juce::String(r.sampleRate/1000,1) + " kHz" : "--"; break;
         case 5: value = stereoPartners.count(r.id) != 0 ? "L+R"
             : (r.numChannels > 0 ? juce::String(r.numChannels) : "--"); break;

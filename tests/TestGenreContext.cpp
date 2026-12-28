@@ -141,3 +141,18 @@ TEST_CASE("GenreContextExtractor returns empty for unrecognized path without can
     REQUIRE(res.confidence == 0.0);
     REQUIRE(res.source.isEmpty());
 }
+
+TEST_CASE("Genre lookup preserves original spelling and phrase priority", "[genre][smart]")
+{
+    const auto results = GenreContextExtractor::candidates(
+        juce::File("/Samples/Tech House/UK Drill/Pop_LiQuID_Drum_and_Bass_125.wav"));
+    REQUIRE(results.size() == 2);
+    CHECK(results[0].source == "filename");
+    CHECK(results[0].textValue == "Liquid");
+    CHECK(results[0].rawValue == "LiQuID Drum and Bass");
+    CHECK(results[1].source == "folder");
+    CHECK(results[1].textValue == "Drill");
+    CHECK(results[1].rawValue == "UK Drill");
+    CHECK(GenreContextExtractor::normalizeGenreToken("  hiP-HoP ") == "Hip-Hop");
+    CHECK(GenreContextExtractor::normalizeGenreToken("housekeeper").isEmpty());
+}

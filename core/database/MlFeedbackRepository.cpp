@@ -88,13 +88,19 @@ std::map<int64_t, std::vector<float>> MlFeedbackRepository::feedbackV2() const
     return out;
 }
 
+void detail::writeSampleVector(sqlite3* handle, const MlFeedbackRepository::SampleVector& vector,
+                               detail::StatementCache* cache)
+{
+    detail::Statement s(handle, cache, storeVectorSql);
+    bindVector(s, vector, juce::Time::currentTimeMillis());
+    s.step();
+}
+
 void MlFeedbackRepository::storeSampleVector(const SampleVector& vector)
 {
     if (vector.sampleId <= 0 || vector.values.empty()) return;
     std::lock_guard lock(detail::DatabaseAccess::mutex(db));
-    detail::Statement s(detail::DatabaseAccess::handle(db), storeVectorSql);
-    bindVector(s, vector, juce::Time::currentTimeMillis());
-    s.step();
+    detail::writeSampleVector(detail::DatabaseAccess::handle(db), vector);
 }
 
 void MlFeedbackRepository::storeSampleVectors(const std::vector<SampleVector>& vectors)

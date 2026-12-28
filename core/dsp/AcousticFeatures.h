@@ -15,8 +15,32 @@ struct AcousticDescriptors {
     double pitchClarity = 0.0;      // 0..1 from autocorrelation/YIN
 };
 
+// Schema 1 uses every second schema-2 frame, except for the padded tail.
+// Both passes use the same unnormalised Hann window and per-channel magnitudes.
+class AcousticSpectrum
+{
+public:
+    static constexpr int order = 11, size = 1 << order, hop = size / 2, bins = size / 2 + 1;
+    explicit AcousticSpectrum(double sampleRate);
+    static bool includes(int offset, int samples)
+    {
+        return offset == 0 || (offset % hop == 0 && offset <= samples - size);
+    }
+    void addChannel(const float* magnitudes);
+    void finishFrame(const float* sum, float invChannels);
+    void apply(AcousticDescriptors&) const;
+
+private:
+    std::array<int, 5> ends {};
+    std::array<double, 5> energy {};
+    std::array<float, bins> previous {};
+    double flux = 0.0;
+    int frames = 0;
+};
+
 class AcousticFeatures {
 public:
-    static AcousticDescriptors extract(const juce::AudioBuffer<float>& buffer, double sampleRate);
+    static AcousticDescriptors extract(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                       const AcousticSpectrum* spectrum = nullptr);
 };
 }

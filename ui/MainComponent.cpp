@@ -1231,6 +1231,7 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             startSymlinkFlagRefresh();
         indexer = std::make_unique<IndexingService>(*writeRepo);
         indexer->setWorkerLimit(appSettings.analysisWorkers());
+        indexer->prepareSmartAudio(appSettings.autoSmartAnalysis);
         // Only a real application startup may register the user's system pack folders.
         if (persistSessionState)
         {
@@ -2039,8 +2040,13 @@ void MainComponent::requestAsyncLibraryQuery()
     session.requestAsyncQuery(*readRepo, soundDesignEnabled(), selectedSampleId,
         [safe](LibraryQueryResult result)
         {
-            if (safe != nullptr) safe->applyLibraryQueryResult(std::move(result));
+            if (safe != nullptr)
+            {
+                safe->activeLibraryQuery = 0;
+                safe->applyLibraryQueryResult(std::move(result));
+            }
         });
+    activeLibraryQuery = libraryQueryGeneration;
 }
 void MainComponent::applyLibraryQueryResult(LibraryQueryResult&& result)
 {
@@ -2110,8 +2116,15 @@ void MainComponent::applyLibraryQueryResult(LibraryQueryResult&& result)
     rootsLabel.setText(result.roots.isEmpty() ? "No sample folders yet.\n\nOriginal files stay untouched."
         : "FOLDERS\n\n" + result.roots.joinIntoString("\n\n"), juce::dontSendNotification);
     updateSelectedTags();
-    if (result.selectedSample.has_value())
+    if (result.selectedSample && result.selectedSample->id == selectedSampleId)
+    {
         updateSelectionStatus(*result.selectedSample);
+        if (pendingAnalysisSelection == selectedSampleId && result.selectedSample->version != pendingAnalysisVersion)
+        {
+            pendingAnalysisSelection = 0;
+            refreshAnalysis(analysisFor(*result.selectedSample));
+        }
+    }
     else if (selectedSampleId <= 0)
         selectionStatus.setText("No sample selected", juce::dontSendNotification);
     (void) shown;
@@ -2154,6 +2167,7 @@ void MainComponent::updateTagControls()
 }
 void MainComponent::updateSelectionStatus(const SampleRecord& r)
 {
+    if (r.version == pendingAnalysisVersion) pendingAnalysisSelection = r.id;
     juce::String text = r.filePath;
     if (readRepo != nullptr)
     {
@@ -2498,6 +2512,12 @@ AnalysisContent MainComponent::analysisFor(const SampleRecord& r) const
     auto dbfs = [](double v) { return v > 0 ? juce::String(juce::Decibels::gainToDecibels(v),1) + " dBFS" : "-inf dBFS"; };
     AnalysisContent card;
     card.title = r.fileName;
+    if (r.version == pendingAnalysisVersion)
+    {
+        card.meta = r.format + "  |  Analysis pending";
+        card.notes.push_back("Preview is available while measurements are pending.");
+        return card;
+    }
     card.meta = r.format + " В· " + juce::String(r.numChannels) + " ch В· "
         + (r.sampleRate > 0 ? juce::String(r.sampleRate / 1000, 1) + " kHz" : juce::String("unknown rate"))
         + " В· " + (r.bitsPerSample > 0 ? juce::String(r.bitsPerSample) + " bit" : juce::String("unknown depth"));
@@ -3284,15 +3304,39 @@ void MainComponent::timerCallback()
     if (p.running)
     {
         const auto now = juce::Time::getMillisecondCounter();
-        if (now - lastRefreshMs >= 1500) { lastRefreshMs = now; refreshIfCatalogChanged(); }
+        indexer->prioritizeFolder(selectedFolder);
+        // A pending row becomes playable/searchable before it has measurements.
+        // Its final update changes no counts. Refresh both transitions, without
+        // replacing an outstanding search on a large catalog.
+        if (!scanTreeRefreshed && p.published > 0 && p.stage == IndexingStage::Analyzing)
+        {
+            requestFolderTreeRefresh();
+            scanTreeRefreshed = true;
+        }
+        const bool first = lastScanPublished == 0 && p.published > 0;
+        const int finished = p.analyzed + p.failed;
+        if ((first || now - lastRefreshMs >= (pageSize == 0 ? 3000u : 1500u))
+            && (p.published != lastScanPublished || finished != lastScanAnalyzed)
+            && (activeLibraryQuery == 0 || activeLibraryQuery != libraryQueryGeneration)
+            && pendingSearch.trim() == filter.text && (!roundTagMenu || !roundTagMenu->isOpen()))
+        {
+            lastRefreshMs = now;
+            lastScanPublished = p.published;
+            lastScanAnalyzed = finished;
+            reloadLibraryInteractive();
+        }
     }
     if (p.running || !smartRunning) autoMetadataStarted = false;
     if (wasRunning && ! p.running)
     {
+        scanTreeRefreshed = false;
+        lastScanPublished = lastScanAnalyzed = 0;
         reloadLibrary(); requestFolderTreeRefresh(); refreshFavorites();
         // New or changed audio invalidates its smart result; rebuild metadata in the background.
         if (appSettings.autoSmartAnalysis && !retryingIndex && !fullScanRunning() && !p.cancelled && !p.fatalError && smart && !smart->progress().running)
-            autoMetadataStarted = smart->start();
+            autoMetadataStarted = smart->start(indexer->takeSmartAudio());
+        else if (!fullScanRunning() && indexer)
+            indexer->takeSmartAudio();
         retryingIndex = false;
     }
     wasRunning = p.running;

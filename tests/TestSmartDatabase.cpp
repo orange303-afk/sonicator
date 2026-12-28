@@ -295,3 +295,105 @@ TEST_CASE("SampleRepository custom types and ml feedback storage", "[smart][data
     }
     file.deleteFile();
 }
+
+TEST_CASE("Smart writes recover from a schema change and a failed publication", "[smart][database][smart-write]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("publish.sqlite");
+    Database db(file);
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto add = [&](const juce::String& name)
+    {
+        SampleRecord r;
+        r.fileName = name;
+        r.filePath = t.dir.getChildFile(name).getFullPathName();
+        r.fileHash = name;
+        return repo.upsert(r);
+    };
+    SmartPublication job;
+    job.sampleId = add("first.wav");
+    job.candidates = {candidate(SmartField::Type, "filename", "kick", 0)};
+    const auto first = repo.publishSmartAnalysis(job);
+    REQUIRE(first.published);
+    job.expectedRevision = first.revision;
+    job.candidates = {candidate(SmartField::Type, "filename", "snare", 0)};
+    rawExec(file, "CREATE TRIGGER reject_result BEFORE INSERT ON smart_results "
+                  "BEGIN SELECT RAISE(ABORT,'test failure'); END;");
+    REQUIRE_THROWS(repo.publishSmartAnalysis(job));
+    CHECK(repo.smartRevision(job.sampleId) == first.revision);
+    REQUIRE(repo.smartCandidates(job.sampleId).size() == 1);
+    CHECK(repo.smartCandidates(job.sampleId).front().textValue == "kick");
+    rawExec(file, "DROP TRIGGER reject_result;");
+    const auto retry = repo.publishSmartAnalysis(job);
+    REQUIRE(retry.published);
+    CHECK(retry.revision == first.revision + 1);
+    CHECK_FALSE(repo.publishSmartAnalysis(job).published);
+    job.sampleId = add("second.wav");
+    job.expectedRevision = 0;
+    job.candidates.clear();
+    REQUIRE(repo.publishSmartAnalysis(job).published);
+    CHECK(repo.smartCandidates(job.sampleId).empty());
+    CHECK(rawScalar(file, "SELECT count(*) FROM samples WHERE eff_type='snare'") == 1);
+}
+
+TEST_CASE("A rejected optional vector leaves metadata intact and a stale job cannot replace it",
+          "[smart][database][smart-write]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("vectors.sqlite");
+    Database db(file);
+    SampleRepository repo(db);
+    repo.createTables();
+    SampleRecord record;
+    record.filePath = "/lib/vector.wav";
+    record.fileName = "vector.wav";
+    record.fileHash = "audio";
+    SmartPublication job;
+    job.sampleId = repo.upsert(record);
+    job.sampleVector.emplace();
+    auto& vector = *job.sampleVector;
+    vector.sampleId = job.sampleId;
+    vector.fileHash = record.fileHash;
+    vector.values.assign(84, 0.25f);
+    vector.featureVersion = 2;
+    REQUIRE(repo.publishSmartAnalysis(job).published);
+    const auto storedValue = [&]
+    {
+        const auto stored = repo.sampleVector(job.sampleId);
+        REQUIRE(stored.has_value());
+        REQUIRE(stored->values.size() == 84);
+        return stored->values.front();
+    };
+    vector.values[0] = 0.75f;
+    CHECK_FALSE(repo.publishSmartAnalysis(job).published);
+    CHECK(storedValue() == 0.25f);
+    rawExec(file, "CREATE TRIGGER reject_vector AFTER UPDATE ON sample_vectors "
+                  "BEGIN SELECT RAISE(FAIL,'test vector failure'); END;");
+    job.expectedRevision = repo.smartRevision(job.sampleId);
+    REQUIRE(repo.publishSmartAnalysis(job).published);
+    CHECK(repo.smartRevision(job.sampleId) == job.expectedRevision + 1);
+    CHECK(storedValue() == 0.25f);
+    rawExec(file, "DROP TRIGGER reject_vector;");
+    job.expectedRevision = repo.smartRevision(job.sampleId);
+    REQUIRE(repo.publishSmartAnalysis(job).published);
+    CHECK(storedValue() == 0.75f);
+
+    // A reindexed file can keep the same Smart revision but have a different hash.
+    job.expectedRevision = repo.smartRevision(job.sampleId);
+    vector.fileHash = "outdated";
+    vector.values[0] = 0.125f;
+    REQUIRE(repo.publishSmartAnalysis(job).published);
+    const auto preserved = repo.sampleVector(job.sampleId);
+    REQUIRE(preserved.has_value());
+    CHECK(preserved->values.front() == 0.75f);
+    vector.fileHash = record.fileHash;
+
+    rawExec(file, "CREATE TRIGGER rollback_vector BEFORE UPDATE ON sample_vectors "
+                  "BEGIN SELECT RAISE(ROLLBACK,'transaction failure'); END;");
+    job.expectedRevision = repo.smartRevision(job.sampleId);
+    vector.values[0] = 0.5f;
+    REQUIRE_THROWS(repo.publishSmartAnalysis(job));
+    CHECK(repo.smartRevision(job.sampleId) == job.expectedRevision);
+    CHECK(storedValue() == 0.75f);
+}

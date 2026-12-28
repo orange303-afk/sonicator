@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "core/dsp/BasicAnalyzer.h"
@@ -86,4 +87,67 @@ TEST_CASE("Complete audio remains readable with inaccurate outer RIFF sizes", "[
     auto result = BasicAnalyzer().analyze(file);
     REQUIRE(result.error.isEmpty()); REQUIRE(result.duration == 1);
     REQUIRE(result.rmsLevel == Catch::Approx(0.565685).margin(0.001));
+}
+
+TEST_CASE("Streaming WAV analysis hashes header, odd block tail and trailing metadata once", "[analyzer][indexing]")
+{
+    TestDirectory t;
+    const auto file = t.wave("metadata.wav", 300, 2, 300017, true);
+    {
+        juce::FileOutputStream stream(file);
+        REQUIRE(stream.setPosition(file.getSize()));
+        stream.write("JUNK", 4);
+        stream.writeInt(131072);
+        REQUIRE(stream.writeRepeatedByte(42, 131072));
+        const auto length = stream.getPosition();
+        REQUIRE(stream.setPosition(4));
+        stream.writeInt((int)length - 8);
+    }
+    const auto result = BasicAnalyzer().analyzeAndHash(file);
+    REQUIRE(result.error.isEmpty());
+    REQUIRE(result.fileHash == juce::SHA256(file).toHexString());
+    const auto reference = BasicAnalyzer().analyze(file);
+    CHECK(result.duration == reference.duration);
+    CHECK(result.rmsLevel == reference.rmsLevel);
+    CHECK(result.peakLevel == reference.peakLevel);
+    CHECK(result.spectralCentroid == reference.spectralCentroid);
+    CHECK(result.spectralFlatness == reference.spectralFlatness);
+    CHECK(result.spectralRolloff == reference.spectralRolloff);
+}
+
+TEST_CASE("Measure long stereo PCM analysis and whole-file hash", "[.][big-bench]")
+{
+    TestDirectory t;
+    const auto source = t.wave("tone.wav", 440, 2, 44100, true);
+    juce::MemoryBlock data;
+    REQUIRE(source.loadFileAsData(data));
+    const auto file = t.dir.getChildFile("long.wav");
+    constexpr int seconds = 600, bytes = 44100 * 4 * seconds;
+    {
+        auto stream = file.createOutputStream();
+        REQUIRE(stream);
+        stream->write("RIFF",4); stream->writeInt(bytes + 36);
+        stream->write(static_cast<const char*>(data.getData()) + 8, 32);
+        stream->writeInt(bytes);
+        for (int j = 0; j < seconds; ++j)
+            REQUIRE(stream->write(static_cast<const char*>(data.getData()) + 44, data.getSize() - 44));
+    }
+    const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto start = now();
+        auto measured = BasicAnalyzer().analyze(file);
+        const auto dsp = now();
+        const auto hash = FileScanner::computeFileHash(file);
+        const auto hashed = now();
+        auto result = BasicAnalyzer().analyzeAndHash(file);
+        const auto done = now();
+        REQUIRE(result.error.isEmpty());
+        REQUIRE(result.duration == 600);
+        REQUIRE(result.fileHash == hash);
+        REQUIRE(result.rmsLevel == measured.rmsLevel);
+        REQUIRE(result.spectralCentroid == measured.spectralCentroid);
+        std::printf("600s stereo WAV ms: analysis %.1f, hash %.1f, combined %.1f; rms %.17g centroid %.17g flatness %.17g\n",
+                    dsp - start, hashed - dsp, done - hashed, result.rmsLevel, result.spectralCentroid, result.spectralFlatness);
+    }
 }

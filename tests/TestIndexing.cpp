@@ -1,4 +1,6 @@
+#include "core/audio/AudioEngine.h"
 #include "core/settings/AppSettings.h"
+#include <cstdio>
 #include "core/jobs/AnalysisPermit.h"
 #include "core/smart/SmartAnalysisService.h"
 #include <catch2/catch_test_macros.hpp>
@@ -373,7 +375,7 @@ TEST_CASE("A catalog write failure ends the scan instead of stranding its worker
         REQUIRE(sqlite3_open(dbFile.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
         REQUIRE(sqlite3_exec(raw,
             "CREATE TRIGGER fail_insert BEFORE INSERT ON samples"
-            " WHEN NEW.path LIKE '%abort%' BEGIN SELECT RAISE(ABORT,'boom'); END;",
+            " WHEN NEW.version<>-2 AND NEW.path LIKE '%abort%' BEGIN SELECT RAISE(ABORT,'boom'); END;",
             nullptr, nullptr, nullptr) == SQLITE_OK);
         sqlite3_close(raw);
     }
@@ -596,9 +598,23 @@ TEST_CASE("Cancelled repair scans maintain committed duplicate groups and can re
         REQUIRE(index.waitUntilFinished(20000));
         REQUIRE(index.progress().cancelled);
         const auto rows = repo.page();
-        REQUIRE(rows.size() >= 2);
-        REQUIRE(repo.duplicateInfo(rows.front().id).has_value());
-        CHECK(repo.duplicateInfo(rows.front().id)->groupSize == repo.count());
+        REQUIRE(rows.size() == 64);
+        const auto committed = index.progress().analyzed;
+        REQUIRE(committed >= 2);
+        int hashed = 0;
+        for (const auto& row : rows)
+        {
+            if (row.version == pendingAnalysisVersion)
+            {
+                CHECK(row.fileHash.isEmpty());
+                CHECK_FALSE(repo.duplicateInfo(row.id).has_value());
+                continue;
+            }
+            ++hashed;
+            REQUIRE(repo.duplicateInfo(row.id).has_value());
+            CHECK(repo.duplicateInfo(row.id)->groupSize == committed);
+        }
+        CHECK(hashed == committed);
         REQUIRE(index.startSubtree(folder.getFullPathName()));
         REQUIRE(index.waitUntilFinished(20000));
         CHECK(repo.count() == 64);
@@ -738,4 +754,143 @@ TEST_CASE("A live scan resumes at a lower limit and keeps all rows", "[analysis-
     REQUIRE(smart.startFolder(folder.getFullPathName()));
     exercise(smart);
     CHECK(repo.count() == 32);
+}
+
+TEST_CASE("Pending audio is searchable, previewable and resumable across catalog reopen", "[indexing][discovery]")
+{
+    TestDirectory t;
+    const auto file = t.wave("audio/early_probe.wav");
+    const auto catalog = t.dir.getChildFile("catalog.sqlite");
+    SampleRecord row;
+    row.filePath = file.getFullPathName();
+    row.fileName = file.getFileName();
+    row.fileSize = file.getSize();
+    row.dateModified = file.getLastModificationTime().toMilliseconds();
+    row.format = "WAV";
+    int64_t id = 0;
+    {
+        Database db(catalog);
+        SampleRepository repo(db);
+        repo.createTables();
+        REQUIRE(repo.publishDiscovered({row, row}) == 1);
+        Database reader(catalog);
+        SampleRepository other(reader);
+        LibraryFilter filter;
+        filter.text = "name:early";
+        filter.hideEmpty = true;
+        const auto page = other.query(filter);
+        REQUIRE(page.samples.size() == 1);
+        const auto& pending = page.samples.front();
+        REQUIRE(pending.version == pendingAnalysisVersion);
+        REQUIRE(pending.fileHash.isEmpty());
+        CHECK(repo.samplesNeedingSmartAnalysis(0, 100).empty());
+        AudioEngine engine(false);
+        REQUIRE(engine.loadFile(juce::File(pending.filePath)));
+        id = pending.id;
+        other.setStarred({id}, true);
+    }
+    Database db(catalog);
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    REQUIRE(index.startNewOnly({file.getParentDirectory().getFullPathName()}));
+    REQUIRE(index.waitUntilFinished(10000));
+    REQUIRE(index.progress().analyzed == 1);
+    REQUIRE(index.progress().published == 0);
+    REQUIRE(repo.publishDiscovered({row}) == 0);
+    const auto done = repo.findById(id);
+    REQUIRE(done);
+    CHECK(done->starred);
+    CHECK(done->version == basicFeaturesVersion);
+    CHECK(done->fileHash.isNotEmpty());
+    CHECK(done->duration > 0);
+    CHECK(repo.count() == 1);
+}
+
+TEST_CASE("Visible folder gets priority without starving earlier discoveries", "[indexing][discovery]")
+{
+    TestDirectory t;
+    const auto source = t.wave("first/other.wav");
+    const auto preferred = t.dir.getChildFile("preferred");
+    preferred.createDirectory();
+    for (int j = 0; j < 8; ++j)
+        REQUIRE(source.copyFileTo(preferred.getChildFile("focus" + juce::String(j) + ".wav")));
+    const auto catalog = t.dir.getChildFile("priority.sqlite");
+    Database db(catalog);
+    SampleRepository repo(db);
+    repo.createTables();
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(catalog.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> connection(raw, sqlite3_close);
+    REQUIRE(sqlite3_exec(raw,
+        "CREATE TABLE finished(name TEXT);"
+        "CREATE TRIGGER finished_row AFTER UPDATE OF version ON samples WHEN NEW.version=1 "
+        "BEGIN INSERT INTO finished VALUES(NEW.name); END;", nullptr, nullptr, nullptr) == SQLITE_OK);
+    IndexingService index(repo);
+    index.setWorkerLimit(1);
+    index.prioritizeFolder(preferred.getFullPathName());
+    REQUIRE(index.start({source.getParentDirectory().getFullPathName(), preferred.getFullPathName()}));
+    REQUIRE(index.waitUntilFinished(20000));
+    REQUIRE(index.progress().analyzed == 9);
+    REQUIRE(index.progress().published == 9);
+    REQUIRE(index.progress().duplicates == 8);
+    sqlite3_stmt* statement = nullptr;
+    REQUIRE(sqlite3_prepare_v2(raw, "SELECT rowid FROM finished WHERE name='other.wav'",
+                              -1, &statement, nullptr) == SQLITE_OK);
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> result(statement, sqlite3_finalize);
+    REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+    CHECK(sqlite3_column_int(statement, 0) == 4);
+}
+
+TEST_CASE("A failed batch rolls back search and sample rows together", "[indexing][discovery]")
+{
+    TestDirectory t;
+    const auto catalog = t.dir.getChildFile("rollback.sqlite");
+    Database db(catalog);
+    SampleRepository repo(db);
+    repo.createTables();
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(catalog.getFullPathName().toRawUTF8(), &raw) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(raw,
+        "CREATE TRIGGER reject_second BEFORE INSERT ON samples WHEN NEW.name='second.wav'"
+        " BEGIN SELECT RAISE(ABORT,'second rejected'); END;", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+    SampleRecord first, second;
+    first.fileName = "first.wav";
+    first.filePath = t.dir.getChildFile(first.fileName).getFullPathName();
+    second.fileName = "second.wav";
+    second.filePath = t.dir.getChildFile(second.fileName).getFullPathName();
+    REQUIRE_THROWS(repo.publishDiscovered({first, second}));
+    CHECK(repo.count() == 0);
+    REQUIRE_THROWS(repo.writeAnalysisBatch({first, second}));
+    CHECK(repo.count() == 0);
+    REQUIRE(repo.publishDiscovered({first}) == 1);
+}
+
+TEST_CASE("Measure first searchable row and scan throughput", "[.][scan-bench]")
+{
+    TestDirectory t;
+    const auto source = t.wave("audio/probe.wav");
+    const auto folder = source.getParentDirectory();
+    for (int i = 1; i < 1024; ++i)
+        REQUIRE(source.copyFileTo(folder.getChildFile("probe" + juce::String(i) + ".wav")));
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+    auto start = now();
+    REQUIRE(index.start({folder.getFullPathName()}));
+    while (!index.progress().published && index.progress().running && now() - start < 30000)
+        juce::Thread::sleep(1);
+    REQUIRE(!repo.page(1, 0).empty());
+    const auto first = now() - start;
+    REQUIRE(index.waitUntilFinished(120000));
+    const auto full = now() - start;
+    REQUIRE(index.progress().analyzed == 1024);
+    start = now();
+    REQUIRE(index.start({folder.getFullPathName()}));
+    REQUIRE(index.waitUntilFinished(30000));
+    REQUIRE(index.progress().skipped == 1024);
+    std::printf("1024 WAV ms: first %.1f, full %.1f, unchanged %.1f\n", first, full, now() - start);
 }

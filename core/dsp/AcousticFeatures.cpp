@@ -1,3 +1,5 @@
+#include "AnalysisMagnitude.h"
+#include "AnalysisFft.h"
 #include "AcousticFeatures.h"
 #include <cmath>
 #include <algorithm>
@@ -5,7 +7,60 @@
 
 namespace sonicator {
 
-AcousticDescriptors AcousticFeatures::extract(const juce::AudioBuffer<float>& buffer, double sampleRate)
+AcousticSpectrum::AcousticSpectrum(double sampleRate)
+{
+    const auto boundary = [sampleRate](double hz)
+    {
+        return std::min(bins, static_cast<int>(std::ceil(hz * size / sampleRate)));
+    };
+    ends = {boundary(80), boundary(350), boundary(2500), boundary(7000), bins};
+}
+
+void AcousticSpectrum::addChannel(const float* magnitudes)
+{
+    // Accumulate power before mixing channels so opposite polarities cannot cancel.
+    int k = 0;
+    for (size_t band = 0; band < ends.size(); ++band)
+        for (; k < ends[band]; ++k)
+        {
+            const double value = magnitudes[k];
+            energy[band] += value * value;
+        }
+}
+
+void AcousticSpectrum::finishFrame(const float* sum, float invChannels)
+{
+    std::array<float, bins> current;
+    double squared = 0.0;
+    for (size_t k = 0; k < current.size(); ++k)
+    {
+        current[k] = sum[k] * invChannels;
+        squared += static_cast<double>(current[k]) * current[k];
+    }
+    const double length = std::sqrt(squared);
+    const float scale = length > 1e-9 ? static_cast<float>(1.0 / length) : 0.0f;
+    double delta = 0.0;
+    for (size_t k = 0; k < current.size(); ++k)
+    {
+        const float value = current[k] * scale;
+        const double diff = static_cast<double>(value) - previous[k];
+        delta += diff * diff;
+        previous[k] = value;
+    }
+    if (frames++ > 0) flux += std::sqrt(delta);
+}
+
+void AcousticSpectrum::apply(AcousticDescriptors& desc) const
+{
+    double total = 0.0;
+    for (double value : energy) total += value;
+    for (size_t i = 0; i < energy.size(); ++i)
+        desc.subBandEnergy[i] = total > 1e-12 ? energy[i] / total : 0.0;
+    desc.spectralFlux = frames > 1 ? flux / (frames - 1) : 0.0;
+}
+
+AcousticDescriptors AcousticFeatures::extract(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                              const AcousticSpectrum* spectrum)
 {
     if (sampleRate <= 0.0 || buffer.getNumSamples() == 0 || buffer.getNumChannels() == 0)
         return AcousticDescriptors{};
@@ -88,6 +143,9 @@ AcousticDescriptors AcousticFeatures::extract(const juce::AudioBuffer<float>& bu
 
     std::vector<double> frameRms;
     std::vector<double> frameTime;
+    const auto frames = 1 + std::max(0, numSamples - frameSize) / hopSize;
+    frameRms.reserve((size_t)frames);
+    frameTime.reserve((size_t)frames);
 
     if (numSamples <= frameSize)
     {
@@ -251,110 +309,31 @@ AcousticDescriptors AcousticFeatures::extract(const juce::AudioBuffer<float>& bu
         desc.zeroCrossingRate = (totalDuration > 0.0) ? (static_cast<double>(zeroCrossings) / totalDuration) : 0.0;
     }
 
-    // Sub-bands & Spectral Flux:
-    // 5 bands: Sub <80Hz, Low 80-350Hz, Mid 350-2500Hz, High-Mid 2.5-7kHz, Air >7kHz
+    if (spectrum)
+        spectrum->apply(desc);
+    else
     {
-        constexpr int fftOrder = 11;
-        constexpr int fftSize = 1 << fftOrder; // 2048
-        constexpr int numBins = fftSize / 2 + 1;
-        const int fftHop = fftSize / 2; // 1024
-
-        juce::dsp::FFT fft(fftOrder);
-        juce::dsp::WindowingFunction<float> window(fftSize, juce::dsp::WindowingFunction<float>::hann, false);
-
-        std::array<double, 5> bandEnergySum {};
-        std::vector<float> prevNormalizedSpectrum;
-        double totalSpectralFlux = 0.0;
-        int fluxPairCount = 0;
-
-        std::array<float, fftSize * 2> transform {};
-        std::vector<float> frameSpectrum(numBins, 0.0f);
-
-        const int bin80 = std::min(numBins, static_cast<int>(std::ceil(80.0 * static_cast<double>(fftSize) / sampleRate)));
-        const int bin350 = std::min(numBins, static_cast<int>(std::ceil(350.0 * static_cast<double>(fftSize) / sampleRate)));
-        const int bin2500 = std::min(numBins, static_cast<int>(std::ceil(2500.0 * static_cast<double>(fftSize) / sampleRate)));
-        const int bin7000 = std::min(numBins, static_cast<int>(std::ceil(7000.0 * static_cast<double>(fftSize) / sampleRate)));
-
-        int numFftFrames = (numSamples <= fftSize) ? 1 : ((numSamples - fftSize) / fftHop + 1);
-
-        for (int f = 0; f < numFftFrames; ++f)
+        AcousticSpectrum measured(sampleRate);
+        constexpr int size = AcousticSpectrum::size;
+        const auto& [fft, window] = AnalysisFft::forOrder(AcousticSpectrum::order);
+        std::array<float, size * 2> transform;
+        std::array<float, AcousticSpectrum::bins> sum;
+        for (int offset = 0; AcousticSpectrum::includes(offset, numSamples); offset += AcousticSpectrum::hop)
         {
-            int offset = f * fftHop;
-            int count = std::min(fftSize, numSamples - offset);
-            if (count <= 0)
-                break;
-
-            std::fill(frameSpectrum.begin(), frameSpectrum.end(), 0.0f);
-
-            // Accumulate power across channels to prevent out-of-phase cancellation
+            const int count = std::min(size, numSamples - offset);
+            sum.fill(0.0f);
             for (int ch = 0; ch < numChannels; ++ch)
             {
-                const float* chData = buffer.getReadPointer(ch) + offset;
                 transform.fill(0.0f);
-                std::copy(chData, chData + count, transform.begin());
-
-                window.multiplyWithWindowingTable(transform.data(), fftSize);
-                fft.performFrequencyOnlyForwardTransform(transform.data());
-
-                for (int k = 0; k < numBins; ++k)
-                {
-                    float mag = transform[static_cast<size_t>(k)];
-                    frameSpectrum[static_cast<size_t>(k)] += mag;
-
-                    int band = (k < bin80) ? 0 : ((k < bin350) ? 1 : ((k < bin2500) ? 2 : ((k < bin7000) ? 3 : 4)));
-                    bandEnergySum[static_cast<size_t>(band)] += static_cast<double>(mag) * static_cast<double>(mag);
-                }
+                std::copy_n(buffer.getReadPointer(ch) + offset, count, transform.begin());
+                window.multiplyWithWindowingTable(transform.data(), size);
+                analysisMagnitudes(fft, transform.data());
+                measured.addChannel(transform.data());
+                for (size_t k = 0; k < sum.size(); ++k) sum[k] += transform[k];
             }
-
-            // Normalize frame spectrum for spectral flux
-            double frameMagL2 = 0.0;
-            for (int k = 0; k < numBins; ++k)
-            {
-                frameSpectrum[static_cast<size_t>(k)] *= invChannels;
-                frameMagL2 += static_cast<double>(frameSpectrum[static_cast<size_t>(k)])
-                              * static_cast<double>(frameSpectrum[static_cast<size_t>(k)]);
-            }
-            frameMagL2 = std::sqrt(frameMagL2);
-
-            std::vector<float> normalizedSpectrum(numBins, 0.0f);
-            if (frameMagL2 > 1e-9)
-            {
-                float invL2 = static_cast<float>(1.0 / frameMagL2);
-                for (int k = 0; k < numBins; ++k)
-                    normalizedSpectrum[static_cast<size_t>(k)] = frameSpectrum[static_cast<size_t>(k)] * invL2;
-            }
-
-            if (!prevNormalizedSpectrum.empty())
-            {
-                double diffL2 = 0.0;
-                for (int k = 0; k < numBins; ++k)
-                {
-                    double diff = static_cast<double>(normalizedSpectrum[static_cast<size_t>(k)])
-                                  - static_cast<double>(prevNormalizedSpectrum[static_cast<size_t>(k)]);
-                    diffL2 += diff * diff;
-                }
-                totalSpectralFlux += std::sqrt(diffL2);
-                fluxPairCount++;
-            }
-
-            prevNormalizedSpectrum = std::move(normalizedSpectrum);
+            measured.finishFrame(sum.data(), invChannels);
         }
-
-        double totalBandEnergy = 0.0;
-        for (double e : bandEnergySum)
-            totalBandEnergy += e;
-
-        if (totalBandEnergy > 1e-12)
-        {
-            for (int b = 0; b < 5; ++b)
-                desc.subBandEnergy[static_cast<size_t>(b)] = bandEnergySum[static_cast<size_t>(b)] / totalBandEnergy;
-        }
-        else
-        {
-            desc.subBandEnergy.fill(0.0);
-        }
-
-        desc.spectralFlux = (fluxPairCount > 0) ? (totalSpectralFlux / fluxPairCount) : 0.0;
+        measured.apply(desc);
     }
 
     // Pitch clarity: YIN normalized difference function on representative window
@@ -385,15 +364,6 @@ AcousticDescriptors AcousticFeatures::extract(const juce::AudioBuffer<float>& bu
             const int effNumSamples = numSamples / dsFactor;
 
             const float* chSource = chPointers[static_cast<size_t>(bestCh)];
-            std::vector<float> dsSignal;
-            if (dsFactor > 1)
-            {
-                dsSignal.resize(static_cast<size_t>(effNumSamples));
-                for (int i = 0; i < effNumSamples; ++i)
-                    dsSignal[static_cast<size_t>(i)] = chSource[static_cast<size_t>(i * dsFactor)];
-            }
-            const float* signalData = (dsFactor > 1) ? dsSignal.data() : chSource;
-
             int tauMax = std::max(10, static_cast<int>(effSampleRate / 40.0));
             int tauMin = std::max(2, static_cast<int>(effSampleRate / 2500.0));
 
@@ -412,7 +382,7 @@ AcousticDescriptors AcousticFeatures::extract(const juce::AudioBuffer<float>& bu
                 float peakSignalVal = 0.0f;
                 for (int i = 0; i < effNumSamples; ++i)
                 {
-                    float absVal = std::abs(signalData[i]);
+                    float absVal = std::abs(chSource[i * dsFactor]);
                     if (absVal > peakSignalVal)
                     {
                         peakSignalVal = absVal;
@@ -424,9 +394,32 @@ AcousticDescriptors AcousticFeatures::extract(const juce::AudioBuffer<float>& bu
                 if (start + W + tauMax > effNumSamples)
                     start = std::max(0, effNumSamples - W - tauMax);
 
-                const float* pA = signalData + start;
+                // Only the representative window and its lagged copies are needed.
+                const float* pA = chSource + start * dsFactor;
+                std::vector<float> downsampled;
+                if (dsFactor > 1)
+                {
+                    downsampled.resize(static_cast<size_t>(W + tauMax));
+                    for (int i = 0; i < W + tauMax; ++i)
+                        downsampled[static_cast<size_t>(i)] = pA[i * dsFactor];
+                    pA = downsampled.data();
+                }
                 std::vector<double> d(static_cast<size_t>(tauMax + 1), 0.0);
-                for (int tau = 1; tau <= tauMax; ++tau)
+                // Process independent lags in parallel, preserving sample order within each sum.
+                int lag = 1;
+                constexpr int lanes = 16;
+                for (; lag + lanes - 1 <= tauMax; lag += lanes)
+                {
+                    std::array<float, lanes> sums {};
+                    for (int j = 0; j < W; ++j)
+                        for (int lane = 0; lane < lanes; ++lane)
+                        {
+                            const float diff = pA[j] - pA[j + lag + lane];
+                            sums[(size_t)lane] += diff * diff;
+                        }
+                    std::copy(sums.begin(), sums.end(), d.begin() + lag);
+                }
+                for (int tau = lag; tau <= tauMax; ++tau)
                 {
                     const float* pB = pA + tau;
                     float sumSq = 0.0f;

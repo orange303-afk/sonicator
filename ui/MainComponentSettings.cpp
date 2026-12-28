@@ -584,7 +584,11 @@ void MainComponent::applySettings(const AppSettings& next)
         appSettings.autoSmartAnalysis = next.autoSmartAnalysis;
         appSettings.analysisLoad = next.analysisLoad;
         appSettings.customWorkers = next.customWorkers;
-        if (indexer) indexer->setWorkerLimit(next.analysisWorkers());
+        if (indexer)
+        {
+            indexer->setWorkerLimit(next.analysisWorkers());
+            indexer->prepareSmartAudio(next.autoSmartAnalysis);
+        }
         if (smart) smart->setWorkerLimit(next.analysisWorkers());
     }
     const bool cacheChanged = appSettings.spectraLimitGB != next.spectraLimitGB
@@ -1101,6 +1105,7 @@ bool MainComponent::switchCatalog(const juce::File& target, bool moveCurrent, ju
     }
     indexer = std::make_unique<IndexingService>(*writeRepo);
     indexer->setWorkerLimit(appSettings.analysisWorkers());
+    indexer->prepareSmartAudio(appSettings.autoSmartAnalysis);
     smart = std::make_unique<SmartAnalysisService>(*writeRepo, appSettings.analysisWorkers());
         smart->setCategoryInference(appSettings.soundDesignEnabled);
     tagging = std::make_unique<TaggingService>(*writeRepo);

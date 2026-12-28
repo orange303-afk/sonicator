@@ -252,3 +252,38 @@ TEST_CASE("AcousticFeatures preserves stereo anti-phase energy and 96kHz sample 
     REQUIRE(desc.temporalCentroid < 0.60);
     REQUIRE(desc.crestFactor > 0.0);
 }
+
+TEST_CASE("Pitch clarity matches scalar lags at the end of odd length stereo buffers", "[dsp][acoustic]")
+{
+    for (int length : {65, 127, 1025, 12001})
+    {
+        CAPTURE(length);
+        juce::AudioBuffer<float> audio(2, length);
+        audio.clear();
+        // 44.1 kHz uses every second sample of the louder channel. Place
+        // the peak at the final retained sample to force the window back.
+        const int count = length / 2;
+        for (int i = 0; i < count; ++i)
+            audio.setSample(1, i * 2, 0.6f * std::sin(i * 0.37f) + 0.1f * std::cos(i * 0.19f));
+        audio.setSample(1, (count - 1) * 2, 1.0f);
+        const auto actual = AcousticFeatures::extract(audio, 44100.0);
+        const int maxLag = std::min(551, count / 2);
+        const int width = std::min(256, count - maxLag);
+        const int start = count - width - maxLag;
+        double total = 0.0, minimum = 1.0;
+        for (int lag = 1; lag <= maxLag; ++lag)
+        {
+            float sum = 0.0f;
+            for (int j = 0; j < width; ++j)
+            {
+                const int index = 2 * (start + j);
+                const float diff = audio.getSample(1, index) - audio.getSample(1, index + 2 * lag);
+                sum += diff * diff;
+            }
+            total += sum;
+            if (lag >= 8 && total > 1e-9)
+                minimum = std::min(minimum, static_cast<double>(sum) * lag / total);
+        }
+        CHECK(actual.pitchClarity == Catch::Approx(1.0 - minimum).margin(1e-6));
+    }
+}

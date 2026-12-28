@@ -17,6 +17,9 @@ public:
     // the audio DSP analyzer.
     static bool isMetadataOnlyFormat(const juce::File&);
     using DiscoveryProgress = std::function<void(const juce::File& folder, size_t foldersVisited, size_t filesFound)>;
+    using Visitor = std::function<void(AudioFileInfo)>;
+    static void visitDirectory(const juce::File&, const CancelCheck&,
+        const std::function<bool(const juce::File&)>&, const DiscoveryProgress&, const Visitor&);
     static std::vector<AudioFileInfo> scanDirectory(const juce::File&, CancelCheck = {},
         const std::function<bool(const juce::File&)>& shouldSkip = {}, const DiscoveryProgress& = {});
     static juce::String computeFileHash(const juce::File&, CancelCheck = {});

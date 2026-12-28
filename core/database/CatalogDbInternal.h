@@ -2,6 +2,7 @@
 #include "CatalogSchema.h"
 #include "Database.h"
 #include "LibraryQuery.h"
+#include "MlFeedbackRepository.h"
 #include "SampleRecord.h"
 #include "SqliteHelpers.h"
 #include "core/smart/SmartTypes.h"
@@ -35,7 +36,7 @@ inline constexpr int tagHistorySchemaVersion = 15;
 // Rows the find-similar cache may cover. The same clause is used by the vector reader, the missing
 // list and the count, so "analysed N of M" and the ranking cannot disagree about what is searchable.
 inline constexpr const char* searchableSampleSql =
-    " s.ignored=0 AND s.missing=0 AND s.container_path='' AND s.version<>-1"
+    " s.ignored=0 AND s.missing=0 AND s.container_path='' AND s.version NOT IN (-1,-2)"
     " AND s.compatibility NOT IN (2,3)"
     " AND NOT EXISTS(SELECT 1 FROM stereo_pairs p WHERE p.sample_id=s.id AND p.is_representative=0)";
 
@@ -100,19 +101,20 @@ juce::String effectiveStructureSql();
 
 void rememberGenre(sqlite3* db, const juce::String& text);
 
-SmartOverrideMap readSmartOverrides(sqlite3* h, int64_t sampleId);
+SmartOverrideMap readSmartOverrides(sqlite3* h, int64_t sampleId, StatementCache* cache = nullptr);
 std::vector<SmartCandidate> readSmartCandidates(sqlite3* h, int64_t sampleId);
 std::vector<SmartInput> readSmartInputs(sqlite3* h, int64_t sampleId);
 std::vector<SmartExtraction> readSmartExtractions(sqlite3* h, int64_t sampleId);
 std::optional<SmartResult> readSmartResult(sqlite3* h, int64_t sampleId);
 
-void writeSmartCandidates(sqlite3* h, int64_t sampleId, const std::vector<SmartCandidate>& candidates);
-void writeSmartInputs(sqlite3* h, int64_t sampleId, const std::vector<SmartInput>& inputs);
-void writeSmartExtractions(sqlite3* h, int64_t sampleId, const std::vector<SmartExtraction>& extractions);
-void refreshEffectiveValues(sqlite3* h, int64_t sampleId);
-void writeSmartResult(sqlite3* h, int64_t sampleId, const SmartResult& r);
-int64_t nextSmartGeneration(sqlite3* h);
-void clearSmartFailure(sqlite3* h, int64_t sampleId);
+void writeSampleVector(sqlite3*, const MlFeedbackRepository::SampleVector&, StatementCache* = nullptr);
+void writeSmartCandidates(sqlite3* h, int64_t sampleId, const std::vector<SmartCandidate>& candidates, StatementCache* cache = nullptr);
+void writeSmartInputs(sqlite3* h, int64_t sampleId, const std::vector<SmartInput>& inputs, StatementCache* cache = nullptr);
+void writeSmartExtractions(sqlite3* h, int64_t sampleId, const std::vector<SmartExtraction>& extractions, StatementCache* cache = nullptr);
+void refreshEffectiveValues(sqlite3* h, int64_t sampleId, StatementCache* cache = nullptr);
+void writeSmartResult(sqlite3* h, int64_t sampleId, const SmartResult& r, StatementCache* cache = nullptr);
+int64_t nextSmartGeneration(sqlite3* h, StatementCache* cache = nullptr);
+void clearSmartFailure(sqlite3* h, int64_t sampleId, StatementCache* cache = nullptr);
 void writeSmartFailure(sqlite3* h, int64_t sampleId, const juce::String& code, const juce::String& message);
 SmartResult resolvedFromStored(sqlite3* h, int64_t sampleId, bool* found);
 void refreshCategoryEffectiveValues(sqlite3* h, int64_t sampleId);

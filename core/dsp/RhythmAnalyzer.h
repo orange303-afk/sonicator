@@ -1,4 +1,6 @@
 #pragma once
+#include "AcousticFeatures.h"
+#include <optional>
 #include "core/scanner/FileScanner.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
@@ -86,8 +88,10 @@ struct RhythmAnalysis
 class RhythmAnalyzer
 {
 public:
+    // Optional raw spectrum is populated only when both frame grids coincide.
     static RhythmAnalysis analyze(const juce::AudioBuffer<float>&, double sampleRate,
-                                  const RhythmOptions& = {}, const CancelCheck& = {});
+                                  const RhythmOptions& = {}, const CancelCheck& = {},
+                                  std::optional<AcousticSpectrum>* acoustic = nullptr);
     // Reads only the analysed prefix through JUCE's format readers. No network, no cache files.
     static RhythmAnalysis analyzeFile(const juce::File&, const RhythmOptions& = {},
                                       const CancelCheck& = {});

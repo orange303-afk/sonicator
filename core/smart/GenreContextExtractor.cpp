@@ -1,4 +1,5 @@
 #include "GenreContextExtractor.h"
+#include <map>
 
 namespace sonicator {
 namespace {
@@ -50,33 +51,30 @@ constexpr TopGenreRule topGenreRules[] = {
     { "Reggae", "reggae" }
 };
 
-bool matchSubgenreAlias(const juce::String& text, juce::String& outGenre, juce::String& outSubgenre)
+struct GenreMatch
 {
-    const auto lower = text.trim().toLowerCase();
-    if (lower.isEmpty()) return false;
-    for (const auto& rule : subgenreRules)
-        for (const auto& alias : juce::StringArray::fromTokens(rule.aliases, "|", ""))
-            if (lower == alias.trim().toLowerCase())
-            {
-                outSubgenre = juce::String(rule.canonicalSubgenre);
-                outGenre = juce::String(rule.parentGenre);
-                return true;
-            }
-    return false;
-}
+    juce::String display, family;
+};
 
-bool matchTopGenreAlias(const juce::String& text, juce::String& outGenre)
+const GenreMatch* lookup(const juce::String& text)
 {
-    const auto lower = text.trim().toLowerCase();
-    if (lower.isEmpty()) return false;
-    for (const auto& rule : topGenreRules)
-        for (const auto& alias : juce::StringArray::fromTokens(rule.aliases, "|", ""))
-            if (lower == alias.trim().toLowerCase())
-            {
-                outGenre = juce::String(rule.canonicalGenre);
-                return true;
-            }
-    return false;
+    // Build once, in priority order. The first rule for an alias wins.
+    static const auto dictionary = []
+    {
+        std::map<juce::String, GenreMatch> entries;
+        const auto add = [&](const char* aliases, const GenreMatch& match)
+        {
+            for (const auto& alias : juce::StringArray::fromTokens(aliases, "|", ""))
+                entries.try_emplace(alias.trim().toLowerCase(), match);
+        };
+        for (const auto& rule : subgenreRules)
+            add(rule.aliases, {rule.canonicalSubgenre, rule.parentGenre});
+        for (const auto& rule : topGenreRules)
+            add(rule.aliases, {rule.canonicalGenre, rule.canonicalGenre});
+        return entries;
+    }();
+    const auto it = dictionary.find(text.trim().toLowerCase());
+    return it != dictionary.end() ? &it->second : nullptr;
 }
 
 // Whole tokens only: "housekeeper" is one token and must never match "house".
@@ -84,11 +82,11 @@ juce::StringArray tokenize(const juce::String& text)
 {
     juce::String clean = text.replace("&", " and ");
     juce::String spaced;
-    for (int i = 0; i < clean.length(); ++i)
+    spaced.preallocateBytes(clean.getNumBytesAsUTF8());
+    for (auto cursor = clean.getCharPointer(); !cursor.isEmpty();)
     {
-        const auto ch = clean[i];
-        spaced += juce::String::charToString(
-            juce::CharacterFunctions::isLetterOrDigit(ch) ? ch : (juce::juce_wchar) ' ');
+        const auto ch = cursor.getAndAdvance();
+        spaced += juce::CharacterFunctions::isLetterOrDigit(ch) ? ch : (juce::juce_wchar) ' ';
     }
     return juce::StringArray::fromTokens(spaced, " ", "");
 }
@@ -101,22 +99,11 @@ bool matchTokens(const juce::StringArray& tokens, juce::String& display, juce::S
     for (int len = maxLen; len >= 1; --len)
         for (int start = 0; start <= tokens.size() - len; ++start)
         {
-            juce::StringArray slice;
-            for (int i = 0; i < len; ++i) slice.add(tokens[start + i]);
-            const auto phrase = slice.joinIntoString(" ");
-            juce::String sub, parent;
-            if (matchSubgenreAlias(phrase, parent, sub))
+            const auto phrase = tokens.joinIntoString(" ", start, len);
+            if (const auto* match = lookup(phrase))
             {
-                display = sub;
-                family = parent;
-                fragment = phrase;
-                return true;
-            }
-            juce::String top;
-            if (matchTopGenreAlias(phrase, top))
-            {
-                display = top;
-                family = top;
+                display = match->display;
+                family = match->family;
                 fragment = phrase;
                 return true;
             }
@@ -144,31 +131,11 @@ juce::String fileStem(const juce::File& file)
 
 bool GenreContextExtractor::interpret(const juce::String& raw, juce::String& display, juce::String& family)
 {
-    juce::String sub, parent;
-    if (matchSubgenreAlias(raw, parent, sub))
-    {
-        display = sub;
-        family = parent;
-        return true;
-    }
-    juce::String top;
-    if (matchTopGenreAlias(raw, top))
-    {
-        display = top;
-        family = top;
-        return true;
-    }
-    // A metadata value the dictionary does not know is still a genre the exporter wrote, so it is
-    // shown as written; only the family stays empty.
-    const auto trimmed = raw.trim();
-    if (trimmed.isEmpty()) return false;
-    if (const auto normal = normalizeGenreToken(trimmed); normal.isNotEmpty())
-    {
-        display = normal;
-        family = normal;
-        return true;
-    }
-    return false;
+    const auto* match = lookup(raw);
+    if (!match) return false;
+    display = match->display;
+    family = match->family;
+    return true;
 }
 
 std::vector<SmartCandidate> GenreContextExtractor::candidates(const juce::File& file)
@@ -264,12 +231,7 @@ GenreContextResult GenreContextExtractor::extract(const juce::File& file,
 
 juce::String GenreContextExtractor::normalizeGenreToken(const juce::String& token)
 {
-    const auto clean = token.trim().toLowerCase();
-    if (clean.isEmpty()) return {};
-    juce::String sub, parent;
-    if (matchSubgenreAlias(clean, parent, sub)) return sub;
-    juce::String top;
-    if (matchTopGenreAlias(clean, top)) return top;
+    if (const auto* match = lookup(token)) return match->display;
     return {};
 }
 

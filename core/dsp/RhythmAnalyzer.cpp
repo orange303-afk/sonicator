@@ -1,3 +1,5 @@
+#include "AnalysisMagnitude.h"
+#include "AnalysisFft.h"
 #include "RhythmAnalyzer.h"
 #include "AnalysisAudio.h"
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -17,7 +19,7 @@ constexpr double minAnalysableSeconds = 0.10;
 struct GridFit
 {
     bool valid = false;
-    double bpm = 0;
+    double bpm = 0, phase = 0;
     double score = 0;      // mean onset strength on the best grid
     double coverage = 0;   // share of onset strength explained by the grid
     double fill = 0;       // share of grid positions carrying an onset
@@ -82,7 +84,7 @@ double autocorrelation(const std::vector<double>& values, int lag)
 }
 
 GridFit fitGrid(const std::vector<double>& odf, double framesPerSecond, double bpm,
-                int activeStart, int activeEnd, double minimumOnset = 0.20)
+                int activeStart, int activeEnd)
 {
     GridFit fit;
     if (bpm <= 0 || activeEnd <= activeStart) return fit;
@@ -94,6 +96,7 @@ GridFit fitGrid(const std::vector<double>& odf, double framesPerSecond, double b
     // that does not fall on a whole frame is not snapped to the wrong grid.
     for (double phase = 0; phase < period; phase += 0.5)
     {
+        if ((double) activeStart + phase + period > activeEnd) break;
         double sum = 0;
         int count = 0;
         for (double position = (double) activeStart + phase;
@@ -111,28 +114,38 @@ GridFit fitGrid(const std::vector<double>& odf, double framesPerSecond, double b
     fit.bpm = bpm;
     fit.score = bestScore;
     fit.count = bestCount;
+    fit.phase = bestPhase;
+    return fit;
+}
+
+// Refinement ranks phases and tempi by score alone. Compute the more expensive
+// coverage and fill once, before comparing the winners of different searches.
+void measureCoverage(GridFit& fit, const std::vector<double>& odf, double framesPerSecond,
+                     int activeStart, int activeEnd)
+{
+    constexpr double minimumOnset = 0.20;
+    const double period = 60.0 * framesPerSecond / fit.bpm;
     const double tolerance = std::max(2.0, 0.12 * period);
     // Weighted coverage: a ghost note off the grid counts for less than a beat that lands on it.
     double matched = 0, total = 0;
-    for (size_t i = 0; i < odf.size(); ++i)
+    for (int i = activeStart; i <= activeEnd; ++i)
     {
-        if ((int) i < activeStart || (int) i > activeEnd) continue;
-        double relative = std::fmod((double) i - (double) activeStart - bestPhase, period);
+        const double weight = odf[(size_t) i];
+        if (weight == 0.0) continue;
+        double relative = std::fmod((double) i - (double) activeStart - fit.phase, period);
         if (relative < 0) relative += period;
         const double distance = std::min(relative, period - relative);
-        const double weight = odf[i];
         total += weight;
         if (distance <= tolerance) matched += weight;
     }
     fit.coverage = total > 0 ? matched / total : 0.0;
     int hits = 0;
-    for (double position = (double) activeStart + bestPhase;
+    for (double position = (double) activeStart + fit.phase;
          position <= (double) activeEnd; position += period)
     {
         if (sampleAt(odf, position) > minimumOnset) ++hits;
     }
-    fit.fill = bestCount > 0 ? (double) hits / (double) bestCount : 0.0;
-    return fit;
+    fit.fill = (double) hits / (double) fit.count;
 }
 
 GridFit refineBpm(const std::vector<double>& odf, double framesPerSecond, double bpm,
@@ -145,6 +158,7 @@ GridFit refineBpm(const std::vector<double>& odf, double framesPerSecond, double
         auto fit = fitGrid(odf, framesPerSecond, candidate, activeStart, activeEnd);
         if (fit.valid && fit.score > best.score) best = fit;
     }
+    if (best.valid) measureCoverage(best, odf, framesPerSecond, activeStart, activeEnd);
     return best;
 }
 
@@ -156,7 +170,8 @@ bool nearHalfOrDouble(double a, double b, double tolerance)
 }
 
 Envelope buildEnvelope(const juce::AudioBuffer<float>& audio, double sampleRate,
-                       const RhythmOptions& options, const CancelCheck& cancel)
+                       const RhythmOptions& options, const CancelCheck& cancel,
+                       std::optional<AcousticSpectrum>* acoustic)
 {
     Envelope envelope;
     const int channels = audio.getNumChannels();
@@ -168,46 +183,78 @@ Envelope buildEnvelope(const juce::AudioBuffer<float>& audio, double sampleRate,
     fftSize = std::min(fftSize, maxFftSize);
     int order = 0;
     while ((1 << order) < fftSize) ++order;
-    juce::dsp::FFT fft(order);
-    juce::dsp::WindowingFunction<float> window((size_t) fftSize,
-                                             juce::dsp::WindowingFunction<float>::hann, false);
+    const auto& [fft, window] = AnalysisFft::forOrder(order);
+    // The raw classifier signal uses the same Hann window. Share only exact
+    // frame alignments, leaving other rates to the standalone acoustic pass.
+    const bool share = acoustic && order == AcousticSpectrum::order && AcousticSpectrum::hop % hop == 0;
+    if (share) acoustic->emplace(sampleRate);
+    std::vector<float> sum(share ? AcousticSpectrum::bins : 0);
     const int bins = fftSize / 2 + 1;
     const int frames = samples >= fftSize ? 1 + (int) ((samples - fftSize) / hop) : 1;
     const double framesPerSecond = sampleRate / (double) hop;
     std::vector<double> flux((size_t) frames, 0.0), rms((size_t) frames, 0.0);
-    std::vector<double> previous((size_t) bins, 0.0), power((size_t) bins, 0.0);
+    // One-sided FFT amplitude (2/N) times the onset compression gain (8).
+    const double scaleMagnitude = 16.0 / fftSize;
+    std::vector<double> previous((size_t) bins, 0.0), power(channels > 1 ? (size_t) bins : 0);
     std::vector<float> frame((size_t) fftSize * 2, 0.0f);
     for (int index = 0; index < frames; ++index)
     {
         if (cancel && cancel()) return {};
         const auto offset = (int64_t) index * hop;
         const int count = (int) std::min<int64_t>(fftSize, samples - offset);
+        const bool sharedFrame = share && AcousticSpectrum::includes((int)offset, (int)samples);
+        if (sharedFrame) std::fill(sum.begin(), sum.end(), 0.0f);
         std::fill(power.begin(), power.end(), 0.0);
         double squares = 0;
         for (int channel = 0; channel < channels; ++channel)
         {
-            std::fill(frame.begin(), frame.end(), 0.0f);
+            std::fill(frame.begin() + count, frame.end(), 0.0f);
             const auto* data = audio.getReadPointer(channel);
+            bool nonzero = false;
             for (int i = 0; i < count; ++i)
             {
                 frame[(size_t) i] = data[offset + i];
+                nonzero |= data[offset + i] != 0.0f;
                 squares += (double) data[offset + i] * data[offset + i];
             }
+            if (!nonzero) continue;
             window.multiplyWithWindowingTable(frame.data(), (size_t) fftSize);
-            fft.performFrequencyOnlyForwardTransform(frame.data());
-            for (int k = 0; k < bins; ++k)
-                power[(size_t) k] += (double) frame[(size_t) k] * frame[(size_t) k];
+            analysisMagnitudes(fft, frame.data());
+            if (sharedFrame)
+            {
+                acoustic->value().addChannel(frame.data());
+                for (size_t k = 0; k < sum.size(); ++k) sum[k] += frame[k];
+            }
+            if (channels > 1)
+                for (int k = 0; k < bins; ++k)
+                    power[(size_t) k] += (double) frame[(size_t) k] * frame[(size_t) k];
+        }
+        if (sharedFrame) acoustic->value().finishFrame(sum.data(), 1.0f / (float)channels);
+        if (squares == 0.0)
+        {
+            // A silent frame contributes no positive flux, but resets the next comparison.
+            std::fill(previous.begin(), previous.end(), 0.0);
+            continue;
         }
         rms[(size_t) index] = std::sqrt(squares / ((double) count * channels));
         double difference = 0;
-        for (int k = 0; k < bins; ++k)
+        // A mono FFT already gives the non-negative magnitude. Stereo still
+        // averages power, so opposite channel polarities cannot cancel.
+        const auto accumulateFlux = [&](auto magnitudeAt)
         {
-            const double magnitude = std::sqrt(power[(size_t) k] / channels)
-                                     * 2.0 / (double) fftSize;
-            const double compressed = std::log1p(magnitude * 8.0);
-            difference += std::max(0.0, compressed - previous[(size_t) k]);
-            previous[(size_t) k] = compressed;
-        }
+            for (int k = 0; k < bins; ++k)
+            {
+                const double compressed = std::log1p(magnitudeAt(k) * scaleMagnitude);
+                difference += std::max(0.0, compressed - previous[(size_t) k]);
+                previous[(size_t) k] = compressed;
+            }
+        };
+        if (channels == 1)
+            accumulateFlux([&](int k) { return (double)frame[(size_t) k]; });
+        else if (channels == 2)
+            accumulateFlux([&](int k) { return std::sqrt(power[(size_t) k] * 0.5); });
+        else
+            accumulateFlux([&](int k) { return std::sqrt(power[(size_t) k] / channels); });
         flux[(size_t) index] = bins > 1 ? difference / (double) (bins - 1) : 0.0;
     }
     // Detrend the flux with a local mean so a steady timbre does not read as continuous onsets.
@@ -307,17 +354,24 @@ Envelope buildEnvelope(const juce::AudioBuffer<float>& audio, double sampleRate,
 } // namespace
 
 RhythmAnalysis RhythmAnalyzer::analyze(const juce::AudioBuffer<float>& audio, double sampleRate,
-                                       const RhythmOptions& options, const CancelCheck& cancel)
+                                       const RhythmOptions& options, const CancelCheck& cancel,
+                                       std::optional<AcousticSpectrum>* acoustic)
 {
     RhythmAnalysis result;
+    if (acoustic) acoustic->reset();
     if (sampleRate <= 0 || audio.getNumChannels() <= 0 || audio.getNumSamples() <= 0)
     {
         result.error = "no audio to analyse";
         return result;
     }
     result.durationSeconds = (double) audio.getNumSamples() / sampleRate;
-    auto envelope = buildEnvelope(audio, sampleRate, options, cancel);
-    if (cancel && cancel()) { result.error = "Cancelled"; return result; }
+    auto envelope = buildEnvelope(audio, sampleRate, options, cancel, acoustic);
+    if (envelope.odf.empty() || (cancel && cancel()))
+    {
+        if (acoustic) acoustic->reset();
+        result.error = "Cancelled";
+        return result;
+    }
     result.onsetCount = (int) envelope.onsets.size();
     if (envelope.peak <= options.silencePeak)
     {

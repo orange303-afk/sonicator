@@ -18,6 +18,7 @@ struct IndexingProgress
     bool running = false, paused = false, cancelled = false, finalizing = false, fatalError = false;
     IndexingStage stage = IndexingStage::Discovering;
     size_t foldersVisited = 0, filesFound = 0, checked = 0;
+    int published = 0; // new paths committed during discovery
     int total = 0, processed = 0, analyzed = 0, skipped = 0, failed = 0, duplicates = 0;
     int discImages = 0, discSkipped = 0, discFailed = 0, discEntries = 0;
     int workers = 0; // analysis threads used by the current (or last) scan
@@ -45,25 +46,34 @@ public:
         { std::lock_guard lock(pauseMutex); workerLimit = juce::jlimit(1, 8, n); }
         pauseCondition.notify_all();
     }
+    void prioritizeFolder(const juce::String& folder)
+    {
+        std::lock_guard lock(stateMutex);
+        preferredFolder = folder;
+    }
     bool start(const juce::StringArray& roots, bool force = false);
     // Discovers the registered folders but analyzes only paths that are not in the catalog yet.
-    // Known files are left untouched, including changed, failed and older-version records.
+    // Resume pending discoveries. Other known files (changed, failed or old) stay untouched.
     bool startNewOnly(const juce::StringArray& roots);
     // Scans one folder and its descendants without registering it as a new imported root. Missing
     // reconciliation is restricted to that subtree, so an unavailable folder elsewhere is not
     // mistaken for deleted files.
-    bool startSubtree(const juce::String& folder, bool force = false);
+    bool startSubtree(const juce::String& folder, bool force = false, bool fullScan = false);
     // Discovers several folders in one run without registering them as roots. Used after Split to
     // index the new parts without a full library rescan.
     bool startFolders(const juce::StringArray& folders, bool force = false);
     // Same discovery, but analyzes only paths that are not in the catalog yet.
     bool startFoldersNewOnly(const juce::StringArray& folders);
+    void prepareSmartAudio(bool enable) { prepareAudio = enable; }
+    std::shared_ptr<AnalysisHandoff> takeSmartAudio();
     void cancel();
     void setPaused(bool);
     IndexingProgress progress() const;
     bool waitUntilFinished(int timeoutMs) { return waitForThreadToExit(timeoutMs); }
 private:
     std::atomic<int> workerLimit { 4 };
+    std::atomic<bool> prepareAudio { false };
+    std::shared_ptr<AnalysisHandoff> smartAudio;
     SampleRepository& repo;
     juce::StringArray folders;
     bool forceAnalysis = false;
@@ -71,6 +81,7 @@ private:
     ScanMode scanMode = ScanMode::Full;
     mutable std::mutex stateMutex;
     IndexingProgress state;
+    juce::String preferredFolder;
     std::atomic<bool> cancelled { false };
     std::mutex pauseMutex;
     std::condition_variable pauseCondition;
@@ -81,7 +92,7 @@ private:
     std::mutex pipelineMutex;
     std::condition_variable pipelineChanged;
     std::condition_variable pipelineSpace;
-    bool beginScan(const juce::StringArray& roots, bool force, ScanMode mode, bool registerRoots);
+    bool beginScan(const juce::StringArray& roots, bool force, ScanMode mode, bool registerRoots, bool fullScan = false);
     bool checkpoint();
     // Analyses the prechecked entries in a bounded worker pool; every database write stays on
     // this (the service) thread.

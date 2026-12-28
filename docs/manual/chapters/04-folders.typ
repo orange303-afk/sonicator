@@ -37,7 +37,11 @@ decode them, so they are neither catalogued nor turned into error rows.
 
 #section("The first scan and its controls")
 
-A scan reads each file's header, hashes its bytes and measures it. The status bar shows files
+New audio files appear in batches as SONICATOR walks the folders. You can search by name and
+preview a file while its status is *Pending*. The analysis workers give the open folder priority
+and keep processing other folders too. Containers may appear later, after a format check.
+
+After discovery, SONICATOR reads audio headers, hashes files and measures the sound. The status bar shows files
 and folders found during discovery. Once the amount of work is known, the bar tracks the current
 stage. Elapsed time excludes pauses. Speed is in files per second. ETA estimates the time left
 in this stage after enough files have finished. Long files may change the estimate.
@@ -73,12 +77,10 @@ While a job runs:
 
 - *Pause* stops between files and keeps the position.
 - *Resume* continues from the same point.
-- *Cancel* stops the job and keeps every completed result. A file that was being written is not
-  stored, so the catalog never contains a half-analyzed row.
+- *Cancel* keeps completed results and leaves newly discovered files awaiting analysis as *Pending*.
 
-Completed results survive cancellation; the next *Rescan* picks up the rest. The catalog is written
-through SQLite transactions, so closing the application mid-scan does not leave a corrupt catalog,
-though the unfinished files are simply not there yet.
+After cancellation or a restart, choose *Rescan* to continue. *Rescan and analyze new files* also
+finishes pending files. Stars and tags stay with the file as measurements arrive.
 
 #section("Five ways to scan")
 
@@ -89,7 +91,7 @@ The scan buttons look similar and do different things. Choose by what changed.
   widths: (1.2fr, 2.4fr, 1.8fr),
   rows: (
     ("*Rescan*", "Walks the registered roots; analyzes new, changed and previously failed files; skips unchanged analyzed files. Reconciles missing records.", "Files were added, edited or deleted inside an existing root."),
-    ("*Rescan and analyze new files*", "Walks the folders and analyzes only paths that are not in the catalog. Does not mark missing records or rebuild image contents.", "You only added files and want the fastest pass."),
+    ("*Rescan and analyze new files*", "Analyzes new paths and finishes pending files. Does not mark missing records or rebuild image contents.", "You only added files and want the fastest pass."),
     ("*Reanalyze all*", "Recomputes every catalogued file after a stronger confirmation.", "After an analysis change, or to repair a damaged result."),
     ("*Smart metadata*", "Reads Type/BPM/Key/Genre candidates for missing, changed or old-version files, and runs the rhythm/tonal fallback when no metadata tempo exists.", "The smart columns are empty or stale; no audio analysis pass is needed."),
     ("*Analyze selected*", "Queues the chosen rows without stopping a running job.", "A handful of files failed or look wrong."),

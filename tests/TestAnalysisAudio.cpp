@@ -69,6 +69,25 @@ TEST_CASE("Cancellation stops the shared reader", "[analysis-audio]")
     REQUIRE(audio.error == "Cancelled");
 }
 
+TEST_CASE("Smart prefix decoding can stop between blocks and keeps channel offsets", "[analysis-audio]")
+{
+    TestDirectory t;
+    const auto file = t.wave("chunks.wav", 317, 2, 65539, true);
+    int checks = 0;
+    const auto stopped = readAnalysisAudio(file, {}, [&] { return ++checks >= 3; });
+    REQUIRE(stopped.error == "Cancelled");
+    REQUIRE(stopped.buffer.getNumSamples() == 0);
+    const auto audio = readAnalysisAudio(file);
+    REQUIRE(audio.ok());
+    REQUIRE(audio.buffer.getNumSamples() == 65539);
+    for (int j : { 0, 16383, 16384, 32768, 65538 })
+    {
+        const auto value = std::lround(0.8 * std::sin(2 * juce::MathConstants<double>::pi * 317 * j / rate) * 32767);
+        CHECK(audio.buffer.getSample(0, j) == (float)value / 32768.0f);
+        CHECK(audio.buffer.getSample(1, j) == -(float)value / 32768.0f);
+    }
+}
+
 TEST_CASE("The rhythm file reader keeps its truncation note", "[analysis-audio]")
 {
     TestDirectory t;

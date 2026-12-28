@@ -473,7 +473,7 @@ FilterSql buildFilterSql(const LibraryFilter& filter, const std::vector<IgnoredP
     // unsupported or invalid asset is hidden by the same toggle, but unknown (legacy rows,
     // transient I/O, missing files) is never treated as a verdict.
     if (filter.hideEmpty)
-        sql.where += " AND (samples.peak>=0.001 OR samples.version=-1)"
+        sql.where += " AND (samples.peak>=0.001 OR samples.version IN (-1,-2))"
                      " AND samples.compatibility NOT IN (2,3)";
     if (filter.hideDuplicates)
         sql.where += " AND NOT EXISTS(SELECT 1 FROM duplicates d WHERE d.sample_id=samples.id AND d.is_representative=0)";
@@ -911,7 +911,8 @@ int64_t SampleRepository::upsertLocked(const SampleRecord& r,
 {
     const auto filePath = nativePath(r.filePath);
     const auto containerPath = nativePath(r.containerPath);
-    const auto entries = cachedIgnores != nullptr ? *cachedIgnores : ignoredPathsLocked();
+    const auto localIgnores = cachedIgnores ? std::vector<IgnoredPath>{} : ignoredPathsLocked();
+    const auto& entries = cachedIgnores ? *cachedIgnores : localIgnores;
     const bool ignored = isPathIgnored(filePath, entries)
         || (containerPath.isNotEmpty() && isPathIgnored(containerPath, entries));
     const auto [pairKey, pairSide] = makePairKey(r);
@@ -961,6 +962,84 @@ int64_t SampleRepository::upsert(const SampleRecord& r)
 {
     std::lock_guard lock(db.mutex);
     return upsertLocked(r);
+}
+namespace {
+template <typename Write>
+int scanTransaction(sqlite3* handle, Write write)
+{
+    detail::exec(handle, "BEGIN IMMEDIATE");
+    try
+    {
+        const int count = write();
+        detail::exec(handle, "COMMIT");
+        return count;
+    }
+    catch (...)
+    {
+        try { detail::exec(handle, "ROLLBACK"); } catch (...) {}
+        throw;
+    }
+}
+}
+int SampleRepository::publishDiscovered(const std::vector<SampleRecord>& rows)
+{
+    if (rows.empty()) return 0;
+    std::lock_guard lock(db.mutex);
+    return scanTransaction(db.handle, [&]
+    {
+        const auto ignored = ignoredPathsLocked();
+        detail::Statement insert(db.handle,
+            "INSERT INTO samples(path,name,hash,format,error,size,modified,analyzed,duration,rate,bits,"
+            "channels,version,peak,rms,centroid,rolloff,flatness,missing,search_key,is_link)"
+            " VALUES(?,?,'',?,'',?,?,0,0,0,0,0,?,0,0,0,0,0,0,?,?) ON CONFLICT(path) DO NOTHING RETURNING id");
+        std::optional<detail::Statement> fts;
+        if (hasSearchFtsTableLocked(db.handle))
+            fts.emplace(db.handle, "INSERT INTO samples_fts(rowid,search_key) VALUES(?,?)");
+        int published = 0;
+        for (const auto& row : rows)
+        {
+            const auto path = nativePath(row.filePath);
+            if (isPathIgnored(path, ignored)) continue;
+            const auto key = searchKey(row.fileName, path);
+            insert.text(1, path); insert.text(2, row.fileName); insert.text(3, row.format);
+            insert.integer(4, row.fileSize); insert.integer(5, row.dateModified);
+            insert.integer(6, pendingAnalysisVersion); insert.text(7, key); insert.integer(8, row.isLink);
+            if (insert.step())
+            {
+                ++published;
+                if (fts)
+                {
+                    fts->integer(1, insert.integer(0)); fts->text(2, key);
+                    fts->step(); fts->reset();
+                }
+            }
+            insert.reset();
+        }
+        return published;
+    });
+}
+int SampleRepository::writeAnalysisBatch(const std::vector<SampleRecord>& rows)
+{
+    if (rows.empty()) return 0;
+    std::lock_guard lock(db.mutex);
+    return scanTransaction(db.handle, [&]
+    {
+        const auto ignored = ignoredPathsLocked();
+        // Only the existence of a second matching row matters. Counting an entire
+        // group for each insertion is quadratic for large sets of identical files.
+        detail::Statement duplicate(db.handle,
+            "SELECT 1 FROM samples WHERE hash=? AND ignored=0 LIMIT 1 OFFSET 1");
+        int duplicates = 0;
+        for (const auto& row : rows)
+        {
+            upsertLocked(row, &ignored);
+            if (row.fileHash.isEmpty()) continue;
+            duplicate.text(1, row.fileHash);
+            if (duplicate.step()) ++duplicates;
+            duplicate.reset();
+        }
+        return duplicates;
+    });
 }
 std::optional<SampleRecord> SampleRepository::findByPath(const juce::String& path) const
 {
@@ -2054,7 +2133,9 @@ std::vector<int64_t> SampleRepository::idsInFolder(const juce::String& folder, b
     auto [lower, upper] = folderRange(folder);
     FilterSql parts;
     parts.where += " AND samples.path>=? AND samples.path<?";
-    if (availableOnly) parts.where += " AND COALESCE(samples.missing,0)=0";
+    // Folder Smart jobs require a finished basic record. Tagging can still
+    // address discoveries through the ordinary folder list.
+    if (availableOnly) parts.where += " AND COALESCE(samples.missing,0)=0 AND COALESCE(samples.version,0)<>-2";
     if (! includeDiscContents) parts.where += " AND samples.container_path=''";
     parts.params.emplace_back(lower); parts.params.emplace_back(upper);
     appendIgnore(parts, ignoredPathsLocked());

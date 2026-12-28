@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstdio>
 #include "ui/MainComponent.h"
 #if JUCE_WINDOWS
  #include <share.h>
@@ -216,6 +217,74 @@ TEST_CASE("Selecting a sample fills the analysis card and keeps its notes", "[ui
     REQUIRE(card->content().title == "b_ok.wav");
     REQUIRE(card->content().stats.size() >= 8);
     REQUIRE(card->content().tooltip.endsWith("b_ok.wav"));
+}
+
+TEST_CASE("Measure time to a browsable table during import", "[.][scan-ui-bench]")
+{
+    TestDirectory t;
+    const auto source = t.wave("audio/probe.wav");
+    const auto folder = source.getParentDirectory();
+    for (int j = 1; j < 1024; ++j)
+        REQUIRE(source.copyFileTo(folder.getChildFile("probe" + juce::String(j) + ".wav")));
+    const auto catalog = t.dir.getChildFile("scan-ui.sqlite");
+    AppSettings settings;
+    settings.autoSmartAnalysis = false;
+    MainComponent app(catalog, false, settings, t.dir.getChildFile("scan-ui-settings.json"));
+    app.setSize(1200, 800);
+    auto* list = dynamic_cast<FileListPanel*>(app.findChildWithID("library"));
+    REQUIRE(list != nullptr);
+    REQUIRE(list->getNumRows() == 0);
+    const auto start = juce::Time::getMillisecondCounterHiRes();
+    app.beginImport(folder);
+    REQUIRE(pumpUntil([&] { return list->getNumRows() > 0; }, 10000));
+    const auto first = juce::Time::getMillisecondCounterHiRes() - start;
+    Database db(catalog);
+    SampleRepository repo(db);
+    const auto rows = repo.page(1024, 0);
+    int pending = 0;
+    for (const auto& row : rows)
+        if (row.version == pendingAnalysisVersion) ++pending;
+    std::printf("First table update %.1f ms, %d visible, %d pending in catalog\n",
+                first, list->getNumRows(), pending);
+    REQUIRE(pending > 0);
+    app.searchLibrary("name:probe");
+    REQUIRE(pumpUntil([&] { return list->getNumRows() == 1024; }, 10000));
+}
+
+TEST_CASE("The selected pending sample gains measurements without a row count change", "[ui][indexing][discovery]")
+{
+    TestDirectory t;
+    const auto file = t.wave("audio/early.wav");
+    const auto catalog = t.dir.getChildFile("discovery.sqlite");
+    {
+        Database db(catalog);
+        SampleRepository repo(db);
+        repo.createTables();
+        SampleRecord row;
+        row.fileName = file.getFileName();
+        row.filePath = file.getFullPathName();
+        row.format = "WAV";
+        row.fileSize = file.getSize();
+        row.dateModified = file.getLastModificationTime().toMilliseconds();
+        REQUIRE(repo.publishDiscovered({row}) == 1);
+    }
+    AppSettings settings;
+    settings.autoSmartAnalysis = false;
+    MainComponent app(catalog, false, settings, t.dir.getChildFile("discovery-settings.json"));
+    app.setSize(1200, 800);
+    auto* list = dynamic_cast<FileListPanel*>(app.findChildWithID("library"));
+    auto* card = dynamic_cast<AnalysisCard*>(findDescendantWithID(app, "analysisDetails"));
+    REQUIRE(list != nullptr);
+    REQUIRE(card != nullptr);
+    REQUIRE(list->getNumRows() == 1);
+    list->selectRows({0});
+    REQUIRE(card->content().meta.contains("pending"));
+    CHECK(card->content().stats.empty());
+    app.beginImport(file.getParentDirectory());
+    REQUIRE(pumpUntil([&] { return card->content().stats.size() >= 8; }, 10000));
+    CHECK(card->content().title == "early.wav");
+    CHECK(list->getNumRows() == 1);
+    CHECK(list->getSelectedRow() == 0);
 }
 
 TEST_CASE("Preview shows the format line and fits the 156 px panel", "[ui][studio]")

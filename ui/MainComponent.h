@@ -458,6 +458,10 @@ private:
     juce::StringArray shortcutDiagnostics;
     bool wasRunning = false, smartWasRunning = false, taggingWasRunning = false;
     bool autoTagPreparing = false, autoTagWasRunning = false;
+    bool scanTreeRefreshed = false;
+    int64_t pendingAnalysisSelection = 0;
+    uint64_t activeLibraryQuery = 0;
+    int lastScanPublished = 0, lastScanAnalyzed = 0;
     uint32_t lastRefreshMs = 0, lastSearchChange = 0, lastSessionSaveMs = 0;
     juce::String sessionSamplePath;
     juce::String pendingRestoreSamplePath;

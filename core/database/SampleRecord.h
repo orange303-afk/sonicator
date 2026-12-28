@@ -9,6 +9,8 @@ inline constexpr int basicFeaturesVersion = 1;
 // RX2/SF2 are indexed as library assets, not decoded audio: the row carries file identity and the
 // metadata extracted by core/smart, so it is never mistaken for a measured Phase 1 result.
 inline constexpr int metadataOnlyVersion = -1;
+// Discovered, searchable audio awaiting its first analysis. Never a completed stamp.
+inline constexpr int pendingAnalysisVersion = -2;
 struct SampleRecord
 {
     int64_t id = 0;

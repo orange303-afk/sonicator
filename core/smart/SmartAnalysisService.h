@@ -10,6 +10,7 @@
 #include "core/ucs/UcsInference.h"
 #include <set>
 namespace sonicator {
+class AnalysisHandoff;
 enum class SmartStage { Idle, Scanning, Verifying, Extracting, Publishing, Complete, Cancelled, Failed };
 
 struct SmartProgress
@@ -59,13 +60,14 @@ public:
     ~SmartAnalysisService() override;
     // Incremental pass: missing/stale/old-version results first, then fingerprint verification
     // of completed results so a changed, added or deleted sidecar is discovered at run start.
-    bool start();
+    bool start(std::shared_ptr<AnalysisHandoff> audio = {});
     // Bounded queue of explicit samples, e.g. after an override or from the inspector.
     bool startSelected(const std::vector<int64_t>& sampleIds);
     enum class FolderPolicy { Reanalyze, Resume };
     // Resume reuses completed metadata with current versions and unchanged inputs. The explicit
     // folder metadata command still re-analyzes every sample below the folder.
-    bool startFolder(const juce::String& folder, FolderPolicy policy = FolderPolicy::Reanalyze);
+    bool startFolder(const juce::String& folder, FolderPolicy policy = FolderPolicy::Reanalyze,
+                     std::shared_ptr<AnalysisHandoff> audio = {});
     // Queues one sample without blocking the message thread. Starts a selected job when idle.
     bool requestSample(int64_t sampleId);
     void cancel();
@@ -79,13 +81,14 @@ public:
     // Synchronous; worker and tests only. UI code must use requestSample() so file I/O and
     // parsing never run on the message thread.
     bool refreshSample(int64_t sampleId);
-    static SmartCollection collect(const SampleRecord&, CancelCheck = {});
+    static SmartCollection collect(const SampleRecord&, CancelCheck = {}, AnalysisHandoff* = nullptr);
     static std::vector<SmartCandidate> collectCandidates(const SampleRecord&, juce::String* error = nullptr);
     static std::vector<SmartInput> currentInputs(const SampleRecord&);
     static bool inputsDiffer(const std::vector<SmartInput>& stored, const std::vector<SmartInput>& current);
 private:
     enum class Mode { Incremental, Selected, Folder, Retry };
-    bool beginFolder(const juce::String&, FolderPolicy, Mode);
+    bool beginFolder(const juce::String&, FolderPolicy, Mode, std::shared_ptr<AnalysisHandoff> = {});
+    std::shared_ptr<AnalysisHandoff> smartAudio;
     SampleRepository& repo;
     std::atomic<int> workerLimit;
     struct PendingSample;
@@ -109,7 +112,7 @@ private:
     void run() override;
     bool processSample(int64_t sampleId, const juce::String& catalogPath);
     void verifySample(int64_t sampleId);
-    bool canReuseFolderResult(int64_t sampleId);
+    bool canReuseFolderResult(const SmartMetadataRepository::InputCheck&);
     void setStage(SmartStage stage, const juce::String& message);
 };
 } // namespace sonicator

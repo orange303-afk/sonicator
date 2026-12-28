@@ -11,6 +11,11 @@
 
 namespace sonicator {
 
+SmartMetadataRepository::SmartMetadataRepository(Database& d)
+    : db(d), writes(std::make_unique<detail::StatementCache>()) {}
+
+SmartMetadataRepository::~SmartMetadataRepository() = default;
+
 void SmartMetadataRepository::replaceSmartCandidates(int64_t sampleId,
                                                      const std::vector<SmartCandidate>& candidates)
 {
@@ -60,6 +65,7 @@ SmartPublicationOutcome SmartMetadataRepository::publishSmartAnalysis(const Smar
 {
     std::lock_guard lock(detail::DatabaseAccess::mutex(db));
     auto* handle = detail::DatabaseAccess::handle(db);
+    auto* cache = writes.get();
     SmartPublicationOutcome outcome;
     if (publication.catalogPath.isNotEmpty()
         && publication.catalogPath != db.file().getFullPathName())
@@ -73,7 +79,7 @@ SmartPublicationOutcome SmartMetadataRepository::publishSmartAnalysis(const Smar
         bool hasRow = false;
         int64_t currentRevision = 0;
         {
-            detail::Statement current(handle, "SELECT revision FROM smart_results WHERE sample_id=?");
+            detail::Statement current(handle, cache, "SELECT revision FROM smart_results WHERE sample_id=?");
             current.integer(1, publication.sampleId);
             hasRow = current.step();
             currentRevision = hasRow ? current.integer(0) : 0;
@@ -86,30 +92,39 @@ SmartPublicationOutcome SmartMetadataRepository::publishSmartAnalysis(const Smar
             outcome.revision = currentRevision;
             return outcome;
         }
-        const auto candidates = publication.candidates;
-        const auto overrides = detail::readSmartOverrides(handle, publication.sampleId);
+        const auto& candidates = publication.candidates;
+        const auto overrides = detail::readSmartOverrides(handle, publication.sampleId, cache);
         juce::String category = publication.ucsCategory;
         if (publication.publishInference && category.isNotEmpty())
         {
             // Commit the category and its reuse marker together. Manual assignments,
             // explicit clears and UCS file names always take precedence.
-            detail::Statement update(handle,
+            detail::Statement update(handle, cache,
                 "UPDATE samples SET ucs_category=?, ucs_source=4 WHERE id=? AND ucs_source IN (0,4)");
             update.text(1, category);
             update.integer(2, publication.sampleId);
             update.step();
             category.clear();
         }
-        if (category.isEmpty())
+        // The basic indexer can replace the source without bumping the Smart
+        // revision. Never evict a current vector with one from an earlier file.
+        bool vectorMatches = false;
+        if (category.isEmpty() || publication.sampleVector)
         {
-            detail::Statement s(handle, "SELECT ucs_category FROM samples WHERE id=?");
+            detail::Statement s(handle, cache, "SELECT ucs_category,hash FROM samples WHERE id=?");
             s.integer(1, publication.sampleId);
-            if (s.step()) category = s.text(0);
+            if (s.step())
+            {
+                if (category.isEmpty()) category = s.text(0);
+                if (const auto& v = publication.sampleVector; v)
+                    vectorMatches = v->sampleId == publication.sampleId && v->fileHash.isNotEmpty()
+                                    && !v->values.empty() && v->fileHash == s.text(1);
+            }
         }
         auto result = resolveSmart(candidates, overrides, category);
         result.revision = publication.expectedRevision + 1;
         result.generation = publication.generation > 0 ? publication.generation
-                                                       : detail::nextSmartGeneration(handle);
+                                                       : detail::nextSmartGeneration(handle, cache);
         result.pipelineState = SmartPipelineState::Complete;
         result.extractorVersion = publication.extractorVersion;
         result.resolverVersion = publication.resolverVersion;
@@ -117,11 +132,29 @@ SmartPublicationOutcome SmartMetadataRepository::publishSmartAnalysis(const Smar
         result.analyzedAt = juce::Time::currentTimeMillis();
         result.errorCode.clear();
         result.errorDetail.clear();
-        detail::writeSmartCandidates(handle, publication.sampleId, candidates);
-        detail::writeSmartInputs(handle, publication.sampleId, publication.inputs);
-        detail::writeSmartExtractions(handle, publication.sampleId, publication.extractions);
-        detail::writeSmartResult(handle, publication.sampleId, result);
-        detail::clearSmartFailure(handle, publication.sampleId);
+        detail::writeSmartCandidates(handle, publication.sampleId, candidates, cache);
+        detail::writeSmartInputs(handle, publication.sampleId, publication.inputs, cache);
+        detail::writeSmartExtractions(handle, publication.sampleId, publication.extractions, cache);
+        detail::writeSmartResult(handle, publication.sampleId, result, cache);
+        detail::clearSmartFailure(handle, publication.sampleId, cache);
+        // Keep the search cache in the same commit, but a rejected optional
+        // vector must not discard a valid metadata generation.
+        if (vectorMatches)
+        {
+            detail::exec(handle, "SAVEPOINT smart_vector");
+            try
+            {
+                detail::writeSampleVector(handle, *publication.sampleVector, cache);
+            }
+            catch (const std::exception&)
+            {
+                // A database-wide failure may already have rolled back the
+                // transaction. In that case the publication must fail too.
+                if (sqlite3_get_autocommit(handle)) throw;
+                detail::exec(handle, "ROLLBACK TO smart_vector");
+            }
+            detail::exec(handle, "RELEASE smart_vector");
+        }
         detail::exec(handle, "COMMIT;");
         outcome.published = true;
         outcome.revision = result.revision;
@@ -524,6 +557,41 @@ std::vector<SmartInput> SmartMetadataRepository::smartInputs(int64_t sampleId) c
     return detail::readSmartInputs(detail::DatabaseAccess::handle(db), sampleId);
 }
 
+std::map<int64_t, SmartMetadataRepository::InputCheck> SmartMetadataRepository::inputChecks(
+    std::span<const int64_t> ids, bool soundDesign) const
+{
+    std::map<int64_t, InputCheck> checks;
+    if (ids.empty()) return checks;
+    if (ids.size() > 256) throw std::invalid_argument("Smart input check batch too large");
+    juce::String parameters = "?";
+    for (size_t j = 1; j < ids.size(); ++j) parameters += ",?";
+    const auto sql = juce::String(
+        "SELECT s.id,s.path,i.kind,i.path,i.size,i.modified,"
+        " r.pipeline_state='complete' AND r.revision>0 AND r.extractor_version=?"
+        " AND r.resolver_version=? AND r.dsp_version=? AND e.extractor_version=1 AND e.status=?"
+        " FROM samples s JOIN smart_results r ON r.sample_id=s.id"
+        " LEFT JOIN smart_extractions e ON e.sample_id=s.id AND e.source='sound-design'"
+        " LEFT JOIN smart_inputs i ON i.sample_id=s.id"
+        " WHERE s.id IN (") + parameters +
+        ") AND COALESCE(s.missing,0)=0 ORDER BY s.id,i.kind,i.path";
+    std::lock_guard lock(detail::DatabaseAccess::mutex(db));
+    detail::Statement query(detail::DatabaseAccess::handle(db), sql.toRawUTF8());
+    query.integer(1, smartExtractorsVersion);
+    query.integer(2, smartResolverVersion);
+    query.integer(3, smartDspVersion);
+    query.text(4, soundDesign ? "ok" : "absent");
+    for (size_t j = 0; j < ids.size(); ++j) query.integer((int)j + 5, ids[j]);
+    while (query.step())
+    {
+        auto& check = checks[query.integer(0)];
+        check.path = query.text(1);
+        check.canResume = query.integer(6) != 0;
+        if (const auto kind = query.text(2); kind.isNotEmpty())
+            check.inputs.push_back({kind, query.text(3), query.integer(4), query.integer(5)});
+    }
+    return checks;
+}
+
 std::vector<int64_t> SmartMetadataRepository::samplesNeedingSmartAnalysis(
     int64_t afterId, int limit, int extractorVersion, int resolverVersion, int dspVersion) const
 {
@@ -533,7 +601,7 @@ std::vector<int64_t> SmartMetadataRepository::samplesNeedingSmartAnalysis(
     const auto visibility = ignored.empty() ? juce::String() : juce::String(" AND s.ignored=0");
     const auto sql = juce::String(
         "SELECT s.id FROM samples s LEFT JOIN smart_results r ON r.sample_id=s.id"
-        " WHERE s.id>? AND COALESCE(s.missing,0)=0 AND s.container_path='' AND (r.sample_id IS NULL"
+        " WHERE s.id>? AND COALESCE(s.version,0)<>-2 AND COALESCE(s.missing,0)=0 AND s.container_path='' AND (r.sample_id IS NULL"
         " OR r.pipeline_state IN ('stale','error','not_analyzed')"
         " OR r.extractor_version<>? OR r.resolver_version<>? OR r.dsp_version<>?"
         " OR r.revision<=0)") + visibility + " ORDER BY s.id LIMIT ?";
@@ -554,7 +622,8 @@ std::vector<int64_t> SmartMetadataRepository::samplesWithSmartResultAfterId(int6
     const auto visibility = ignored.empty() ? juce::String() : juce::String(" AND s.ignored=0");
     const auto sql = juce::String(
         "SELECT r.sample_id FROM smart_results r JOIN samples s ON s.id=r.sample_id"
-        " WHERE r.sample_id>? AND COALESCE(s.missing,0)=0 AND s.container_path='' AND r.pipeline_state='complete'") + visibility
+        " WHERE r.sample_id>? AND COALESCE(s.missing,0)=0 AND COALESCE(s.version,0)<>-2"
+        " AND s.container_path='' AND r.pipeline_state='complete'") + visibility
         + " ORDER BY r.sample_id LIMIT ?";
     detail::Statement s(handle, sql.toRawUTF8());
     s.integer(1, afterId);

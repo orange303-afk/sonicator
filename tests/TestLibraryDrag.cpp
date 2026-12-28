@@ -263,6 +263,9 @@ TEST_CASE("Ignored status is reported below decode problems", "[ui][library][ign
 {
     SampleRecord r; r.filePath = "/lib/a.wav"; r.fileName = "a.wav";
     REQUIRE(sampleStatusText(r, false) == "Analyzed");
+    auto pending = r;
+    pending.version = pendingAnalysisVersion;
+    REQUIRE(sampleStatusText(pending, false) == "Pending");
     REQUIRE(sampleStatusText(r, true) == "Ignored");
     r.missing = true;
     REQUIRE(sampleStatusText(r, true) == "Missing");

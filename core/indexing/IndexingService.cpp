@@ -1,8 +1,10 @@
 #include "IndexingService.h"
+#include "core/dsp/AnalysisHandoff.h"
 #include "core/jobs/AnalysisPermit.h"
 #include "core/audio/StereoPair.h"
 #include "core/disc/DiscContentIndexer.h"
 #include "core/smart/AssetAnalyzer.h"
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <thread>
@@ -37,12 +39,12 @@ bool IndexingService::startNewOnly(const juce::StringArray& roots)
 {
     return beginScan(roots, false, ScanMode::NewOnly, true);
 }
-bool IndexingService::startSubtree(const juce::String& folder, bool force)
+bool IndexingService::startSubtree(const juce::String& folder, bool force, bool fullScan)
 {
     if (folder.isEmpty()) return false;
     juce::StringArray roots;
     roots.add(folder);
-    return startFolders(roots, force);
+    return beginScan(roots, force, ScanMode::Full, false, fullScan);
 }
 bool IndexingService::startFolders(const juce::StringArray& roots, bool force)
 {
@@ -58,10 +60,19 @@ bool IndexingService::retryFailed()
 }
 
 bool IndexingService::beginScan(const juce::StringArray& roots, bool force, ScanMode mode,
-                                bool registerNewRoots)
+                                bool registerNewRoots, bool fullScan)
 {
     if (isThreadRunning()) return false;
     waitForThreadToExit(-1);
+    {
+        std::lock_guard lock(stateMutex);
+        smartAudio.reset();
+        if (fullScan || (prepareAudio && mode != ScanMode::Retry))
+        {
+            try { smartAudio = std::make_shared<AnalysisHandoff>(); }
+            catch (const std::bad_alloc&) {} // Reopening the source is always available.
+        }
+    }
     folders = roots; forceAnalysis = force; scanMode = mode; registerRoots = registerNewRoots;
     cancelled = false;
     { std::lock_guard lock(pauseMutex); paused = false; }
@@ -71,6 +82,11 @@ bool IndexingService::beginScan(const juce::StringArray& roots, bool force, Scan
         std::lock_guard lock(stateMutex); state.clock.pause(true); state.running = false; state.message = "Cannot start indexing thread"; return false;
     }
     return true;
+}
+std::shared_ptr<AnalysisHandoff> IndexingService::takeSmartAudio()
+{
+    std::lock_guard lock(stateMutex);
+    return state.running ? nullptr : std::move(smartAudio);
 }
 void IndexingService::cancel()
 {
@@ -136,7 +152,42 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
         (int) juce::jmax(1u, std::thread::hardware_concurrency()));
 
     std::deque<AnalysisOutcome> completed;
-    std::atomic<size_t> nextIndex { 0 };
+    // Keep file storage stable while workers hold references. Three of every
+    // four claims may jump to the visible subtree. The fourth advances FIFO.
+    std::mutex claimMutex;
+    std::vector<bool> claimed(pending.size());
+    size_t nextIndex = 0, preferredIndex = 0, claims = 0;
+    juce::String lastFolder;
+    auto claim = [&]() -> size_t
+    {
+        juce::String folder;
+        { std::lock_guard lock(stateMutex); folder = preferredFolder; }
+        std::lock_guard lock(claimMutex);
+        while (nextIndex < pending.size() && claimed[nextIndex]) ++nextIndex;
+        if (nextIndex == pending.size()) return nextIndex;
+        if (lastFolder != folder)
+        {
+            lastFolder = folder;
+            preferredIndex = nextIndex;
+        }
+        if (folder.isNotEmpty() && ++claims % 4 != 0)
+        {
+            preferredIndex = std::max(preferredIndex, nextIndex);
+            // Bound work per claim even if a huge catalog has no matches.
+            const auto end = std::min(pending.size(), preferredIndex + 512);
+            const juce::File parent(folder);
+            while (preferredIndex < end)
+            {
+                const auto j = preferredIndex++;
+                if (!claimed[j] && pending[j].file.isAChildOf(parent))
+                {
+                    claimed[j] = true;
+                    return j;
+                }
+            }
+        }
+        return nextIndex++;
+    };
     // Reserve every slot before launching so early exits cannot signal premature completion.
     std::atomic<int> runningWorkers { workerCount };
     // Set when the writer cannot continue (a catalog write threw). Unlike Cancel it drops every
@@ -165,17 +216,17 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
         }
     };
 
-    auto body = [this, &pending, &completed, &nextIndex, &runningWorkers, &allWorkersDone,
+    auto body = [this, &pending, &completed, &claim, &runningWorkers, &allWorkersDone,
                  maxPending, &stopRequested]
     {
         WorkerDone done { runningWorkers, allWorkersDone, pipelineMutex, pipelineChanged };
         for (;;)
         {
             if (stopRequested()) break;
-            const size_t index = nextIndex.fetch_add(1);
-            if (index >= pending.size()) break;
             AnalysisPermit permit(pauseMutex, pauseCondition, paused, workerLimit, activeWorkers);
             if (permit.shouldStop(stopRequested)) break;
+            const size_t index = claim();
+            if (index >= pending.size()) break;
             const auto& entry = pending[index];
             { std::lock_guard lock(stateMutex); state.current = entry.file.getFileName(); }
             SampleRecord result;
@@ -183,9 +234,12 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
             {
                 ScanIssues::Watch watch(issues, entry.file.getFullPathName());
                 const auto check = [&] { return permit.shouldStop(stopRequested, &watch); };
+                // Short PCM files cost less to reopen than to retain and revalidate.
+                const bool capture = smartAudio && (entry.fileSize >= 1024 * 1024
+                    || !entry.file.hasFileExtension("wav;wave;aif;aiff"));
                 result = FileScanner::isMetadataOnlyFormat(entry.file)
                     ? analyzeMetadataAsset(entry.file, check)
-                    : BasicAnalyzer().analyzeAndHash(entry.file, check);
+                    : BasicAnalyzer().analyzeAndHash(entry.file, check, capture ? smartAudio.get() : nullptr);
             }
             catch (const std::exception& e)
             {
@@ -241,31 +295,44 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
     {
         for (;;)
         {
-            AnalysisOutcome outcome;
+            std::vector<SampleRecord> rows;
+            std::vector<juce::File> sources;
             {
                 std::unique_lock lock(pipelineMutex);
                 pipelineChanged.wait(lock, [&]
-                    { return ! completed.empty() || allWorkersDone || stopRequested(); });
-                if (completed.empty())
+                    { return !completed.empty() || allWorkersDone || stopRequested(); });
+                if (stopRequested() || completed.empty()) break;
+                // Coalesce a short burst without holding the database lock. Never
+                // wait for a full batch on a slow disk or at the end of a scan.
+                pipelineChanged.wait_for(lock, std::chrono::milliseconds(4), [&]
+                    { return completed.size() >= maxPending || allWorkersDone || stopRequested(); });
+                if (stopRequested()) break;
+                rows.reserve(completed.size());
+                sources.reserve(completed.size());
+                while (!completed.empty())
                 {
-                    if (allWorkersDone || stopRequested()) break;
-                    continue;
+                    sources.push_back(std::move(completed.front().entry.file));
+                    rows.push_back(std::move(completed.front().result));
+                    completed.pop_front();
                 }
-                outcome = std::move(completed.front());
-                completed.pop_front();
             }
-            pipelineSpace.notify_one();
+            pipelineSpace.notify_all();
             if (stopRequested()) break;
-            repo.upsert(outcome.result);
-            if (outcome.result.error.isNotEmpty() || !isDiscContentFormat(outcome.entry.file))
-                issues.record(outcome.entry.file.getFullPathName(), outcome.result.error);
-            if (affected && outcome.result.fileHash.isNotEmpty()) affected->insert(outcome.result.fileHash);
-            const bool duplicate = outcome.result.fileHash.isNotEmpty()
-                && repo.countHash(outcome.result.fileHash) > 1;
+            const auto duplicates = repo.writeAnalysisBatch(rows);
+            int failed = 0;
+            for (size_t j = 0; j < rows.size(); ++j)
+            {
+                const auto& row = rows[j];
+                if (row.error.isNotEmpty()) ++failed;
+                if (row.error.isNotEmpty() || !isDiscContentFormat(sources[j]))
+                    issues.record(sources[j].getFullPathName(), row.error);
+                if (affected && row.fileHash.isNotEmpty()) affected->insert(row.fileHash);
+            }
             std::lock_guard lock(stateMutex);
-            ++state.processed;
-            if (outcome.result.error.isEmpty()) ++state.analyzed; else ++state.failed;
-            if (duplicate) ++state.duplicates;
+            state.processed += (int)rows.size();
+            state.analyzed += (int)rows.size() - failed;
+            state.failed += failed;
+            state.duplicates += duplicates;
         }
     }
     catch (...)
@@ -298,70 +365,18 @@ void IndexingService::run()
             juce::InterProcessLock& held;
             ~ReleaseWriter() { held.exit(); }
         } release { writer };
-        std::vector<AudioFileInfo> files;
         std::vector<juce::File> discImages;
         std::unordered_set<std::string> foundPaths;
         const auto ignored = repo.ignoredPaths();
-        const auto shouldSkip = [ignored](const juce::File& f)
+        const auto shouldSkip = [&ignored](const juce::File& f)
         { return isPathIgnored(f.getFullPathName(), ignored); };
         size_t visitedBeforeRoot = 0;
-        // A retry is an exact file list. Never discover siblings, add roots or
-        // run missing-file reconciliation against this partial discovery set.
         int unavailable = 0;
-        if (scanMode == ScanMode::Retry)
-        {
-            for (const auto& issue : issues.list())
-            {
-                if (checkpoint()) break;
-                const juce::File file(issue.path);
-                if (shouldSkip(file) || !file.existsAsFile() || !repo.findByPath(issue.path))
-                {
-                    issues.record(issue.path, "File missing, excluded or removed from the library");
-                    ++unavailable;
-                    continue;
-                }
-                files.push_back({file, file.getSize(), file.getLastModificationTime().toMilliseconds()});
-                if (isDiscContentCandidate(file)) discImages.push_back(file);
-            }
-        }
-        for (const auto& folder : folders)
-        {
-            if (checkpoint()) break;
-            auto found = FileScanner::scanDirectory(juce::File(folder), [this] { return checkpoint(); },
-                shouldSkip, [&](const juce::File& current, size_t visited, size_t foundInRoot)
-                {
-                    std::lock_guard lock(stateMutex);
-                    state.current = current.getFullPathName();
-                    state.foldersVisited = visitedBeforeRoot + visited;
-                    state.filesFound = files.size() + foundInRoot;
-                });
-            {
-                std::lock_guard lock(stateMutex);
-                visitedBeforeRoot = state.foldersVisited;
-            }
-            if (registerRoots) repo.addRoot(folder);
-            for (auto& f : found)
-                if (foundPaths.insert(f.file.getFullPathName().toStdString()).second)
-                {
-                    if (isDiscContentCandidate(f.file)) discImages.push_back(f.file);
-                    files.push_back(std::move(f));
-                }
-        }
-        {
-            std::lock_guard lock(stateMutex);
-            state.total = (int)files.size() + unavailable;
-            state.processed = state.failed = unavailable;
-            if (!cancelled) state.filesFound = files.size();
-            state.clock.nextPhase();
-            state.stage = IndexingStage::Checking;
-            state.message = "Checking catalog";
-            state.current.clear();
-        }
         // A cancelled or interrupted writer may have committed samples but not the
         // derived tables. Repair those globally once, even on an unchanged retry.
         const bool recovering = repo.scanMaintenancePending();
         bool dirty = recovering, wroteRows = false;
-        bool rebuild = registerRoots || recovering || !discImages.empty();
+        bool rebuild = registerRoots || recovering;
         const auto markDirty = [&]
         {
             if (!dirty) repo.setScanMaintenancePending(true);
@@ -377,22 +392,40 @@ void IndexingService::run()
             if (!rebuild && oldHash.isNotEmpty()) affected.insert(oldHash);
         };
         std::vector<AudioFileInfo> pending;
-        constexpr size_t batchSize = 512;
-        for (size_t start = 0; start < files.size() && !checkpoint(); start += batchSize)
+        // Only the current chunk and files requiring work retain File objects.
+        // On unchanged rescans no sample rows are written.
+        std::vector<AudioFileInfo> chunk;
+        size_t checked = 0;
+        auto flush = [&]
         {
-            const size_t end = std::min(start + batchSize, files.size());
+            if (chunk.empty() || checkpoint()) return;
             std::vector<juce::String> paths;
-            paths.reserve(end - start);
-            for (size_t i = start; i < end; ++i) paths.push_back(files[i].file.getFullPathName());
+            paths.reserve(chunk.size());
+            for (const auto& entry : chunk) paths.push_back(entry.file.getFullPathName());
             const auto stamps = repo.indexStamps(paths);
+            std::vector<SampleRecord> discovered;
             int skipped = 0, added = 0, changed = 0;
-            for (size_t i = start; i < end; ++i)
+            for (size_t j = 0; j < chunk.size(); ++j)
             {
-                const auto& entry = files[i];
-                const auto& prior = stamps[i - start];
-                if (!prior) ++added;
+                auto& entry = chunk[j];
+                const auto& prior = stamps[j];
+                if (!prior)
+                {
+                    ++added;
+                    // Containers need a probe and may describe many synthetic rows.
+                    if (scanMode != ScanMode::Retry && !FileScanner::isMetadataOnlyFormat(entry.file))
+                    {
+                        auto& row = discovered.emplace_back();
+                        row.filePath = paths[j];
+                        row.fileName = entry.file.getFileName();
+                        row.format = entry.file.getFileExtension().trimCharactersAtStart(".").toUpperCase();
+                        row.isLink = entry.file.isSymbolicLink();
+                        row.fileSize = entry.fileSize;
+                        row.dateModified = entry.dateModified;
+                    }
+                }
                 else if (prior->size != entry.fileSize || prior->modified != entry.dateModified) ++changed;
-                if (prior && (scanMode == ScanMode::NewOnly
+                if (prior && prior->version != pendingAnalysisVersion && (scanMode == ScanMode::NewOnly
                     || (!forceAnalysis && !prior->failed && !prior->missing
                         && prior->size == entry.fileSize && prior->modified == entry.dateModified
                         && (prior->version == basicFeaturesVersion || prior->version == metadataOnlyVersion))))
@@ -401,15 +434,71 @@ void IndexingService::run()
                     continue;
                 }
                 if (!rebuild) trackChange(entry.file, prior ? prior->hash : juce::String());
-                pending.push_back(entry);
+                pending.push_back(std::move(entry));
             }
+            if (!discovered.empty()) markDirty();
+            const auto published = repo.publishDiscovered(discovered);
+            checked += chunk.size();
+            chunk.clear();
             std::lock_guard lock(stateMutex);
-            state.current = files[end - 1].file.getFileName();
-            state.checked = end;
+            state.checked = checked;
+            state.published += published;
             state.newFiles += added;
             state.changedFiles += changed;
             state.processed += skipped;
             state.skipped += skipped;
+        };
+        auto accept = [&](AudioFileInfo entry)
+        {
+            if (!foundPaths.insert(entry.file.getFullPathName().toStdString()).second) return;
+            if (isDiscContentCandidate(entry.file))
+            {
+                discImages.push_back(entry.file);
+                rebuild = true;
+            }
+            chunk.push_back(std::move(entry));
+            if (chunk.size() >= (checked == 0 ? 32u : 128u)) flush();
+        };
+        if (scanMode == ScanMode::Retry)
+        {
+            for (const auto& issue : issues.list())
+            {
+                if (checkpoint()) break;
+                const juce::File file(issue.path);
+                if (shouldSkip(file) || !file.existsAsFile() || !repo.findByPath(issue.path))
+                {
+                    issues.record(issue.path, "File missing, excluded or removed from the library");
+                    ++unavailable;
+                    continue;
+                }
+                accept({file, file.getSize(), file.getLastModificationTime().toMilliseconds()});
+            }
+        }
+        for (const auto& folder : folders)
+        {
+            if (checkpoint()) break;
+            bool registered = false;
+            FileScanner::visitDirectory(juce::File(folder), [this] { return checkpoint(); },
+                shouldSkip, [&](const juce::File& current, size_t visited, size_t)
+                {
+                    if (registerRoots && !registered) { repo.addRoot(folder); registered = true; }
+                    std::lock_guard lock(stateMutex);
+                    state.current = current.getFullPathName();
+                    state.foldersVisited = visitedBeforeRoot + visited;
+                    state.filesFound = foundPaths.size();
+                }, accept);
+            if (registerRoots && !registered) repo.addRoot(folder);
+            flush();
+            std::lock_guard lock(stateMutex);
+            visitedBeforeRoot = state.foldersVisited;
+        }
+        flush();
+        {
+            std::lock_guard lock(stateMutex);
+            state.total = (int)foundPaths.size() + unavailable;
+            state.processed += unavailable;
+            state.failed = unavailable;
+            state.filesFound = foundPaths.size();
         }
         if (pending.size() > 1024) rebuild = true;
         {
@@ -497,15 +586,15 @@ void IndexingService::run()
         }
         if (cancelled && wroteRows)
         {
-            // Finish derived groups for committed rows on this worker. A cancellation
-            // during discovery has no writes and needs no maintenance.
+            // Finish derived groups for committed rows on this worker. New pending rows
+            // have no hash or stereo pairing until the first completed analysis.
             repo.refreshDuplicates();
             // Keep the durable repair flag for the next scan (including disc pruning).
         }
         std::lock_guard lock(stateMutex);
         if (cancelled) state.message = "Cancelled; completed results were saved";
         else if (scanMode == ScanMode::NewOnly) state.message = "New-file scan complete";
-        else if (files.empty()) state.message = "Scan complete. No supported audio files found.";
+        else if (foundPaths.empty()) state.message = "Scan complete. No supported audio files found.";
         else state.message = "Scan complete";
     }
     catch (const std::exception& e)
@@ -514,6 +603,7 @@ void IndexingService::run()
     }
     std::lock_guard lock(stateMutex);
     state.clock.pause(true);
+    if (cancelled || state.fatalError) smartAudio.reset();
     state.running = false; state.paused = false; state.cancelled = cancelled;
 }
 }

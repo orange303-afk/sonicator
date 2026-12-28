@@ -1,3 +1,5 @@
+#include "AnalysisMagnitude.h"
+#include "AnalysisFft.h"
 #include "FeatureExtractorV2.h"
 #include "AcousticFeatures.h"
 #include "core/ml/AdaptiveClassifier.h"
@@ -5,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace sonicator {
@@ -176,16 +179,14 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
                                                       normalise, numSamples);
 
     const int analysisSamples = analysis.getNumSamples();
-    const auto legacy = AdaptiveClassifier::extractFeatures(analysis, analysisRate);
-    for (int i = 0; i < 13 && i < static_cast<int>(legacy.size()); ++i)
-        out.values[static_cast<size_t>(i)] = legacy[static_cast<size_t>(i)];
+    static_assert(fftOrder == AcousticSpectrum::order && AcousticSpectrum::hop % fftHop == 0);
+    AcousticSpectrum legacySpectrum(analysisRate);
     double rms = 0.0;
     for (int ch = 0; ch < numChannels; ++ch)
         rms = std::max(rms, static_cast<double>(buffer.getRMSLevel(ch, 0, numSamples)));
     out.values[13] = clamp01(rms * 2.0);
 
-    juce::dsp::FFT fft(fftOrder);
-    juce::dsp::WindowingFunction<float> window(fftSize, juce::dsp::WindowingFunction<float>::hann, false);
+    const auto& [fft, window] = AnalysisFft::forOrder(fftOrder);
     const int binLow = std::max(1, hzToBin(analysisLowHz, analysisRate));
     const int binHigh = std::min(numBins - 1, hzToBin(std::min(analysisHighHz, analysisRate * 0.5), analysisRate));
     if (binHigh - binLow < 8)
@@ -196,29 +197,52 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
     }
 
     const int bandBins = binHigh - binLow + 1;
-    std::vector<float> spectrum(static_cast<size_t>(numBins), 0.0f);
+    std::vector<float> mixed(numChannels > 1 ? numBins : 0);
     std::vector<float> scratch(static_cast<size_t>(fftSize) * 2, 0.0f);
-    std::vector<std::vector<float>> frames;
+    const int frameCount = 1 + (analysisSamples - 1) / fftHop;
+    std::vector<float> spectra(static_cast<size_t>(frameCount) * bandBins);
+    const auto frameAt = [&](int frame) { return spectra.data() + static_cast<size_t>(frame) * bandBins; };
     std::vector<std::array<double, 5>> bandPowers;
     std::vector<std::array<double, envelopeBands>> bandEnergies;
     std::vector<double> frameEnergy;
+    bandPowers.reserve(frameCount);
+    bandEnergies.reserve(frameCount);
+    frameEnergy.reserve(frameCount);
+
+    // Frequencies and band membership are constant across all frames of this file.
+    struct Bin { double hz; int sub, envelope; };
+    std::vector<Bin> bins;
+    bins.reserve(bandBins);
+    for (int k = binLow; k <= binHigh; ++k)
+    {
+        const double hz = binToHz(k, analysisRate);
+        int envelope = 0;
+        while (envelope < envelopeBands && hz >= envelopeEdges[envelope + 1]) ++envelope;
+        bins.push_back({hz, hz < 80.0 ? 0 : hz < 350.0 ? 1 : hz < 2500.0 ? 2 : hz < 7000.0 ? 3 : 4, envelope});
+    }
     double inBandPower = 0.0, fullBandPower = 0.0;
 
     const float invChannels = 1.0f / static_cast<float>(numChannels);
     for (int offset = 0; offset < analysisSamples; offset += fftHop)
     {
-        std::fill(spectrum.begin(), spectrum.end(), 0.0f);
+        const bool shared = AcousticSpectrum::includes(offset, analysisSamples);
+        const int count = std::min(fftSize, analysisSamples - offset);
+        std::fill(mixed.begin(), mixed.end(), 0.0f);
         for (int ch = 0; ch < numChannels; ++ch)
         {
-            std::fill(scratch.begin(), scratch.end(), 0.0f);
-            const int count = std::min(fftSize, analysisSamples - offset);
+            std::fill(scratch.begin() + count, scratch.end(), 0.0f);
             std::copy_n(analysis.getReadPointer(ch) + offset, count, scratch.begin());
             window.multiplyWithWindowingTable(scratch.data(), fftSize);
-            fft.performFrequencyOnlyForwardTransform(scratch.data());
-            for (int k = 0; k < numBins; ++k) spectrum[static_cast<size_t>(k)] += scratch[static_cast<size_t>(k)];
+            analysisMagnitudes(fft, scratch.data());
+            if (shared) legacySpectrum.addChannel(scratch.data());
+            if (numChannels > 1)
+                juce::FloatVectorOperations::add(mixed.data(), scratch.data(), numBins);
         }
 
-        std::vector<float> band(static_cast<size_t>(bandBins), 0.0f);
+        const auto* spectrum = numChannels == 1 ? scratch.data() : mixed.data();
+        if (shared) legacySpectrum.finishFrame(spectrum, invChannels);
+
+        auto* band = frameAt(offset / fftHop);
         std::array<double, 5> powers {};
         std::array<double, envelopeBands> energies {};
         for (int k = binLow; k <= binHigh; ++k)
@@ -226,40 +250,34 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
             const float magnitude = spectrum[static_cast<size_t>(k)] * invChannels;
             band[static_cast<size_t>(k - binLow)] = magnitude;
             const double power = static_cast<double>(magnitude) * magnitude;
-            const double hz = binToHz(k, analysisRate);
-            const int sub = hz < 80.0 ? 0 : hz < 350.0 ? 1 : hz < 2500.0 ? 2 : hz < 7000.0 ? 3 : 4;
-            powers[static_cast<size_t>(sub)] += power;
-            for (int b = 0; b < envelopeBands; ++b)
-                if (hz >= envelopeEdges[b] && hz < envelopeEdges[b + 1])
-                {
-                    energies[static_cast<size_t>(b)] += power;
-                    break;
-                }
+            // Keep the full precision product for non-power-of-two channel counts.
+            const double precise = static_cast<double>(spectrum[k]) * invChannels;
+            inBandPower += precise * precise;
+            const auto& bin = bins[static_cast<size_t>(k - binLow)];
+            powers[static_cast<size_t>(bin.sub)] += power;
+            if (bin.envelope < envelopeBands)
+                energies[static_cast<size_t>(bin.envelope)] += power;
         }
         double total = 0.0;
         for (double value : energies) total += value;
-        for (int k = binLow; k <= binHigh; ++k)
-        {
-            const double magnitude = static_cast<double>(spectrum[static_cast<size_t>(k)]) * invChannels;
-            inBandPower += magnitude * magnitude;
-        }
         for (int k = 1; k < numBins - 1; ++k)
         {
             const double magnitude = static_cast<double>(spectrum[static_cast<size_t>(k)]) * invChannels;
             fullBandPower += magnitude * magnitude;
         }
-        frames.push_back(std::move(band));
         bandPowers.push_back(powers);
         bandEnergies.push_back(energies);
         frameEnergy.push_back(std::sqrt(total));
     }
 
-    const int frameCount = static_cast<int>(frames.size());
     if (frameCount == 0)
     {
         out.error = "no frames";
         return out;
     }
+    const auto legacy = AdaptiveClassifier::extractFeatures(analysis, analysisRate, &legacySpectrum);
+    for (int i = 0; i < 13 && i < static_cast<int>(legacy.size()); ++i)
+        out.values[static_cast<size_t>(i)] = legacy[static_cast<size_t>(i)];
     out.inBandShare = fullBandPower > 1e-12 ? clamp01(inBandPower / fullBandPower) : 0.0f;
 
     // Frames below 60 dB of the loudest one describe a tail, dither or padding, not the sound. They
@@ -290,6 +308,10 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
 
     const double secondsPerFrame = static_cast<double>(fftHop) / analysisRate;
 
+    // Share per-bin sums across contrast and MFCC, and per-frame sums across
+    // peak share and flux. Each accumulator still visits samples in source order.
+    std::vector<double> average(bandBins), averagePower(bandBins), frameSums(frameCount);
+
     // 14..31: spectral shape, mean and standard deviation over frames.
     {
         std::vector<std::array<double, shapeStats>> perFrame;
@@ -298,14 +320,17 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
         for (int frame = 0; frame < frameCount; ++frame)
         {
             if (! keep[static_cast<size_t>(frame)]) continue;
-            const auto& band = frames[static_cast<size_t>(frame)];
+            const auto* band = frameAt(frame);
             double sum = 0.0, sumFrequency = 0.0;
             for (int i = 0; i < bandBins; ++i)
             {
                 const double magnitude = band[static_cast<size_t>(i)];
                 sum += magnitude;
-                sumFrequency += magnitude * binToHz(binLow + i, analysisRate);
+                sumFrequency += magnitude * bins[static_cast<size_t>(i)].hz;
+                average[(size_t)i] += magnitude;
+                averagePower[(size_t)i] += magnitude * magnitude;
             }
+            frameSums[(size_t)frame] = sum;
             std::array<double, shapeStats> stats {};
             if (sum <= 1e-12)
             {
@@ -317,7 +342,7 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
             for (int i = 0; i < bandBins; ++i)
             {
                 const double magnitude = band[static_cast<size_t>(i)];
-                const double delta = binToHz(binLow + i, analysisRate) - centroid;
+                const double delta = bins[static_cast<size_t>(i)].hz - centroid;
                 second += magnitude * delta * delta;
                 third += magnitude * delta * delta * delta;
                 fourth += magnitude * delta * delta * delta * delta;
@@ -335,11 +360,11 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
             {
                 const double magnitude = band[static_cast<size_t>(i)];
                 cumulative += magnitude;
-                if (! found85 && cumulative >= 0.85 * sum) { rolloff85 = binToHz(binLow + i, analysisRate); found85 = true; }
-                if (! found95 && cumulative >= 0.95 * sum) { rolloff95 = binToHz(binLow + i, analysisRate); found95 = true; }
+                if (! found85 && cumulative >= 0.85 * sum) { rolloff85 = bins[static_cast<size_t>(i)].hz; found85 = true; }
+                if (! found95 && cumulative >= 0.95 * sum) { rolloff95 = bins[static_cast<size_t>(i)].hz; found95 = true; }
                 squareSum += magnitude * magnitude;
                 logSum += std::log(magnitude + 1e-9);
-                const double hz = binToHz(binLow + i, analysisRate);
+                const double hz = bins[static_cast<size_t>(i)].hz;
                 if (hz >= 500.0 && hz < 1500.0) { tiltLow += magnitude; ++tiltLowBins; }
                 else if (hz >= 3000.0 && hz <= 7000.0) { tiltHigh += magnitude; ++tiltHighBins; }
             }
@@ -385,100 +410,103 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
 
     // 32..37: band contrast, peak minus valley in dB over an octave band, averaged over frames.
     {
-        std::vector<double> average(static_cast<size_t>(bandBins), 0.0);
-        int averaged = 0;
-        for (int frame = 0; frame < frameCount; ++frame)
-            if (keep[static_cast<size_t>(frame)])
-            {
-                const auto& band = frames[static_cast<size_t>(frame)];
-                for (int i = 0; i < bandBins; ++i) average[static_cast<size_t>(i)] += band[static_cast<size_t>(i)];
-                ++averaged;
-            }
-        for (double& value : average) value /= std::max(1, averaged);
+        for (double& value : average) value /= std::max(1, keptFrames);
         for (int b = 0; b < contrastBands; ++b)
         {
             const double centre = contrastCentres[b];
             const double low = centre / std::sqrt(2.0);
             const double high = centre * std::sqrt(2.0);
-            double lowest = 1e9, highest = -1e9;
+            double lowest = std::numeric_limits<double>::infinity(), highest = 0.0;
             for (int i = 0; i < bandBins; ++i)
             {
-                const double hz = binToHz(binLow + i, analysisRate);
+                const double hz = bins[static_cast<size_t>(i)].hz;
                 if (hz < low || hz > high) continue;
-                const double db = 20.0 * std::log10(average[static_cast<size_t>(i)] + 1e-9);
-                lowest = std::min(lowest, db);
-                highest = std::max(highest, db);
+                lowest = std::min(lowest, average[(size_t)i]);
+                highest = std::max(highest, average[(size_t)i]);
             }
-            out.values[static_cast<size_t>(32 + b)] = highest > lowest ? clamp01((highest - lowest) / 60.0) : 0.0f;
+            // log10 is monotonic. Only the two extrema need conversion to dB.
+            if (highest > lowest)
+            {
+                const double highDb = 20.0 * std::log10(highest + 1e-9);
+                const double lowDb = 20.0 * std::log10(lowest + 1e-9);
+                out.values[static_cast<size_t>(32 + b)] = clamp01((highDb - lowDb) / 60.0);
+            }
         }
     }
 
     // 38..63: MFCC 1..13 from the average power spectrum, mean and standard deviation over frames.
     {
         const auto filters = makeMelFilters(analysisRate);
-        std::vector<double> averagePower(static_cast<size_t>(bandBins), 0.0);
-        for (int frame = 0; frame < frameCount; ++frame)
-            if (keep[static_cast<size_t>(frame)])
-                for (int i = 0; i < bandBins; ++i)
-                {
-                    const double magnitude = frames[static_cast<size_t>(frame)][static_cast<size_t>(i)];
-                    averagePower[static_cast<size_t>(i)] += magnitude * magnitude;
-                }
         for (double& value : averagePower) value /= std::max(1, keptFrames);
 
-        std::vector<double> logEnergies(static_cast<size_t>(melFilters), 0.0);
+        // A filter's weights depend on the sample rate, never on the frame.
+        // Keep the original iteration order for both paths and every sum.
+        struct WeightedBin { size_t index; double weight; };
+        std::vector<WeightedBin> weights;
+        weights.reserve((size_t)bandBins * 2 + melFilters * 2);
+        std::array<size_t, melFilters + 1> boundaries {};
         for (int f = 0; f < melFilters; ++f)
         {
-            const auto& filter = filters[static_cast<size_t>(f)];
-            double energy = 1e-12;
+            const auto& filter = filters[(size_t)f];
             for (int k = std::max(filter.low, binLow); k <= std::min(filter.high, binHigh); ++k)
             {
                 const double position = k <= filter.centre
-                                            ? static_cast<double>(k - filter.low) / std::max(1, filter.centre - filter.low)
-                                            : static_cast<double>(filter.high - k) / std::max(1, filter.high - filter.centre);
-                energy += averagePower[static_cast<size_t>(k - binLow)] * std::max(0.0, position);
+                    ? static_cast<double>(k - filter.low) / std::max(1, filter.centre - filter.low)
+                    : static_cast<double>(filter.high - k) / std::max(1, filter.high - filter.centre);
+                weights.push_back({(size_t)(k - binLow), std::max(0.0, position)});
             }
-            logEnergies[static_cast<size_t>(f)] = std::log(energy);
+            boundaries[(size_t)f + 1] = weights.size();
         }
-
+        const auto logMel = [&](auto powerAt)
+        {
+            std::array<double, melFilters> result {};
+            for (size_t f = 0; f < melFilters; ++f)
+            {
+                double energy = 1e-12;
+                for (auto k = boundaries[f]; k < boundaries[f + 1]; ++k)
+                    energy += powerAt(weights[k].index) * weights[k].weight;
+                result[f] = std::log(energy);
+            }
+            return result;
+        };
+        static const auto cosine = []
+        {
+            std::array<std::array<double, melFilters>, mfccCount> table {};
+            for (int c = 1; c <= mfccCount; ++c)
+                for (int f = 0; f < melFilters; ++f)
+                    table[(size_t)c - 1][(size_t)f] = std::cos(juce::MathConstants<double>::pi * c * (f + 0.5) / melFilters);
+            return table;
+        }();
+        const auto logEnergies = logMel([&](size_t k) { return averagePower[k]; });
         for (int c = 1; c <= mfccCount; ++c)
         {
             double coefficient = 0.0;
             for (int f = 0; f < melFilters; ++f)
                 coefficient += logEnergies[static_cast<size_t>(f)]
-                               * std::cos(juce::MathConstants<double>::pi * c * (f + 0.5) / melFilters);
+                               * cosine[(size_t)c - 1][(size_t)f];
             coefficient *= std::sqrt(2.0 / melFilters);
             out.values[static_cast<size_t>(37 + c)] = clamp01(0.5 + coefficient / 100.0);
         }
         // Per-frame variation of the same coefficients: frames are compared through the mean
         // spectrum, so the standard deviation uses each frame's own log-mel energies.
         std::vector<std::array<double, mfccCount>> perFrame;
+        perFrame.reserve((size_t)keptFrames);
         for (int frame = 0; frame < frameCount; ++frame)
         {
             if (! keep[static_cast<size_t>(frame)]) continue;
-            const auto& band = frames[static_cast<size_t>(frame)];
-            std::vector<double> logFrame(static_cast<size_t>(melFilters), 0.0);
-            for (int f = 0; f < melFilters; ++f)
+            const auto* band = frameAt(frame);
+            const auto logFrame = logMel([&](size_t k)
             {
-                const auto& filter = filters[static_cast<size_t>(f)];
-                double energy = 1e-12;
-                for (int k = std::max(filter.low, binLow); k <= std::min(filter.high, binHigh); ++k)
-                {
-                    const double position = k <= filter.centre
-                                                ? static_cast<double>(k - filter.low) / std::max(1, filter.centre - filter.low)
-                                                : static_cast<double>(filter.high - k) / std::max(1, filter.high - filter.centre);
-                    const double magnitude = band[static_cast<size_t>(k - binLow)];
-                    energy += magnitude * magnitude * std::max(0.0, position);
-                }
-                logFrame[static_cast<size_t>(f)] = std::log(energy);
-            }
+                const double magnitude = band[k];
+                return magnitude * magnitude;
+            });
             std::array<double, mfccCount> coefficients {};
             for (int c = 1; c <= mfccCount; ++c)
             {
                 double value = 0.0;
                 for (int f = 0; f < melFilters; ++f)
                     value += logFrame[static_cast<size_t>(f)]
-                             * std::cos(juce::MathConstants<double>::pi * c * (f + 0.5) / melFilters);
+                             * cosine[(size_t)c - 1][(size_t)f];
                 coefficients[static_cast<size_t>(c - 1)] = value * std::sqrt(2.0 / melFilters);
             }
             perFrame.push_back(coefficients);
@@ -573,14 +601,13 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
         double peakShare = 0.0;
         double flux = 0.0;
         int shareFrames = 0, fluxPairs = 0;
-        std::vector<float> previous;
-        bool previousKept = false;
+
         for (int frame = 0; frame < frameCount; ++frame)
         {
-            const auto& band = frames[static_cast<size_t>(frame)];
-            const bool kept = keep[static_cast<size_t>(frame)];
-            double sum = 0.0, peaks = 0.0;
-            for (int i = 0; i < bandBins; ++i) sum += band[static_cast<size_t>(i)];
+            const auto* band = frameAt(frame);
+            if (!keep[static_cast<size_t>(frame)]) continue;
+            const double sum = frameSums[(size_t)frame];
+            double peaks = 0.0;
             const double threshold = sum / bandBins * 2.0;
             for (int i = 1; i + 1 < bandBins; ++i)
             {
@@ -589,20 +616,18 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
                     && magnitude >= band[static_cast<size_t>(i + 1)])
                     peaks += magnitude;
             }
-            if (kept)
-            {
-                peakShare += sum > 1e-12 ? peaks / sum : 0.0;
-                ++shareFrames;
-            }
+            peakShare += sum > 1e-12 ? peaks / sum : 0.0;
+            ++shareFrames;
 
-            if (previousKept && kept)
+            if (frame > 0 && keep[static_cast<size_t>(frame - 1)])
             {
-                double difference = 0.0, normPrevious = 0.0;
+                const auto* previous = frameAt(frame - 1);
+                const double normPrevious = frameSums[(size_t)frame - 1];
+                double difference = 0.0;
                 for (int i = 0; i < bandBins; ++i)
                 {
                     difference += std::abs(static_cast<double>(band[static_cast<size_t>(i)])
                                             - previous[static_cast<size_t>(i)]);
-                    normPrevious += previous[static_cast<size_t>(i)];
                 }
                 if (normPrevious > 1e-12)
                 {
@@ -610,8 +635,6 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
                     ++fluxPairs;
                 }
             }
-            previous = band;
-            previousKept = kept;
         }
         out.values[76] = clamp01(shareFrames > 0 ? peakShare / shareFrames : 0.0);
         out.values[77] = clamp01(fluxPairs > 0 ? 2.0 * flux / fluxPairs : 0.0);

@@ -65,7 +65,8 @@ std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
     double sampleRate,
     const juce::File& file,
     const std::vector<SmartCandidate>& existingCandidates,
-    const std::vector<float>& precomputedV2)
+    const std::vector<float>& precomputedV2,
+    const AcousticSpectrum* spectrum)
 {
     std::vector<SmartCandidate> candidates;
 
@@ -94,7 +95,7 @@ std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
                     }
                 }
             }
-            if (features.empty()) features = AdaptiveClassifier::extractFeatures(buffer, sampleRate);
+            if (features.empty()) features = AdaptiveClassifier::extractFeatures(buffer, sampleRate, spectrum);
             const auto preds = fromV2 ? adaptive.predictTypeV2(features, 1)
                                       : adaptive.predictType(features, 1);
             if (! preds.empty() && preds.front().score >= 0.80f)
@@ -119,7 +120,7 @@ std::vector<SmartCandidate> AcousticClassifierService::analyzeBuffer(
         }
 
         const double duration = static_cast<double>(buffer.getNumSamples()) / sampleRate;
-        const auto desc = AcousticFeatures::extract(buffer, sampleRate);
+        const auto desc = AcousticFeatures::extract(buffer, sampleRate, spectrum);
         const auto fastDecision = FastAcousticRules::evaluate(desc, duration);
 
         if (fastDecision.determined && fastDecision.confidence >= 0.85)

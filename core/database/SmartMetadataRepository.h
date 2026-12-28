@@ -1,13 +1,17 @@
 #pragma once
 #include "Database.h"
+#include "MlFeedbackRepository.h"
 #include "core/smart/SmartTypes.h"
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace sonicator {
+namespace detail { class StatementCache; }
 
 struct FolderGenreAssignment
 {
@@ -30,6 +34,7 @@ struct SmartPublication
     int64_t generation = 0;            // 0 = allocate a new catalog generation
     juce::String catalogPath;          // empty = no catalog guard
     bool publishInference = false;
+    std::optional<MlFeedbackRepository::SampleVector> sampleVector;
 };
 
 struct SmartPublicationOutcome
@@ -47,7 +52,8 @@ public:
     struct UcsWriteOutcome { int changed = 0, skipped = 0; bool cancelled = false; };
     struct UcsPair { int64_t sampleId = 0; juce::String catId; };
 
-    explicit SmartMetadataRepository(Database& d) : db(d) {}
+    explicit SmartMetadataRepository(Database&);
+    ~SmartMetadataRepository();
 
     void replaceSmartCandidates(int64_t sampleId, const std::vector<SmartCandidate>&);
     std::vector<SmartCandidate> smartCandidates(int64_t sampleId) const;
@@ -68,6 +74,14 @@ public:
     std::map<int64_t, SmartDisplay> smartDisplays(const std::vector<int64_t>& sampleIds) const;
     void setSmartInputs(int64_t sampleId, const std::vector<SmartInput>&);
     std::vector<SmartInput> smartInputs(int64_t sampleId) const;
+    struct InputCheck
+    {
+        juce::String path;
+        std::vector<SmartInput> inputs;
+        bool canResume = false;
+    };
+    // Read a bounded snapshot. Callers probe the filesystem after releasing the DB lock.
+    std::map<int64_t, InputCheck> inputChecks(std::span<const int64_t> ids, bool soundDesign) const;
     std::vector<int64_t> samplesNeedingSmartAnalysis(
         int64_t afterId, int limit,
         int extractorVersion = smartExtractorsVersion,
@@ -90,6 +104,7 @@ public:
 
 private:
     Database& db;
+    std::unique_ptr<detail::StatementCache> writes;
 };
 
 } // namespace sonicator

@@ -1,3 +1,6 @@
+#include "core/dsp/AnalysisMagnitude.h"
+#include <juce_cryptography/juce_cryptography.h>
+#include <cstdio>
 #include "core/dsp/FeatureExtractorV2.h"
 #include <juce_dsp/juce_dsp.h>
 #include "core/ml/AdaptiveClassifier.h"
@@ -311,4 +314,94 @@ TEST_CASE("FeatureExtractorV2 is deterministic", "[dsp][features]")
     const auto second = FeatureExtractorV2::extract(buffer, 44100.0);
     REQUIRE(first.values == second.values);
     REQUIRE(first.inBandShare == second.inBandShare);
+}
+
+TEST_CASE("Measure and fingerprint all 84 dimensions on long and short inputs", "[.][feature-speed]")
+{
+    for (double rate : { 16000.0, 44100.0, 96000.0 })
+        for (const int seconds : {1, 12})
+        {
+            juce::AudioBuffer<float> data(2, (int)rate * seconds);
+            juce::Random random(1234);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < data.getNumSamples(); ++i)
+                    data.setSample(ch, i, 0.3f * random.nextFloat() + 0.4f * std::sin(i * (ch ? 0.012f : 0.07f)));
+            const auto begin = juce::Time::getMillisecondCounterHiRes();
+            juce::String key;
+            for (int repeat = 0; repeat < 3; ++repeat)
+            {
+                const auto vector = FeatureExtractorV2::extract(data, rate);
+                REQUIRE(vector.ok());
+                const auto digest = juce::SHA256(vector.values.data(), vector.values.size() * sizeof(float)).toHexString();
+                if (repeat) REQUIRE(digest == key);
+                key = digest;
+            }
+            std::printf("%.0f Hz %ds %.2f ms %s\n", rate, seconds,
+                        (juce::Time::getMillisecondCounterHiRes() - begin) / 3.0, key.toRawUTF8());
+        }
+}
+
+TEST_CASE("Spectral analysis isolates successive files and partial frames", "[dsp][features]")
+{
+    juce::AudioBuffer<float> signal(1, 8193);
+    signal.clear();
+    signal.setSample(0, 257, 0.75f);
+    signal.setSample(0, 8192, -0.5f);
+    const auto first = FeatureExtractorV2::extract(signal, 16000);
+    REQUIRE(first.ok());
+    REQUIRE(first.values.size() == 84);
+    REQUIRE(FeatureExtractorV2::extract(makeNoise(96000, 0.1), 96000).ok());
+    const auto again = FeatureExtractorV2::extract(signal, 16000);
+    REQUIRE(again.ok());
+    CHECK(again.values == first.values);
+    CHECK(again.inBandShare == first.inBandShare);
+}
+
+TEST_CASE("Shared FFT frames preserve schema-1 flux at hop and tail boundaries", "[dsp][features]")
+{
+    for (const int samples : {1, 511, 2047, 2048, 2049, 3071, 3072, 3073, 4096, 5071})
+    {
+        CAPTURE(samples);
+        juce::AudioBuffer<float> data(2, samples);
+        for (int i = 0; i < samples; ++i)
+        {
+            const float value = 0.6f * std::sin(i * (i < 2048 ? 0.03f : 0.72f));
+            data.setSample(0, i, value);
+            data.setSample(1, i, -value);
+        }
+        // Unit peak makes the standalone and shared analysis inputs identical.
+        data.setSample(0, 0, 1.0f);
+        data.setSample(1, 0, -1.0f);
+        const auto reference = AdaptiveClassifier::extractFeatures(data, 44100);
+        const auto shared = FeatureExtractorV2::extract(data, 44100);
+        REQUIRE(reference.size() == 14);
+        REQUIRE(shared.ok());
+        REQUIRE(shared.values.size() == 84);
+        CHECK(shared.values[10] == reference[10]);
+        if (samples < 3072) CHECK(reference[10] == 0.0f);
+        else CHECK(reference[10] > 0.0f);
+    }
+}
+
+TEST_CASE("Offline magnitudes agree with the JUCE transform in every non-negative bin", "[features][magnitudes]")
+{
+    std::mt19937 rng(217);
+    std::uniform_real_distribution<float> sample(-1, 1);
+    for (int order : {10, 11, 12, 13})
+    {
+        juce::dsp::FFT fft(order);
+        const int n = 1 << order;
+        for (int run = 0; run < 40; ++run)
+        {
+            std::vector<float> input(2*n);
+            for (int i = 0; i < n; ++i)
+                input[i] = run == 0 ? 0.0f : run == 1 ? 1.0f : run == 2 ? (i & 1 ? 1.0f : -1.0f)
+                         : run == 3 ? (i == 513 ? 1.0f : 0.0f) : std::ldexp(sample(rng), run - 28);
+            auto reference = input;
+            fft.performFrequencyOnlyForwardTransform(reference.data(), true);
+            analysisMagnitudes(fft, input.data());
+            CAPTURE(order, run);
+            REQUIRE(std::equal(input.begin(), input.begin() + n/2 + 1, reference.begin()));
+        }
+    }
 }

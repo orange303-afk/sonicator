@@ -2375,7 +2375,7 @@ bool MainComponent::startFullScan(const juce::String& folder)
         "indexing",
         [this]
         {
-            wasRunning = indexer && indexer->startSubtree(fullScanFolder);
+            wasRunning = indexer && indexer->startSubtree(fullScanFolder, false, true);
             return wasRunning;
         },
         [this] { return jobs.isRunning(JobId::Indexing); },
@@ -2391,7 +2391,8 @@ bool MainComponent::startFullScan(const juce::String& folder)
         "smart",
         [this]
         {
-            fullScanFailed = !smart || !smart->startFolder(fullScanFolder, SmartAnalysisService::FolderPolicy::Resume);
+            fullScanFailed = !smart || !smart->startFolder(fullScanFolder, SmartAnalysisService::FolderPolicy::Resume,
+                                                          indexer->takeSmartAudio());
             fullScanMetadataStarted = !fullScanFailed;
             smartWasRunning = fullScanMetadataStarted;
             return !fullScanFailed;

@@ -1,3 +1,8 @@
+#include "core/dsp/FeatureExtractorV2.h"
+#include <juce_cryptography/juce_cryptography.h>
+#include "core/dsp/AnalysisHandoff.h"
+#include "core/indexing/IndexingService.h"
+#include <cstdio>
 #include "core/settings/AppSettings.h"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
@@ -565,6 +570,20 @@ TEST_CASE("Parallel incremental analysis pauses publication and drains all batch
     REQUIRE(smart.waitUntilFinished(15000));
     CHECK(repo.smartRevision(ids.front()) == 2);
 
+    // Lower the worker limit with a batch in flight. All results must publish once.
+    smart.setWorkerLimit(8);
+    REQUIRE(smart.startSelected(ids));
+    const auto limitDeadline = juce::Time::getMillisecondCounterHiRes() + 5000;
+    while (smart.progress().running && smart.progress().processed == 0
+           && juce::Time::getMillisecondCounterHiRes() < limitDeadline)
+        juce::Thread::yield();
+    smart.setWorkerLimit(1);
+    REQUIRE(smart.waitUntilFinished(30000));
+    REQUIRE(smart.progress().stage == SmartStage::Complete);
+    CHECK(smart.progress().processed == (int)ids.size());
+    CHECK(smart.progress().failed == 0);
+    for (auto id : ids) CHECK(repo.smartRevision(id) == (id == ids.front() ? 3 : 2));
+
     // Cancel with an unconsumed second batch. A stale queued ID must not swallow a retry.
     REQUIRE(smart.startSelected(ids));
     smart.setPaused(true);
@@ -647,4 +666,319 @@ TEST_CASE("Folder resume accounts for Sound Design and preserves overrides", "[s
     smart.setCategoryInference(true);
     resume();
     CHECK(repo.ucsCategory(id) == "ANMLDog");
+}
+
+TEST_CASE("Smart requests leave unfinished discoveries for the indexer", "[smart][input-batch]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto file = t.wave("pending.wav");
+    REQUIRE(repo.publishDiscovered({recordFor(file)}) == 1);
+    const auto row = repo.findByPath(file.getFullPathName());
+    REQUIRE(row);
+    SmartAnalysisService smart(repo);
+    REQUIRE(smart.startFolder(t.dir.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+    REQUIRE(smart.waitUntilFinished(10000));
+    CHECK(smart.progress().total == 0);
+    REQUIRE(smart.startSelected({row->id}));
+    REQUIRE(smart.waitUntilFinished(10000));
+    CHECK(smart.progress().failed == 0);
+    CHECK_FALSE(repo.smartResult(row->id).has_value());
+    CHECK(repo.smartInputs(row->id).empty());
+    REQUIRE(repo.upsert(recordFor(file)) == row->id);
+    REQUIRE(smart.start());
+    REQUIRE(smart.waitUntilFinished(10000));
+    CHECK(repo.smartRevision(row->id) == 1);
+}
+
+TEST_CASE("Smart input batches refresh only changed audio and sidecars across boundaries", "[smart][input-batch]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    std::vector<int64_t> ids;
+    for (int j = 0; j < 66; ++j)
+        ids.push_back(repo.upsert(recordFor(t.wave("hit_" + juce::String(j) + ".wav", 400, 1, 12000))));
+    SmartAnalysisService smart(repo);
+    const auto run = [&](bool folder, int expected)
+    {
+        if (folder)
+            REQUIRE(smart.startFolder(t.dir.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+        else
+            REQUIRE(smart.start());
+        REQUIRE(smart.waitUntilFinished(30000));
+        const auto p = smart.progress();
+        REQUIRE(p.failed == 0);
+        REQUIRE(p.verificationFailed == 0);
+        CHECK(p.processed == expected);
+        if (folder) CHECK(p.reused == 66 - expected);
+        else CHECK(p.verified == 66);
+    };
+    run(false, 66);
+    const auto asd = writeAsd(t, "hit_63.wav.asd", 2.0);
+    const auto wav = t.wave("hit_64.wav", 480, 1, 18000);
+    run(false, 2);
+    REQUIRE(repo.smartInputs(ids[63]).size() == 2);
+    const auto audio = repo.smartInputs(ids[64]);
+    REQUIRE(audio.size() == 1);
+    CHECK(audio.front().size == wav.getSize());
+    CHECK(audio.front().modified == wav.getLastModificationTime().toMilliseconds());
+    run(true, 0);
+    REQUIRE(asd.appendData("abc", 3));
+    run(true, 1);
+    REQUIRE(asd.deleteFile());
+    run(false, 1);
+    CHECK(repo.smartInputs(ids[63]).size() == 1);
+    run(false, 0);
+    for (int j = 0; j < 66; ++j)
+        CHECK(repo.smartRevision(ids[j]) == (j == 63 ? 4 : j == 64 ? 2 : 1));
+}
+
+TEST_CASE("Measure Smart analysis and unchanged input checks", "[.][smart-bench]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("bench.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto source = t.wave("source.wav", 400, 1, 12000);
+    const auto root = t.dir.getChildFile("audio");
+    root.createDirectory();
+    for (int j = 0; j < 512; ++j)
+    {
+        const auto file = root.getChildFile("hit_" + juce::String(j) + ".wav");
+        REQUIRE(source.copyFileTo(file));
+        repo.upsert(recordFor(file));
+    }
+    SmartAnalysisService smart(repo);
+    smart.setWorkerLimit(4);
+    for (int j = 0; j < 7; ++j)
+    {
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        if (j % 2 == 0) REQUIRE(smart.start());
+        else REQUIRE(smart.startFolder(root.getFullPathName(), SmartAnalysisService::FolderPolicy::Resume));
+        REQUIRE(smart.waitUntilFinished(90000));
+        const auto elapsed = juce::Time::getMillisecondCounterHiRes() - start;
+        const auto progress = smart.progress();
+        REQUIRE(progress.failed == 0);
+        REQUIRE(progress.processed == (j == 0 ? 512 : 0));
+        REQUIRE((j % 2 == 0 ? progress.verified : progress.reused) == 512);
+        std::printf("Smart %s: %.2f ms\n", j == 0 ? "initial" : j % 2 ? "resume" : "verify", elapsed);
+    }
+}
+
+namespace {
+void writeScanFlac(const juce::File& file, int frames)
+{
+    juce::FlacAudioFormat format;
+    std::unique_ptr<juce::OutputStream> stream(file.createOutputStream());
+    auto writer = format.createWriterFor(stream, juce::AudioFormatWriterOptions()
+        .withSampleRate(44100).withNumChannels(2).withBitsPerSample(24));
+    REQUIRE(writer != nullptr);
+    juce::AudioBuffer<float> data(2, frames);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < frames; ++i)
+            data.setSample(ch, i, 0.6f * std::sin(i * (ch ? 0.045f : 0.07f)));
+    REQUIRE(writer->writeFromAudioSampleBuffer(data, 0, frames));
+}
+}
+
+TEST_CASE("Index PCM is single use and matches direct Smart decoding", "[smart][handoff]")
+{
+    TestDirectory t;
+    const auto wav = t.wave("source.wav", 400, 2, 64731, true);
+    const auto flac = t.dir.getChildFile("source.flac");
+    writeScanFlac(flac, 64731);
+    for (const auto& file : {wav, flac})
+    {
+        CAPTURE(file.getFileName());
+        for (double seconds : {0.5, 60.0})
+        {
+            AnalysisHandoff transfer;
+            auto record = BasicAnalyzer().analyzeAndHash(file, {}, &transfer);
+            REQUIRE(record.error.isEmpty());
+            AnalysisAudioOptions options;
+            options.maxSeconds = seconds;
+            const auto reused = transfer.take(record, options);
+            REQUIRE(reused.ok());
+            REQUIRE_FALSE(transfer.take(record, options).ok());
+            const auto direct = readAnalysisAudio(file, options);
+            REQUIRE(direct.ok());
+            CHECK(reused.sampleRate == direct.sampleRate);
+            CHECK(reused.truncated == direct.truncated);
+            REQUIRE(reused.buffer.getNumSamples() == direct.buffer.getNumSamples());
+            REQUIRE(reused.buffer.getNumChannels() == 2);
+            for (int ch = 0; ch < 2; ++ch)
+                CHECK(std::equal(reused.buffer.getReadPointer(ch),
+                    reused.buffer.getReadPointer(ch) + reused.buffer.getNumSamples(),
+                    direct.buffer.getReadPointer(ch)));
+        }
+    }
+}
+
+TEST_CASE("The scan audio budget and a replaced source force fresh reads", "[smart][handoff]")
+{
+    TestDirectory t;
+    const auto file = t.wave("tone.wav", 310);
+    AnalysisHandoff retry(44100 * 4);
+    int checks = 0;
+    const auto stopped = BasicAnalyzer().analyzeAndHash(file, [&] { return ++checks > 2; }, &retry);
+    REQUIRE(stopped.error == "Cancelled");
+    auto retried = BasicAnalyzer().analyzeAndHash(file, {}, &retry);
+    CHECK(retry.take(retried, {}).ok());
+    AnalysisHandoff tiny(512);
+    const auto row = BasicAnalyzer().analyzeAndHash(file, {}, &tiny);
+    REQUIRE(row.error.isEmpty());
+    CHECK_FALSE(tiny.take(row, {}).ok());
+    AnalysisHandoff transfer;
+    const auto measured = BasicAnalyzer().analyzeAndHash(file, {}, &transfer);
+    const auto replacement = t.wave("replacement.wav", 850);
+    REQUIRE(replacement.getSize() == file.getSize());
+    REQUIRE(replacement.setLastModificationTime(file.getLastModificationTime()));
+    REQUIRE(replacement.replaceFileIn(file));
+    REQUIRE(file.getLastModificationTime().toMilliseconds() == measured.dateModified);
+    CHECK_FALSE(transfer.take(measured, {}).ok());
+    AnalysisHandoff other;
+    auto stale = BasicAnalyzer().analyzeAndHash(file, {}, &other);
+    stale.fileHash = "outdated";
+    CHECK_FALSE(other.take(stale, {}).ok());
+}
+
+TEST_CASE("Only scans followed by Smart analysis retain PCM", "[smart][handoff]")
+{
+    TestDirectory t;
+    const auto file = t.wave("audio/hit.wav", 400, 1, 12000);
+    writeScanFlac(file.getSiblingFile("hit.flac"), 24000);
+    t.wave("audio/long.wav", 440, 2, 44100 * 7);
+    const auto folder = file.getParentDirectory().getFullPathName();
+    Database db(t.dir.getChildFile("capture.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    SmartAnalysisService smart(repo);
+    REQUIRE(index.start({folder}));
+    REQUIRE(index.waitUntilFinished(10000));
+    REQUIRE_FALSE(index.takeSmartAudio());
+    for (const bool full : {true, false})
+    {
+        index.prepareSmartAudio(!full);
+        if (full) REQUIRE(index.startSubtree(folder, true, true));
+        else REQUIRE(index.start({folder}, true));
+        REQUIRE(index.waitUntilFinished(10000));
+        auto transfer = index.takeSmartAudio();
+        REQUIRE(transfer);
+        REQUIRE_FALSE(index.takeSmartAudio());
+        if (full) REQUIRE(smart.startFolder(folder, SmartAnalysisService::FolderPolicy::Resume, transfer));
+        else REQUIRE(smart.start(transfer));
+        REQUIRE(smart.waitUntilFinished(10000));
+        CHECK(smart.progress().failed == 0);
+        CHECK(transfer->hits() == 2); // FLAC and long WAV, short WAV bypasses capture.
+    }
+}
+
+TEST_CASE("Measure indexing and automatic Smart analysis together", "[.][handoff-bench]")
+{
+    TestDirectory t;
+    for (bool compressed : {false, true})
+    {
+        const auto format = juce::String(compressed ? "flac" : "wav");
+        const auto root = t.dir.getChildFile(format);
+        root.createDirectory();
+        const auto source = root.getChildFile("hit." + format);
+        if (compressed) writeScanFlac(source, 24000);
+        else t.wave("wav/hit.wav", 400, 2, 24000);
+        for (int j = 1; j < 256; ++j)
+            REQUIRE(source.copyFileTo(root.getChildFile("hit_" + juce::String(j) + "." + format)));
+        for (const bool enabled : {false, true, true, false, false, true})
+        {
+            Database db(t.dir.getNonexistentChildFile("bench", ".sqlite"));
+            SampleRepository repo(db);
+            repo.createTables();
+            IndexingService index(repo);
+            SmartAnalysisService smart(repo, 4);
+            index.setWorkerLimit(4);
+            index.prepareSmartAudio(enabled);
+            const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+            const auto start = now();
+            REQUIRE(index.start({root.getFullPathName()}));
+            REQUIRE(index.waitUntilFinished(60000));
+            REQUIRE(index.progress().analyzed == 256);
+            const auto indexed = now();
+            auto transfer = index.takeSmartAudio();
+            REQUIRE(smart.start(transfer));
+            REQUIRE(smart.waitUntilFinished(60000));
+            const auto finished = now();
+            REQUIRE(smart.progress().failed == 0);
+            REQUIRE(smart.progress().processed == 256);
+            const auto hits = transfer ? transfer->hits() : 0;
+            std::printf("%s transfer %d: index %.1f smart %.1f total %.1f hits %d\n",
+                        format.toRawUTF8(), (int)enabled, indexed-start, finished-indexed, finished-start, hits);
+            CHECK(hits == (enabled && compressed ? 256 : 0));
+        }
+    }
+}
+
+TEST_CASE("Measure scan phases on an existing library in a disposable catalog", "[.][library-throughput]")
+{
+    const auto path = juce::SystemStats::getEnvironmentVariable("SONICATOR_BENCH_ROOT", {});
+    if (path.isEmpty()) SKIP("Set SONICATOR_BENCH_ROOT to a local audio folder");
+    REQUIRE(juce::File::isAbsolutePath(path));
+    REQUIRE(juce::File(path).isDirectory());
+    TestDirectory t;
+    Database db(t.dir.getChildFile("measurement.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    SmartAnalysisService smart(repo, 4);
+    index.setWorkerLimit(4);
+    const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        index.prepareSmartAudio(true);
+        const auto start = now();
+        REQUIRE(index.start({path}));
+        REQUIRE(index.waitUntilFinished(1800000));
+        const auto indexed = now();
+        REQUIRE_FALSE(index.progress().fatalError);
+        REQUIRE_FALSE(index.progress().cancelled);
+        auto transfer = index.takeSmartAudio();
+        REQUIRE(smart.start(transfer));
+        REQUIRE(smart.waitUntilFinished(1800000));
+        const auto finished = now();
+        REQUIRE(smart.progress().stage == SmartStage::Complete);
+        std::printf("index failures %d, verification failures %d, stale %d, reused %d\n",
+                    index.progress().failed, smart.progress().verificationFailed,
+                    smart.progress().stale, smart.progress().reused);
+        const auto issues = index.issues.list();
+        if (!issues.empty())
+            std::printf("first index issue (%s): %s\n", juce::File(issues.front().path).getFileExtension().toRawUTF8(),
+                        issues.front().reason.toRawUTF8());
+        std::printf("pass %d index %.1f ms smart %.1f ms total %.1f ms analyzed %d processed %d failed %d hits %d\n",
+                    pass, indexed-start, finished-indexed, finished-start, (int)index.progress().analyzed,
+                    (int)smart.progress().processed, (int)smart.progress().failed, transfer ? (int)transfer->hits() : 0);
+        std::fflush(stdout);
+        if (!pass) REQUIRE(index.progress().analyzed > 0);
+        else CHECK(index.progress().analyzed == 0);
+    }
+    // Optional correctness check outside the timed interval. Sort by content,
+    // since parallel scans can assign different row IDs to the same files.
+    if (juce::SystemStats::getEnvironmentVariable("SONICATOR_BENCH_VECTORS", {}) == "1")
+    {
+        auto vectors = repo.searchableSampleVectors(FeatureExtractorV2::version());
+        std::sort(vectors.begin(), vectors.end(), [](const auto& a, const auto& b)
+        {
+            return a.fileHash < b.fileHash;
+        });
+        juce::MemoryBlock bytes;
+        for (const auto& v : vectors)
+        {
+            REQUIRE(v.values.size() == 84);
+            bytes.append(v.fileHash.toRawUTF8(), v.fileHash.getNumBytesAsUTF8());
+            bytes.append(&v.inBandShare, sizeof(v.inBandShare));
+            bytes.append(v.values.data(), v.values.size() * sizeof(float));
+        }
+        std::printf("vectors %zu digest %s\n", vectors.size(), juce::SHA256(bytes).toHexString().toRawUTF8());
+    }
 }

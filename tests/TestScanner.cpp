@@ -102,3 +102,23 @@ TEST_CASE("Discovery reports the current folder and running counts before analys
     CHECK(found == files.size());
     CHECK(found == 2);
 }
+
+TEST_CASE("Buffered file hashing matches JUCE and remains cancellable between reads", "[scanner][indexing]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("payload.bin");
+    for (const int size : { 1, 63, 64, 65, 65535, 65536, 65537, 262177 })
+    {
+        CAPTURE(size);
+        juce::MemoryBlock bytes((size_t)size);
+        juce::Random random(42);
+        random.fillBitsRandomly(bytes.getData(), bytes.getSize());
+        REQUIRE(file.replaceWithData(bytes.getData(), bytes.getSize()));
+        int reads = 0;
+        const auto actual = FileScanner::computeFileHash(file, [&] { ++reads; return false; });
+        REQUIRE(actual == juce::SHA256(bytes).toHexString());
+        CHECK(reads <= size / 65536 + 3);
+    }
+    int checks = 0;
+    REQUIRE_THROWS_AS(FileScanner::computeFileHash(file, [&] { return ++checks >= 2; }), std::runtime_error);
+}

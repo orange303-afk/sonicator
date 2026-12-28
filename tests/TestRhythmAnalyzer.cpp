@@ -292,3 +292,70 @@ TEST_CASE("An out-of-range double is folded into the library range", "[rhythm]")
     REQUIRE(result.tempo == RhythmTempo::Determined);
     REQUIRE(result.bpm == Catch::Approx(120.0).epsilon(0.01));
 }
+
+TEST_CASE("Rhythm shares only matching raw spectra including silent gaps and partial tails", "[rhythm][smart]")
+{
+    std::optional<AcousticSpectrum> shared;
+    for (int length : {511, 2048, 3071, 3072, 44117})
+    {
+        CAPTURE(length);
+        juce::AudioBuffer<float> data(2, length);
+        data.clear();
+        for (int i = 0; i < length; ++i)
+        {
+            if (i > 1200 && i < length - 1200) continue;
+            const float value = 0.4f * std::sin(i * (i < 1200 ? 0.07f : 0.21f));
+            data.setSample(0, i, value);
+            if (i >= 1200) data.setSample(1, i, -value);
+        }
+        const auto rhythm = RhythmAnalyzer::analyze(data, defaultRate, {}, {}, &shared);
+        REQUIRE(rhythm.error.isEmpty());
+        REQUIRE(shared.has_value());
+        const auto reference = AcousticFeatures::extract(data, defaultRate);
+        const auto reused = AcousticFeatures::extract(data, defaultRate, &*shared);
+        CHECK(reused.subBandEnergy == reference.subBandEnergy);
+        CHECK(reused.spectralFlux == reference.spectralFlux);
+        if (length == 44117) CHECK(rhythm.onsetCount >= 2);
+    }
+    const auto otherRate = clickTrack(120, 4, 48000);
+    const auto result = RhythmAnalyzer::analyze(otherRate, 48000, {}, {}, &shared);
+    CHECK(result.error.isEmpty());
+    CHECK_FALSE(shared.has_value());
+}
+
+TEST_CASE("A cancelled rhythm pass never exposes partial acoustic features", "[rhythm][smart]")
+{
+    const auto signal = clickTrack(120, 2, defaultRate);
+    std::optional<AcousticSpectrum> shared;
+    int calls = 0;
+    const auto result = RhythmAnalyzer::analyze(signal, defaultRate, {}, [&] { return ++calls == 5; }, &shared);
+    CHECK(result.error == "Cancelled");
+    CHECK_FALSE(shared.has_value());
+}
+
+TEST_CASE("Mono flux matches the power average of identical channels", "[rhythm][flux]")
+{
+    for (double rate : {22050.0, 44100.0, 48000.0, 96000.0})
+    {
+        const auto mono = clickTrack(123.0, 4.5, rate, 0.21, 0.37);
+        const auto reference = RhythmAnalyzer::analyze(mono, rate);
+        REQUIRE(reference.onsetCount >= 6);
+        REQUIRE(reference.gridStrength > 0.0);
+        for (int channels : {2, 3})
+        {
+            CAPTURE(rate, channels);
+            juce::AudioBuffer<float> copies(channels, mono.getNumSamples());
+            for (int ch = 0; ch < channels; ++ch)
+                copies.copyFrom(ch, 0, mono, 0, 0, mono.getNumSamples());
+            const auto result = RhythmAnalyzer::analyze(copies, rate);
+            CHECK(result.onsetCount == reference.onsetCount);
+            CHECK(result.kind == reference.kind);
+            CHECK(result.tempo == reference.tempo);
+            CHECK(result.bpm == reference.bpm);
+            CHECK(result.alternatives == reference.alternatives);
+            CHECK(result.gridStrength == reference.gridStrength);
+            CHECK(result.gridCoverage == reference.gridCoverage);
+            CHECK(result.gridFill == reference.gridFill);
+        }
+    }
+}

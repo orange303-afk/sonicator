@@ -286,9 +286,9 @@ void rememberGenre(sqlite3* db, const juce::String& text)
     insert.step();
 }
 
-SmartOverrideMap readSmartOverrides(sqlite3* h, int64_t sampleId)
+SmartOverrideMap readSmartOverrides(sqlite3* h, int64_t sampleId, StatementCache* cache)
 {
-    Statement s(h, "SELECT field,cleared,not_applicable,text_value,numeric_value,aux_value"
+    Statement s(h, cache, "SELECT field,cleared,not_applicable,text_value,numeric_value,aux_value"
                    " FROM smart_overrides WHERE sample_id=?");
     s.integer(1, sampleId);
     SmartOverrideMap out;
@@ -403,13 +403,13 @@ std::optional<SmartResult> readSmartResult(sqlite3* h, int64_t sampleId)
     return r;
 }
 
-void writeSmartCandidates(sqlite3* h, int64_t sampleId, const std::vector<SmartCandidate>& candidates)
+void writeSmartCandidates(sqlite3* h, int64_t sampleId, const std::vector<SmartCandidate>& candidates, StatementCache* cache)
 {
     {
-        Statement remove(h, "DELETE FROM smart_candidates WHERE sample_id=?");
+        Statement remove(h, cache, "DELETE FROM smart_candidates WHERE sample_id=?");
         remove.integer(1, sampleId); remove.step();
     }
-    Statement insert(h,
+    Statement insert(h, cache,
         "INSERT OR REPLACE INTO smart_candidates"
         "(sample_id,field,source,status,detail,text_value,numeric_value,aux_value,"
         "extractor_id,extractor_version,raw_value,input_kind,input_path,fingerprint,limitation,"
@@ -439,13 +439,13 @@ void writeSmartCandidates(sqlite3* h, int64_t sampleId, const std::vector<SmartC
     }
 }
 
-void writeSmartInputs(sqlite3* h, int64_t sampleId, const std::vector<SmartInput>& inputs)
+void writeSmartInputs(sqlite3* h, int64_t sampleId, const std::vector<SmartInput>& inputs, StatementCache* cache)
 {
     {
-        Statement remove(h, "DELETE FROM smart_inputs WHERE sample_id=?");
+        Statement remove(h, cache, "DELETE FROM smart_inputs WHERE sample_id=?");
         remove.integer(1, sampleId); remove.step();
     }
-    Statement insert(h,
+    Statement insert(h, cache,
         "INSERT OR REPLACE INTO smart_inputs(sample_id,kind,path,size,modified) VALUES(?,?,?,?,?)");
     for (const auto& input : inputs)
     {
@@ -455,13 +455,13 @@ void writeSmartInputs(sqlite3* h, int64_t sampleId, const std::vector<SmartInput
     }
 }
 
-void writeSmartExtractions(sqlite3* h, int64_t sampleId, const std::vector<SmartExtraction>& extractions)
+void writeSmartExtractions(sqlite3* h, int64_t sampleId, const std::vector<SmartExtraction>& extractions, StatementCache* cache)
 {
     {
-        Statement remove(h, "DELETE FROM smart_extractions WHERE sample_id=?");
+        Statement remove(h, cache, "DELETE FROM smart_extractions WHERE sample_id=?");
         remove.integer(1, sampleId); remove.step();
     }
-    Statement insert(h,
+    Statement insert(h, cache,
         "INSERT OR REPLACE INTO smart_extractions"
         "(sample_id,source,extractor_version,status,error,updated_at) VALUES(?,?,?,?,?,?)");
     for (const auto& e : extractions)
@@ -473,21 +473,22 @@ void writeSmartExtractions(sqlite3* h, int64_t sampleId, const std::vector<Smart
     }
 }
 
-void refreshEffectiveValues(sqlite3* h, int64_t sampleId)
+void refreshEffectiveValues(sqlite3* h, int64_t sampleId, StatementCache* cache)
 {
-    Statement s(h, ("UPDATE samples SET eff_type=" + effectiveTypeSql()
+    static const auto sql = "UPDATE samples SET eff_type=" + effectiveTypeSql()
         + ", eff_bpm=" + effectiveBpmSql()
         + ", eff_key_tonic=" + effectiveKeyTonicSql()
         + ", eff_key_mode=" + effectiveKeyModeSql()
         + ", eff_genre=" + effectiveGenreSql()
-        + ", eff_structure=" + effectiveStructureSql() + " WHERE id=?").toRawUTF8());
+        + ", eff_structure=" + effectiveStructureSql() + " WHERE id=?";
+    Statement s(h, cache, sql.toRawUTF8());
     s.integer(1, sampleId);
     s.step();
 }
 
-void writeSmartResult(sqlite3* h, int64_t sampleId, const SmartResult& r)
+void writeSmartResult(sqlite3* h, int64_t sampleId, const SmartResult& r, StatementCache* cache)
 {
-    Statement s(h,
+    Statement s(h, cache,
         "INSERT OR REPLACE INTO smart_results"
         "(sample_id,type,structure,genre,bpm,has_bpm,key_tonic,key_mode,root_note,"
         "type_state,structure_state,genre_state,bpm_state,key_state,root_state,"
@@ -520,20 +521,20 @@ void writeSmartResult(sqlite3* h, int64_t sampleId, const SmartResult& r)
     s.integer(40, r.analyzedAt); s.text(41, r.errorCode); s.text(42, r.errorDetail);
     s.integer(43, juce::Time::currentTimeMillis());
     s.step();
-    refreshEffectiveValues(h, sampleId);
+    refreshEffectiveValues(h, sampleId, cache);
 }
 
-int64_t nextSmartGeneration(sqlite3* h)
+int64_t nextSmartGeneration(sqlite3* h, StatementCache* cache)
 {
     exec(h, "INSERT OR IGNORE INTO smart_meta(key,value) VALUES('generation',0);");
     exec(h, "UPDATE smart_meta SET value=value+1 WHERE key='generation';");
-    Statement s(h, "SELECT value FROM smart_meta WHERE key='generation'");
+    Statement s(h, cache, "SELECT value FROM smart_meta WHERE key='generation'");
     return s.step() ? s.integer(0) : 0;
 }
 
-void clearSmartFailure(sqlite3* h, int64_t sampleId)
+void clearSmartFailure(sqlite3* h, int64_t sampleId, StatementCache* cache)
 {
-    Statement s(h, "DELETE FROM smart_failures WHERE sample_id=?");
+    Statement s(h, cache, "DELETE FROM smart_failures WHERE sample_id=?");
     s.integer(1, sampleId); s.step();
 }
 

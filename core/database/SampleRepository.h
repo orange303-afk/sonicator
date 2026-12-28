@@ -75,6 +75,10 @@ public:
     // notices the application's edits without re-reading the catalog.
     int64_t dataVersion() const;
     int64_t upsert(const SampleRecord&);
+    // Insert only absent paths. Return the number of new searchable rows.
+    int publishDiscovered(const std::vector<SampleRecord>&);
+    // Commit a bounded group in order, counting duplicates at each insertion.
+    int writeAnalysisBatch(const std::vector<SampleRecord>&);
     std::optional<SampleRecord> findByPath(const juce::String&) const;
     std::vector<SampleRecord> page(int limit = 10000, int offset = 0) const;
     std::vector<PathEntry> pathsAfterId(int64_t lastId, int limit = 5000) const;

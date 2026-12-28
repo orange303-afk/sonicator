@@ -9,6 +9,7 @@
 
 namespace sonicator {
 
+class AcousticSpectrum;
 class AdaptiveClassifier {
 public:
     struct Prediction {
@@ -86,7 +87,8 @@ public:
     // calibrated precision scale. Up to `topK` suggestions.
     std::vector<Prediction> predictTagsV2(const std::vector<float>& features, int topK = 3) const;
 
-    static std::vector<float> extractFeatures(const juce::AudioBuffer<float>& buffer, double sampleRate);
+    static std::vector<float> extractFeatures(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                              const AcousticSpectrum* spectrum = nullptr);
 
 private:
     std::vector<Prediction> predictTypeWithSchema(const std::vector<float>& features, int schema,

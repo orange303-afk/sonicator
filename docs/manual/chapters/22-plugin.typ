@@ -104,6 +104,10 @@ then the transport, the orange waveform and a *Volume* slider for the audition. 
 selected rows shows a live count badge and opens a placement dialog at the drop point to insert them
 sequentially or on separate tracks.
 
+Press *Enter* to search immediately. You can switch folders or change tags and types while
+a search is running. The list follows your latest selection, including folders renamed in
+SONICATOR. *Clear filters* also clears the search text and folder selection.
+
 #data-table(
   header: ([*Gesture*], [*What happens*]),
   widths: (auto, 1fr),
@@ -174,7 +178,7 @@ In Oneshot, choose *MSEG → Edit curve*. Double-click to add or remove a point.
 
 #plate("/docs/manual/assets/play-mseg.png", [Figure 22.2 — A four-point cutoff envelope over the Oneshot playback range. The horizontal centre line is neutral. Filled stars in Files mark shared favorites.])
 
-See the #link("https://github.com/orange303-afk/sonicator/blob/v0.9.0/docs/PLAY.md")[SONICATOR Play guide]
+See the #link("https://github.com/orange303-afk/sonicator/blob/v0.10.0/docs/PLAY.md")[SONICATOR Play guide]
 for the controls and supported instruments.
 
 With Play installed and scanned by REAPER, *Load to SONICATOR Play* in a ReaSonicator row menu

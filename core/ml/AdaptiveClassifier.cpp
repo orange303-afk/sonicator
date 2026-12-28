@@ -807,7 +807,8 @@ std::vector<AdaptiveClassifier::Prediction> AdaptiveClassifier::predictTagsV2(
     return out;
 }
 
-std::vector<float> AdaptiveClassifier::extractFeatures(const juce::AudioBuffer<float>& buffer, double sampleRate)
+std::vector<float> AdaptiveClassifier::extractFeatures(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                                         const AcousticSpectrum* spectrum)
 {
     if (buffer.getNumSamples() == 0 || sampleRate <= 0.0) return {};
 
@@ -817,7 +818,7 @@ std::vector<float> AdaptiveClassifier::extractFeatures(const juce::AudioBuffer<f
 
     if (rms < 1e-4f) return {};
 
-    const auto desc = AcousticFeatures::extract(buffer, sampleRate);
+    const auto desc = AcousticFeatures::extract(buffer, sampleRate, spectrum);
     const double duration = static_cast<double>(buffer.getNumSamples()) / sampleRate;
 
     // Normalize feature dimensions into comparable ranges around [0..1]

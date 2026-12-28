@@ -5,6 +5,7 @@
 #include "core/reason/ReasonPatch.h"
 #include "core/kurzweil/KrzFile.h"
 #include <stdexcept>
+#include "WindowsHashStream.h"
 namespace sonicator {
 bool FileScanner::isMetadataOnlyFormat(const juce::File& f)
 {
@@ -33,9 +34,18 @@ std::vector<AudioFileInfo> FileScanner::scanDirectory(const juce::File& dir, Can
                                                       const std::function<bool(const juce::File&)>& shouldSkip,
                                                       const DiscoveryProgress& onProgress)
 {
-    if (! dir.isDirectory()) throw std::runtime_error("Library folder is unavailable");
     std::vector<AudioFileInfo> out;
-    if (dir.getFileName().startsWith(files::pendingDeletePrefix) || isReasonPackPreview(dir)) return out;
+    visitDirectory(dir, cancel, shouldSkip, onProgress,
+                   [&](AudioFileInfo entry) { out.push_back(std::move(entry)); });
+    return out;
+}
+void FileScanner::visitDirectory(const juce::File& dir, const CancelCheck& cancel,
+                                 const std::function<bool(const juce::File&)>& shouldSkip,
+                                 const DiscoveryProgress& onProgress, const Visitor& visit)
+{
+    if (! dir.isDirectory()) throw std::runtime_error("Library folder is unavailable");
+    size_t found = 0;
+    if (dir.getFileName().startsWith(files::pendingDeletePrefix) || isReasonPackPreview(dir)) return;
     std::vector<juce::File> pending { dir };
     size_t visited = 0;
     juce::File current = dir;
@@ -47,12 +57,12 @@ std::vector<AudioFileInfo> FileScanner::scanDirectory(const juce::File& dir, Can
         if (force || now - lastUpdate >= 120.0)
         {
             lastUpdate = now;
-            onProgress(current, visited, out.size());
+            onProgress(current, visited, found);
         }
     };
     while (! pending.empty())
     {
-        if (cancel && cancel()) return out;
+        if (cancel && cancel()) return;
         current = pending.back();
         pending.pop_back();
         ++visited;
@@ -60,7 +70,7 @@ std::vector<AudioFileInfo> FileScanner::scanDirectory(const juce::File& dir, Can
         for (const auto& entry : juce::RangedDirectoryIterator(current, false, "*", juce::File::findFilesAndDirectories,
                                                              juce::File::FollowSymlinks::no))
         {
-            if (cancel && cancel()) return out;
+            if (cancel && cancel()) return;
             auto f = entry.getFile();
             if (shouldSkip && shouldSkip(f)) continue;
             if (entry.isDirectory()) { if (! f.isSymbolicLink() && !f.getFileName().startsWith(files::pendingDeletePrefix)
@@ -73,16 +83,23 @@ std::vector<AudioFileInfo> FileScanner::scanDirectory(const juce::File& dir, Can
                #else
                 const auto modified = entry.getModificationTime();
                #endif
-                out.push_back({f, entry.getFileSize(), modified.toMilliseconds()});
-                if (onProgress && (out.size() % 32 == 1)) publish(false);
+                ++found;
+                visit({f, entry.getFileSize(), modified.toMilliseconds()});
+                if (onProgress && (found % 32 == 1)) publish(false);
             }
         }
     }
     publish(true);
-    return out;
 }
 juce::String FileScanner::computeFileHash(const juce::File& f, CancelCheck cancel)
 {
+   #if JUCE_WINDOWS
+    if (const auto size = f.getSize(); size >= 65536)
+    {
+        WindowsHashStream native(f, size);
+        if (native.ready()) return native.finish(cancel);
+    }
+   #endif
     auto stream = f.createInputStream();
     if (! stream) throw std::runtime_error("Cannot open file for hashing");
     class CheckedStream final : public juce::InputStream
@@ -103,7 +120,10 @@ juce::String FileScanner::computeFileHash(const juce::File& f, CancelCheck cance
         juce::InputStream& input;
         CancelCheck check;
     } checked(*stream, std::move(cancel));
-    auto hash = juce::SHA256(checked).toHexString();
+    // JUCE SHA256 asks for 64 bytes at a time. Buffer above the checked
+    // stream so each disk read and pause/cancel checkpoint covers up to 64 KiB.
+    juce::BufferedInputStream buffered(checked, 65536);
+    auto hash = juce::SHA256(buffered).toHexString();
     if (checked.interrupted) throw std::runtime_error("Cancelled");
     if (stream->getStatus().failed()) throw std::runtime_error("File read failed during hashing");
     return hash;

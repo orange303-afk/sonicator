@@ -1,4 +1,6 @@
+#include "AnalysisFft.h"
 #include "BasicAnalyzer.h"
+#include "AnalysisHandoff.h"
 #include "core/emu/EblReader.h"
 #include "core/audio/ContentSniffer.h"
 #include "core/audio/SonicatorFormats.h"
@@ -6,8 +8,11 @@
 #include "core/smart/RhythmCandidates.h"
 #include <array>
 #include <cmath>
+#include "core/scanner/WindowsHashStream.h"
 namespace sonicator {
-SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) const
+namespace {
+SampleRecord measure(const juce::File& file, const CancelCheck& cancel, bool hashWhileReading,
+                     AnalysisHandoff* handoff, AnalysisHandoff::Prefix& prefix)
 {
     SampleRecord r;
     r.filePath = file.getFullPathName(); r.fileName = file.getFileName();
@@ -26,12 +31,37 @@ SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) 
         if (sniff.valid() && sniff.kind == FormatKind::AudioPcm)
             r.format = sniff.canonicalFormat;
     }
+    juce::String identity;
+    if (handoff && !r.isLink && handoff->tryProbe())
+    {
+        try { identity = AnalysisHandoff::sourceIdentity(file); }
+        catch (const std::bad_alloc&) {} // Continue without a cached prefix.
+    }
     r.fileSize = file.getSize(); r.dateModified = file.getLastModificationTime().toMilliseconds();
     r.dateCreated = file.getCreationTime().toMilliseconds();
     r.error = validateContainer(file, &r.compatibility);
     if (r.error.isNotEmpty()) return r;
-    juce::AudioFormatManager formats; registerSonicatorFormats(formats);
-    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+   #if JUCE_WINDOWS
+    std::unique_ptr<WindowsHashStream> source;
+   #else
+    juce::ignoreUnused(hashWhileReading);
+   #endif
+    juce::AudioFormatManager formats;
+    std::unique_ptr<juce::AudioFormatReader> reader;
+   #if JUCE_WINDOWS
+    if (hashWhileReading && r.fileSize >= 1024 * 1024 && file.hasFileExtension("wav;wave"))
+    {
+        source = std::make_unique<WindowsHashStream>(file, r.fileSize);
+        if (source->ready())
+            reader.reset(juce::WavAudioFormat().createReaderFor(new juce::BufferedInputStream(*source, 65536), true));
+        if (!reader) source.reset();
+    }
+   #endif
+    if (!reader)
+    {
+        registerSonicatorFormats(formats);
+        reader.reset(formats.createReaderFor(file));
+    }
     if (! reader || reader->sampleRate <= 0 || reader->lengthInSamples <= 0
         || reader->numChannels == 0 || reader->numChannels > 64)
     {
@@ -42,9 +72,13 @@ SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) 
     r.duration = reader->lengthInSamples / reader->sampleRate;
     r.sampleRate = reader->sampleRate; r.numChannels = (int) reader->numChannels;
     r.bitsPerSample = r.format == "MP3" ? 0 : (int) reader->bitsPerSample;
+    if (identity.isNotEmpty())
+    {
+        prefix = handoff->reserve(r, reader->lengthInSamples);
+        prefix.identity = identity;
+    }
     constexpr int n = 2048, bins = n / 2 + 1;
-    juce::dsp::FFT fft(11);
-    juce::dsp::WindowingFunction<float> window(n, juce::dsp::WindowingFunction<float>::hann, false);
+    const auto& [fft, window] = AnalysisFft::forOrder(11);
     juce::AudioBuffer<float> buffer(r.numChannels, n);
     std::array<float, n * 2> transform {};
     std::array<double, bins> spectrum {};
@@ -58,9 +92,16 @@ SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) 
         {
             r.error = "Audio decode failed"; r.compatibility = AssetCompatibility::invalid; return r;
         }
+        if (offset < prefix.audio.buffer.getNumSamples())
+        {
+            const int copied = std::min(count, prefix.audio.buffer.getNumSamples() - (int)offset);
+            for (int ch = 0; ch < r.numChannels; ++ch)
+                prefix.audio.buffer.copyFrom(ch, (int)offset, buffer, ch, 0, copied);
+        }
         for (int channel = 0; channel < r.numChannels; ++channel)
         {
             auto* data = buffer.getReadPointer(channel);
+            double blockPeak = 0;
             for (int i = 0; i < count; ++i)
             {
                 double value = data[i];
@@ -68,13 +109,17 @@ SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) 
                 {
                     r.error = "Non-finite audio sample"; r.compatibility = AssetCompatibility::invalid; return r;
                 }
-                r.peakLevel = juce::jmax(r.peakLevel, std::abs(value));
+                blockPeak = juce::jmax(blockPeak, std::abs(value));
                 sumSquares += value * value;
             }
+            // Zero energy contributes nothing to any spectral bin. Still read
+            // every frame and keep the full duration in the RMS denominator.
+            if (blockPeak == 0) continue;
+            r.peakLevel = juce::jmax(r.peakLevel, blockPeak);
             transform.fill(0);
             std::copy(data, data + count, transform.begin());
             window.multiplyWithWindowingTable(transform.data(), n);
-            fft.performFrequencyOnlyForwardTransform(transform.data());
+            fft.performFrequencyOnlyForwardTransform(transform.data(), true);
             // Average channel powers rather than downmixing: anti-phase stereo must not cancel.
             for (int k = 0; k < bins; ++k) spectrum[k] += (double) transform[k] * transform[k];
         }
@@ -97,22 +142,48 @@ SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) 
         }
         r.spectralFlatness = juce::jlimit(0.0, 1.0, std::exp(logSum / bins) / (total / bins));
     }
+   #if JUCE_WINDOWS
+    if (source)
+    {
+        try { r.fileHash = source->finish(cancel); }
+        catch (const std::exception& e) { r.error = juce::String::fromUTF8(e.what()); return r; }
+    }
+   #endif
     r.dateAnalyzed = juce::Time::currentTimeMillis(); r.version = basicFeaturesVersion;
     r.compatibility = AssetCompatibility::supported;
     return r;
 }
-SampleRecord BasicAnalyzer::analyzeAndHash(const juce::File& file, CancelCheck cancel) const
+} // namespace
+
+SampleRecord BasicAnalyzer::analyze(const juce::File& file, CancelCheck cancel) const
 {
-    auto r = analyze(file,cancel);
-    if (r.error.isNotEmpty()) return r;
+    AnalysisHandoff::Prefix unused;
+    return measure(file, cancel, false, nullptr, unused);
+}
+
+SampleRecord BasicAnalyzer::analyzeAndHash(const juce::File& file, CancelCheck cancel, AnalysisHandoff* handoff) const
+{
+    AnalysisHandoff::Prefix prefix;
+    auto r = measure(file, cancel, true, handoff, prefix);
+    if (r.error.isNotEmpty())
+    {
+        if (handoff) handoff->discard(prefix);
+        return r;
+    }
     try
     {
-        r.fileHash = FileScanner::computeFileHash(file,cancel);
+        if (r.fileHash.isEmpty()) r.fileHash = FileScanner::computeFileHash(file,cancel);
         if (file.getSize() != r.fileSize || file.getLastModificationTime().toMilliseconds() != r.dateModified)
             r.error = "File changed during analysis; rescan to retry";
     }
     catch (const std::exception& e) { r.error = juce::String::fromUTF8(e.what()); }
-    if (r.error.isNotEmpty()) { r.version = 0; r.fileHash.clear(); }
+    if (r.error.isNotEmpty())
+    {
+        r.version = 0;
+        r.fileHash.clear();
+        if (handoff) handoff->discard(prefix);
+    }
+    else if (handoff && prefix.audio.ok()) handoff->commit(r, std::move(prefix));
     return r;
 }
 }

@@ -1,3 +1,4 @@
+#include "AnalysisFft.h"
 #include "TonalAnalyzer.h"
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
@@ -104,9 +105,7 @@ std::vector<Frame> collectFrames(const juce::AudioBuffer<float>& audio, double s
 
     int order = 0;
     while ((1 << order) < fftSize) ++order;
-    juce::dsp::FFT fft(order);
-    juce::dsp::WindowingFunction<float> window((size_t) fftSize,
-                                               juce::dsp::WindowingFunction<float>::hann, false);
+    const auto& [fft, window] = AnalysisFft::forOrder(order);
     const int bins = fftSize / 2 + 1;
     const int minBin = std::max(1, (int) std::ceil(options.minKeyFrequency * fftSize / sampleRate));
     const int maxBin = std::min(bins - 1,
@@ -138,7 +137,7 @@ std::vector<Frame> collectFrames(const juce::AudioBuffer<float>& audio, double s
                 squares += (double) data[offset + i] * data[offset + i];
             }
             window.multiplyWithWindowingTable(frameBuffer.data(), (size_t) fftSize);
-            fft.performFrequencyOnlyForwardTransform(frameBuffer.data());
+            fft.performFrequencyOnlyForwardTransform(frameBuffer.data(), true);
             for (int k = 0; k < bins; ++k)
             {
                 const double magnitude = frameBuffer[(size_t) k];
@@ -367,13 +366,11 @@ Harmonicity harmonicityOf(const float* data, int length, double sampleRate, doub
     const int fftSize = nextPowerOfTwo(std::max(1024, length));
     int order = 0;
     while ((1 << order) < fftSize) ++order;
-    juce::dsp::FFT fft(order);
-    juce::dsp::WindowingFunction<float> window((size_t) fftSize,
-                                               juce::dsp::WindowingFunction<float>::hann, false);
+    const auto& [fft, window] = AnalysisFft::forOrder(order);
     std::vector<float> buffer((size_t) fftSize * 2, 0.0f);
     for (int i = 0; i < length && i < fftSize; ++i) buffer[(size_t) i] = data[i];
     window.multiplyWithWindowingTable(buffer.data(), (size_t) fftSize);
-    fft.performFrequencyOnlyForwardTransform(buffer.data());
+    fft.performFrequencyOnlyForwardTransform(buffer.data(), true);
     const int bins = fftSize / 2 + 1;
     const int lowBin = std::max(1, (int) std::floor(options.minPitchFrequency * fftSize / sampleRate));
     const int highBin = std::min(bins - 1, (int) std::ceil(5000.0 * fftSize / sampleRate));
@@ -463,7 +460,7 @@ PitchAnalysis analyzeChannelPitch(const float* data, int length, double sampleRa
     const int fftSize = nextPowerOfTwo(2 * window);
     int order = 0;
     while ((1 << order) < fftSize) ++order;
-    juce::dsp::FFT fft(order);
+    const auto& fft = AnalysisFft::forOrder(order).fft;
     const int maxLag = std::min(window - 1, (int) std::floor(sampleRate / options.minPitchFrequency));
     const int minLag = std::max(2, (int) std::floor(sampleRate / options.maxPitchFrequency));
     if (maxLag <= minLag || maxLag <= 2)

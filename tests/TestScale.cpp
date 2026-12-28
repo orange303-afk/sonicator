@@ -1,3 +1,4 @@
+#include "core/dsp/AnalysisAudio.h"
 #include <catch2/catch_test_macros.hpp>
 #include "core/indexing/IndexingService.h"
 #include "TestHelpers.h"
@@ -171,4 +172,59 @@ TEST_CASE("A sparse WAV larger than one gigabyte is decoded incrementally and ca
     auto result = BasicAnalyzer().analyze(file,[&] { return ++chunks > 8; });
     REQUIRE(result.error == "Cancelled"); REQUIRE(chunks == 9);
     REQUIRE(result.duration > 13000);
+    chunks = 0;
+    auto aborted = BasicAnalyzer().analyzeAndHash(file, [&] { return ++chunks > 8; });
+    CHECK(aborted.error == "Cancelled");
+    CHECK(aborted.fileHash.isEmpty());
+    {
+        juce::FileOutputStream stream(file);
+        REQUIRE(stream.setPosition((int64_t)bytes + 42));
+        REQUIRE(stream.writeShort(16384));
+    }
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    const auto complete = BasicAnalyzer().analyzeAndHash(file);
+    std::cout << "1.2 GB sparse WAV with final impulse: "
+              << juce::Time::getMillisecondCounterHiRes() - started << " ms\n";
+    REQUIRE(complete.error.isEmpty());
+    CHECK(complete.fileSize == (int64_t)bytes + 44);
+    CHECK(complete.peakLevel == 0.5);
+    CHECK(std::abs(complete.rmsLevel - 0.5 / std::sqrt(bytes / 2.0)) < 1.0e-12);
+    CHECK(complete.fileHash == FileScanner::computeFileHash(file));
+}
+
+TEST_CASE("RF64 indexing reaches the last frame beyond four GiB", "[.][rf64-scale]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("extended.wav");
+    constexpr int64_t bytes = (1LL << 32) + 4098, header = 80;
+    {
+        auto stream = file.createOutputStream();
+        REQUIRE(stream != nullptr);
+        stream->write("RF64", 4); stream->writeInt(-1); stream->write("WAVEds64", 8);
+        stream->writeInt(28); stream->writeInt64(bytes + header - 8);
+        stream->writeInt64(bytes); stream->writeInt64(bytes / 2); stream->writeInt(0);
+        stream->write("fmt ", 4); stream->writeInt(16); stream->writeShort(1); stream->writeShort(1);
+        stream->writeInt(48000); stream->writeInt(96000); stream->writeShort(2); stream->writeShort(16);
+        stream->write("data", 4); stream->writeInt(-1);
+        REQUIRE(stream->getPosition() == header);
+        REQUIRE(stream->setPosition(header + bytes - 2));
+        REQUIRE(stream->writeShort(16384));
+    }
+    REQUIRE(file.getSize() == bytes + header);
+    const auto start = juce::Time::getMillisecondCounterHiRes();
+    const auto result = BasicAnalyzer().analyzeAndHash(file);
+    std::cout << "RF64 full analysis and hash: " << juce::Time::getMillisecondCounterHiRes() - start << " ms\n";
+    INFO(result.error);
+    REQUIRE(result.error.isEmpty());
+    CHECK(result.peakLevel == 0.5);
+    CHECK(result.duration == (bytes / 2) / 48000.0);
+    CHECK(std::abs(result.rmsLevel - 0.5 / std::sqrt(bytes / 2.0)) < 1.0e-12);
+    const auto prefix = readAnalysisAudio(file);
+    REQUIRE(prefix.ok());
+    CHECK(prefix.truncated);
+    CHECK(prefix.buffer.getNumSamples() == 60 * 48000);
+    juce::FileInputStream source(file);
+    REQUIRE(source.openedOk());
+    juce::BufferedInputStream buffered(source, 65536);
+    CHECK(result.fileHash == juce::SHA256(buffered).toHexString());
 }
