@@ -1,3 +1,4 @@
+#include "core/database/CatalogDbInternal.h"
 #include <catch2/catch_test_macros.hpp>
 #include "core/database/SampleRepository.h"
 #include "core/dsp/BasicAnalyzer.h"
@@ -216,19 +217,32 @@ TEST_CASE("An ambiguous name stays unclassified instead of guessing", "[ucs][inf
     REQUIRE(ucs::inferCategory("D:/lib").catId.isEmpty());
     REQUIRE(ucs::inferCategory("").catId.isEmpty());
 }
-TEST_CASE("A non-musical category dismisses an automatic Type", "[ucs][inference]")
+TEST_CASE("An effect keeps the original Type evidence for later category edits", "[ucs][ucs-effects]")
 {
-    ucs::Suggestion category; category.catId = "METLMisc"; category.strong = false;
-    REQUIRE(categoryDismissesType(category, "user_adaptive"));
-    ucs::Suggestion strong; strong.catId = "DSGNImpt"; strong.strong = true;
-    REQUIRE(categoryDismissesType(strong, "user_adaptive"));
-    REQUIRE(categoryDismissesType(strong, "filename"));
-    // Container metadata and a person's override are not guesses and stay.
-    REQUIRE_FALSE(categoryDismissesType(strong, "wav_smpl"));
-    REQUIRE_FALSE(categoryDismissesType(strong, "override"));
-    // A musical category keeps its musical type.
-    ucs::Suggestion musical; musical.catId = "MUSCLoop"; musical.strong = true;
-    REQUIRE_FALSE(categoryDismissesType(musical, "user_adaptive"));
+    TestDirectory t;
+    Database db(t.dir.getChildFile("effect.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto id = addSample(repo, "drumloop.wav");
+    repo.setUcsCategory({ id }, "DSGNImpt", SampleRepository::UcsSource::manual);
+    SmartPublication pub;
+    pub.sampleId = id;
+    pub.publishInference = true;
+    pub.ucsCategory = "MUSCLoop";
+    SmartCandidate type;
+    type.field = SmartField::Type;
+    type.source = "wav_smpl";
+    type.textValue = "Drumloop";
+    type.status = CandidateStatus::Valid;
+    pub.candidates = {type};
+    REQUIRE(repo.publishSmartAnalysis(pub).published);
+    const auto effect = repo.smartDisplays({id}).at(id);
+    CHECK(effect.type == "FX");
+    CHECK(effect.bpmState == SmartState::NotApplicable);
+    CHECK(effect.keyState == SmartState::NotApplicable);
+    CHECK(effect.genre.isEmpty());
+    repo.setUcsCategory({ id }, "MUSCLoop", SampleRepository::UcsSource::manual);
+    CHECK(repo.smartDisplays({id}).at(id).type == "Drumloop");
 }
 TEST_CASE("An inferred category never replaces a person or a UCS file name", "[ucs][database][inference]")
 {
@@ -330,4 +344,56 @@ TEST_CASE("The shipped UCS model is a valid head over the table", "[ucs][model]"
     juce::String refusal;
     REQUIRE_FALSE(model.load("{\"schema\":\"other\"}", &refusal));
     REQUIRE_FALSE(refusal.isEmpty());
+}
+TEST_CASE("Existing UCS effects lose automatic music filters once on open", "[ucs][database][ucs-effects]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("upgrade.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    const auto id = addSample(repo, "loop.wav");
+    SmartPublication pub;
+    pub.sampleId = id;
+    auto add = [&](SmartField field, juce::String text, double value = 0.0)
+    {
+        SmartCandidate c;
+        c.field = field;
+        c.source = "filename";
+        c.status = CandidateStatus::Valid;
+        c.textValue = text;
+        c.numericValue = value;
+        pub.candidates.push_back(c);
+    };
+    add(SmartField::Type, "Drumloop");
+    add(SmartField::Structure, "loop");
+    add(SmartField::Key, "D minor");
+    add(SmartField::Bpm, {}, 128);
+    add(SmartField::Genre, "House");
+    REQUIRE(repo.publishSmartAnalysis(pub).published);
+    auto matches = [&](const juce::String& text)
+    {
+        LibraryFilter filter;
+        filter.text = text;
+        return count(filter, repo);
+    };
+    REQUIRE(matches("bpm:128") == 1);
+    REQUIRE(matches("genre:House") == 1);
+    auto* handle = sonicator::detail::DatabaseAccess::handle(db);
+    sonicator::detail::exec(handle, "UPDATE samples SET ucs_category='WATRBubl',ucs_source=5;"
+                                   "DELETE FROM smart_meta WHERE key='ucs_effect_fields_v1'");
+    repo.createTables();
+    CHECK(matches("type:FX") == 1);
+    CHECK(matches("type:Drumloop") == 0);
+    CHECK(matches("bpm:128") == 0);
+    CHECK(matches("genre:House") == 0);
+    const auto result = repo.smartResult(id);
+    REQUIRE(result);
+    CHECK(result->bpmState == SmartState::NotApplicable);
+    CHECK(result->keyState == SmartState::NotApplicable);
+    CHECK(result->genre.isEmpty());
+    repo.createTables();
+    CHECK(repo.smartRevision(id) == result->revision);
+    repo.setUcsCategory({id}, "MUSCLoop", SampleRepository::UcsSource::manual);
+    CHECK(matches("bpm:128") == 1);
+    CHECK(matches("genre:House") == 1);
 }

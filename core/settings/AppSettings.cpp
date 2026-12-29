@@ -204,7 +204,7 @@ AppSettings SettingsStore::load() const
     settings.autoSmartAnalysis = readBool("autoSmartAnalysis", settings.autoSmartAnalysis);
     const auto mode = object->getProperty("analysisLoad");
     const auto workers = object->getProperty("customWorkers");
-    if (mode.isInt() && (int)mode >= 1 && (int)mode <= 4)
+    if (mode.isInt() && (int)mode >= 1 && (int)mode <= (int) AppSettings::Load::Unlimited)
         settings.analysisLoad = static_cast<AppSettings::Load>((int)mode);
     if (workers.isInt() && (int)workers >= 1 && (int)workers <= 8)
         settings.customWorkers = (int)workers;

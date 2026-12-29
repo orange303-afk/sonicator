@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/AnalysisWorkers.h"
 #include "ShortcutPreferences.h"
 #include "core/files/FileDisposal.h"
 #include <juce_core/juce_core.h>
@@ -114,7 +115,7 @@ struct AppSettings
     // disk; existing entries are not moved when the choice changes, they are simply missed once.
     juce::String spectraFolder;
     int spectraLimitGB = 10;
-    enum class Load { Eco = 1, Balanced, Performance, Custom };
+    enum class Load { Eco = 1, Balanced, Performance, Custom, Unlimited };
     Load analysisLoad = Load::Balanced;
     int customWorkers = 3;
     bool autoSmartAnalysis = true;
@@ -122,6 +123,7 @@ struct AppSettings
     {
         switch (analysisLoad)
         {
+            case Load::Unlimited: return availableAnalysisWorkers();
             case Load::Eco: return 1;
             case Load::Performance: return 4;
             case Load::Custom: return juce::jlimit(1, 8, customWorkers);

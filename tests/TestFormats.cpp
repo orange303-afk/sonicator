@@ -2,10 +2,10 @@
 #include "core/dsp/BasicAnalyzer.h"
 #include "core/audio/AudioEngine.h"
 using namespace sonicator;
-TEST_CASE("WAV AIFF FLAC and MP3 decode in analysis and playback", "[formats]")
+TEST_CASE("WAV AIFF FLAC MP3 M4A and AAC decode in analysis and playback", "[formats]")
 {
     auto dir = juce::File(SONICATOR_FIXTURE_DIR);
-    for (auto ext : {"wav","aiff","flac","mp3"})
+    for (auto ext : {"wav","aiff","flac","mp3","m4a","aac"})
     {
         INFO(ext);
         auto file = dir.getChildFile(juce::String("tone.")+ext);

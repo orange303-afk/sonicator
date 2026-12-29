@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include "AssetCompatibility.h"
 #include <juce_core/juce_core.h>
 namespace sonicator {
@@ -31,6 +32,8 @@ struct SampleRecord
     // A sample inside a disc image. The path is synthetic (<image>::<internal path>); the source
     // file itself is never extracted. Ordinary files leave these empty.
     juce::String containerPath, discEntry, discParent, discPartner, discPath;
+    // Transient scan result. An empty value means the tag was absent, nullopt means unread.
+    std::optional<juce::String> embeddedUcs;
     bool isDiscEntry() const { return containerPath.isNotEmpty(); }
 };
 }

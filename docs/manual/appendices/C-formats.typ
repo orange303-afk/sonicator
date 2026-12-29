@@ -14,6 +14,7 @@ Four words are used throughout this book:
   widths: (1.5fr, 1.2fr, 3fr),
   rows: (
     ("WAV, AIFF, FLAC", "indexed", "Measured, editable, overwriteable by the editor."),
+    ("M4A, AAC", "indexed", "Mono and stereo AAC-LC in ADTS or M4A, plus Apple Lossless in M4A. No encoding."),
     ("MP3, OGG Vorbis", "indexed", "Decoded; editing saves a copy, never overwrites."),
     ("VOC", "indexed", "Creative Voice, including Creative ADPCM."),
     ("CAF", "indexed", "Core Audio Format: linear PCM, mu-law, A-law and Apple IMA4; ALAC and AAC are refused; mono and stereo only."),

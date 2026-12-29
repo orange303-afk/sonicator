@@ -235,16 +235,20 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     loadKey.setFont(studio::controlFont());
     analysisLoad.setComponentID("settingsAnalysisLoad");
     customWorkers.setComponentID("settingsCustomWorkers");
-    analysisLoad.setTooltip("Applies to running indexing and Smart analysis jobs and the next spectral analysis");
+    analysisLoad.setTooltip("Unlimited uses all available logical processors. Changes apply to running indexing and Smart analysis jobs and the next spectral analysis.");
     customWorkers.setTooltip("Maximum number of worker threads per analysis job");
-    analysisLoad.addItemList({"Eco", "Balanced", "Performance", "Custom"}, 1);
+    analysisLoad.addItemList({"Eco", "Balanced", "Performance", "Custom", "Unlimited"}, 1);
     analysisLoad.setSelectedId((int)initial.analysisLoad, juce::dontSendNotification);
     for (int n = 1; n <= 8; ++n)
         customWorkers.addItem(juce::String(n) + (n == 1 ? " thread" : " threads"), n);
     const auto refreshWorkers = [this]
     {
         customWorkers.setEnabled(current.analysisLoad == AppSettings::Load::Custom);
-        customWorkers.setSelectedId(current.analysisWorkers(), juce::dontSendNotification);
+        const int workers = current.analysisWorkers();
+        if (workers > 8)
+            customWorkers.setText(juce::String(workers) + " threads", juce::dontSendNotification);
+        else
+            customWorkers.setSelectedId(workers, juce::dontSendNotification);
     };
     refreshWorkers();
     analysisLoad.onChange = [this, refreshWorkers]

@@ -83,6 +83,11 @@ Built for people who have a hundred thousand samples and no patience for a cloud
 
 ## Build
 
+Install Rust 1.90 or later with Cargo alongside the C++ toolchain. Universal macOS
+builds need both targets (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`).
+CMake builds the locked media crate as a static library. No Rust installation is needed
+to run SONICATOR.
+
 Requirements: CMake >=3.22, Git, C++20 compiler, macOS Command Line Tools/Xcode or Visual Studio 2022 with Desktop C++ workload and Windows SDK, or on Linux the JUCE system packages listed under [Linux](#linux).
 The first configure downloads pinned JUCE 9.0.5 and Catch2 3.7.1; subsequent application use is offline.
 SQLite 3.47.2 is bundled. See [dependency/licensing notes](docs/DEPENDENCIES.md) and the

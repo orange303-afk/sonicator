@@ -178,7 +178,7 @@ In Oneshot, choose *MSEG → Edit curve*. Double-click to add or remove a point.
 
 #plate("/docs/manual/assets/play-mseg.png", [Figure 22.2 — A four-point cutoff envelope over the Oneshot playback range. The horizontal centre line is neutral. Filled stars in Files mark shared favorites.])
 
-See the #link("https://github.com/orange303-afk/sonicator/blob/v0.10.0/docs/PLAY.md")[SONICATOR Play guide]
+See the #link("https://github.com/orange303-afk/sonicator/blob/v0.11.0/docs/PLAY.md")[SONICATOR Play guide]
 for the controls and supported instruments.
 
 With Play installed and scanned by REAPER, *Load to SONICATOR Play* in a ReaSonicator row menu

@@ -1,3 +1,5 @@
+#include "core/database/CatalogDbInternal.h"
+#include "core/ucs/EmbeddedUcs.h"
 #include "core/audio/AudioEngine.h"
 #include "core/settings/AppSettings.h"
 #include <cstdio>
@@ -300,17 +302,16 @@ TEST_CASE("A scan reports its analysis workers", "[indexing][parallel]")
     IndexingService index(repo);
     REQUIRE(index.start({ t.dir.getChildFile("parallel").getFullPathName() }));
     REQUIRE(index.waitUntilFinished(30000));
-    const int expected = juce::jlimit(1, 4,
-        (int) juce::jmax(1u, std::thread::hardware_concurrency()));
+    const int expected = std::min(4, availableAnalysisWorkers());
     REQUIRE(index.progress().analyzed == 4);
     REQUIRE(index.progress().workers == expected);
-    if (std::thread::hardware_concurrency() >= 2) REQUIRE(index.progress().workers >= 2);
-    for (const int n : { 1, 2, 4, 8 })
+    if (availableAnalysisWorkers() >= 2) REQUIRE(index.progress().workers >= 2);
+    for (const int n : { 1, 2, 4, 8, availableAnalysisWorkers() })
     {
         index.setWorkerLimit(n);
         REQUIRE(index.start({ t.dir.getChildFile("parallel").getFullPathName() }, true));
         REQUIRE(index.waitUntilFinished(30000));
-        CHECK(index.progress().workers == juce::jlimit(1, n, (int)std::thread::hardware_concurrency()));
+        CHECK(index.progress().workers == std::min(n, availableAnalysisWorkers()));
         CHECK(index.progress().analyzed == 4);
     }
 }
@@ -740,17 +741,17 @@ TEST_CASE("A live scan resumes at a lower limit and keeps all rows", "[analysis-
             if (service.progress().processed >= 4) break;
         }
         CHECK(peak <= 1);
-        service.setWorkerLimit(8);
+        service.setWorkerLimit(availableAnalysisWorkers());
         REQUIRE(service.waitUntilFinished(60000));
         CHECK(service.progress().failed == 0);
         CHECK(service.progress().processed == 32);
     };
     IndexingService index(repo);
-    index.setWorkerLimit(8);
+    index.setWorkerLimit(1);
     REQUIRE(index.start({folder.getFullPathName()}));
     exercise(index);
     REQUIRE(repo.count() == 32);
-    SmartAnalysisService smart(repo, 8);
+    SmartAnalysisService smart(repo, 1);
     REQUIRE(smart.startFolder(folder.getFullPathName()));
     exercise(smart);
     CHECK(repo.count() == 32);
@@ -893,4 +894,136 @@ TEST_CASE("Measure first searchable row and scan throughput", "[.][scan-bench]")
     REQUIRE(index.waitUntilFinished(30000));
     REQUIRE(index.progress().skipped == 1024);
     std::printf("1024 WAV ms: first %.1f, full %.1f, unchanged %.1f\n", first, full, now() - start);
+}
+
+namespace {
+juce::File taggedWave(TestDirectory& t, const juce::String& code)
+{
+    auto file = t.wave("audio/neutral.wav");
+    const auto xml = "<BWFXML><USER><CATID>" + code + "</CATID></USER></BWFXML>";
+    auto out = file.createOutputStream();
+    // Some editors leave an unrelated ID3 chunk before iXML.
+    out->write("ID3 ", 4);
+    out->writeInt(10);
+    out->write("ID3\4\0\0\0\0\0\0", 10);
+    out->write("iXML", 4);
+    out->writeInt((int) xml.getNumBytesAsUTF8());
+    out->write(xml.toRawUTF8(), xml.getNumBytesAsUTF8());
+    if (xml.getNumBytesAsUTF8() % 2) out->writeByte(0);
+    const auto end = out->getPosition();
+    out->setPosition(4);
+    out->writeInt((int) end - 8);
+    return file;
+}
+}
+TEST_CASE("A rescan reads embedded UCS without a file-name prefix", "[indexing][ucs][embedded-ucs]")
+{
+    TestDirectory t;
+    auto file = t.wave("audio/neutral.wav");
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    IndexingService index(repo);
+    const auto scan = [&](bool force = false)
+    {
+        REQUIRE(index.start({ file.getParentDirectory().getFullPathName() }, force));
+        REQUIRE(index.waitUntilFinished(10000));
+        REQUIRE(index.progress().failed == 0);
+    };
+    scan();
+    auto row = repo.findByPath(file.getFullPathName());
+    REQUIRE(row);
+    const auto id = row->id;
+    REQUIRE(repo.ucsCategory(id).isEmpty());
+    taggedWave(t, "FEETHmn");
+    scan();
+    REQUIRE(repo.ucsCategory(id) == "FEETHmn");
+    taggedWave(t, "WATRBubl");
+    scan();
+    REQUIRE(repo.ucsCategory(id) == "WATRBubl");
+    REQUIRE(repo.setUcsCategory({ id }, "FOLYFeet", SampleRepository::UcsSource::manual).changed == 1);
+    scan(true);
+    REQUIRE(repo.ucsCategory(id) == "FOLYFeet");
+    REQUIRE(repo.setUcsCategory({ id }, {}, SampleRepository::UcsSource::manualClear).changed == 1);
+    scan(true);
+    REQUIRE(repo.ucsCategory(id).isEmpty());
+}
+
+TEST_CASE("Legacy rows import embedded UCS once without reanalysis", "[indexing][ucs][embedded-ucs]")
+{
+    TestDirectory t;
+    auto file = taggedWave(t, "FEETHmn");
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    SampleRecord row;
+    row.filePath = file.getFullPathName();
+    row.fileName = file.getFileName();
+    row.fileSize = file.getSize();
+    row.dateModified = file.getLastModificationTime().toMilliseconds();
+    row.version = basicFeaturesVersion;
+    row.fileHash = "original";
+    const auto id = repo.upsert(row);
+    REQUIRE(repo.setUcsCategory({id}, "WATRBubl", SampleRepository::UcsSource::fileName).changed == 1);
+    IndexingService index(repo);
+    const auto scan = [&]
+    {
+        REQUIRE(index.start({file.getParentDirectory().getFullPathName()}));
+        REQUIRE(index.waitUntilFinished(10000));
+    };
+    scan();
+    REQUIRE(index.progress().skipped == 1);
+    REQUIRE(repo.indexStamps({row.filePath}).front()->ucsChecked);
+    REQUIRE(repo.findByPath(row.filePath)->fileHash == "original");
+    REQUIRE(repo.ucsSource(id) == (int) SampleRepository::UcsSource::embedded);
+    REQUIRE(repo.ucsCategory(id) == "FEETHmn");
+    REQUIRE(repo.setUcsCategory({id}, "WATRBubl", SampleRepository::UcsSource::fileName).changed == 0);
+    scan();
+    REQUIRE(index.progress().skipped == 1);
+    t.wave("audio/neutral.wav");
+    scan();
+    REQUIRE(repo.ucsCategory(id).isEmpty());
+}
+
+TEST_CASE("Embedded metadata needs an explicit known CatID", "[ucs][embedded-ucs]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("FEETHmn_example.mp3");
+    // ID3v2.4, one UTF-8 TXXX frame.
+    constexpr char tag[] = "ID3\4\0\0\0\0\0\x19" "TXXX\0\0\0\x0f\0\0" "\3CatID\0WATRBubl";
+    REQUIRE(file.replaceWithData(tag, sizeof(tag) - 1));
+    REQUIRE(ucs::readEmbedded(file).value_or("") == "WATRBubl");
+    REQUIRE(file.replaceWithData(tag, sizeof(tag) - 3));
+    REQUIRE_FALSE(ucs::readEmbedded(file).has_value());
+    REQUIRE_FALSE(ucs::readEmbedded(taggedWave(t, "UNKNOWN")).has_value());
+
+    const auto flac = t.dir.getChildFile("neutral.flac");
+    constexpr char block[] = "fLaC\x84\0\0\x19" "\0\0\0\0\1\0\0\0\x0d\0\0\0" "catid=FEETHmn";
+    REQUIRE(flac.replaceWithData(block, sizeof(block) - 1));
+    REQUIRE(ucs::readEmbedded(flac).value_or("") == "FEETHmn");
+}
+
+TEST_CASE("Duplicate probes stay bounded when nearly all rows are visible", "[indexing][scan-probe]")
+{
+    TestDirectory t;
+    Database db(t.dir.getChildFile("catalog.sqlite"));
+    SampleRepository repo(db);
+    repo.createTables();
+    auto* handle = sonicator::detail::DatabaseAccess::handle(db);
+    REQUIRE(sqlite3_exec(handle,
+        "INSERT INTO samples(path,name,hash,format,error,size,modified,analyzed,duration,rate,bits,"
+        "channels,version,peak,rms,centroid,rolloff,flatness,missing,search_key,is_link)"
+        " WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)"
+        " SELECT 'path'||i,'sample','other'||i,'wav','',0,0,0,0,0,0,0,1,0,0,0,0,0,0,'',0 FROM n",
+        nullptr, nullptr, nullptr) == SQLITE_OK);
+    SampleRecord row;
+    row.filePath = t.dir.getChildFile("unique.wav").getFullPathName();
+    row.fileName = "unique.wav";
+    row.fileHash = "unique";
+    int thousands = 0;
+    sqlite3_progress_handler(handle, 1000, [](void* n) { ++*static_cast<int*>(n); return 0; }, &thousands);
+    const auto duplicates = repo.writeAnalysisBatch({row});
+    sqlite3_progress_handler(handle, 0, nullptr, nullptr);
+    REQUIRE(duplicates == 0);
+    CHECK(thousands < 20);
 }

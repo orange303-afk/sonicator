@@ -10,6 +10,32 @@ chip and the row commands and drops the active category filter, so the table can
 a control that is no longer visible. **Assigned categories stay in the catalog** and come back when
 the module is switched on again; nothing in the audio, the file names or the tags changes.
 
+## Embedded metadata
+
+Indexing reads CatID from WAV iXML (BWFXML / USER), AIFF, MP3 and ADTS AAC
+ID3v2.3/2.4 (TXXX), M4A iTunes freeform tags (com.apple.iTunes / CATID),
+and FLAC and Ogg Vorbis comments.
+The value must match the bundled vocabulary. This runs even if the module is hidden.
+A regular rescan checks previously indexed, unchanged audio once without recomputing
+features or hashes. New-only scans skip existing rows. Changed files and forced scans
+read metadata again. Removing a tag clears a category previously supplied by that tag.
+The scanner never writes the audio file.
+
+## Editing embedded UCS fields
+
+In the standalone browser, enable Sound Design and select one or more files.
+Choose a category in the row menu to change the catalog. Then use **Category → Write
+UCS tags to files...** to write each selection's CatID, category, subcategory and
+CATEGORYFULL. Rows without a valid category are skipped. **Remove UCS tags from
+files...** clears the embedded fields. Manual catalog overrides remain in force.
+
+Both commands require confirmation. SONICATOR compares the staged file's decoded
+samples with the original and keeps a verified backup under Sonicator Backups
+on drive D when available on Windows, otherwise in Documents. Each backup folder
+uses the catalog row ID and original filename. Links, protected exports, container
+members, unreadable tags and unsupported layouts are skipped. WAV editing uses
+RIFF iXML. The other formats have a 256 MiB editing limit.
+
 ## What it adds
 
 | Surface | Behaviour |
@@ -26,11 +52,12 @@ The vocabulary is embedded (`resources/ucs/ucs_v8.2.1.tsv`, generated into
 
 ## Storage and precedence
 
-Two additive columns on `samples`, created by `SampleRepository::createTables()`:
+Three additive columns on `samples`, created by `SampleRepository::createTables()`:
 
 - `ucs_category` — the CatID (`FEETHmn`), empty when none;
 - `ucs_source` — who wrote it: `0` none, `1` a person, `2` a UCS file name, `3` a deliberate
-  **manual clear**, `4` the automatic inference.
+  **manual clear**, `4` automatic inference, 5 embedded CatID
+- ucs_checked records the first metadata check for an existing row.
 
 The catalog schema version is **not raised**: the shared SELECT list does not read these columns, so
 an older build and the DAW plug-in keep opening the same catalog, exactly as with `is_link`.
@@ -38,6 +65,7 @@ an older build and the DAW plug-in keep opening the same catalog, exactly as wit
 Precedence is the point of `ucs_source`:
 
 - a person's assignment and a deliberate clear outrank anything automatic, now and after a rescan;
+- an embedded CatID outranks a file name and automatic inference
 - a UCS file name outranks an inference, which can only fill an empty row or sharpen an earlier
   inference;
 - clearing with Clear category records `manualClear`, so a later import or inference does not
@@ -78,18 +106,22 @@ pass writes a category for a file even without a code, from three kinds of evide
   when it is confident.
 
 Text inference is cheap and runs with the metadata pass; the sound is read from the buffer the pass
-already decodes, so it costs one feature extraction and no extra file read. Nothing is written while
+already decodes, so it costs one feature extraction and no extra file read. Automatic inference is disabled while
 the module is off.
 
-A file with a non-musical category is **typed FX**: a door slam keeps its category and stops
-looking like a Lead or a Pad. The automatic musical guesses (name, adaptive classifier, acoustic
-rules) are removed and an `FX` Type from the category takes their place; container metadata (a WAV
-`smpl` type, an RX2 category) still wins through the resolver's priority, and a person's override is
-applied afterwards. A MUSICAL category leaves the instrument Type alone.
+### Field applicability
 
-A FOLEY category is also part of the foley class for field applicability: the analysis publishes no
-musical key and no BPM for it, and the library shows `n/a` in both columns. A person can still enter
-a value by hand. A one-shot has no automatic BPM either, whatever its type.
+The stored CatID decides which automatic fields apply, even when the Sound Design controls
+are hidden. A known UCS category outside **MUSICAL** gives the file Type **FX**, shows
+**n/a** for BPM and Key and leaves Genre empty. This also applies to loop-shaped effects
+and to musical fields supplied by container metadata. Structure, pitch and root note keep
+their existing rules. Explicit edits and deliberate clears take precedence.
+
+MUSICAL entries such as MUSCLoop and MUSCSynth retain the normal analysis rules.
+Missing and unrecognized CatIDs impose no extra restrictions. The resolver keeps original
+candidates so changing a category can restore available musical values. An existing catalog
+refreshes affected results and search fields once on first open, without decoding audio.
+The migration marker is ucs_effect_fields_v1.
 
 **AutoTag follows the category.** With the module on, a file whose UCS category is non-musical gets
 that category's tag — `Weapons`, `Footsteps`, `Robots`, `Designed` — instead of an instrument tag the

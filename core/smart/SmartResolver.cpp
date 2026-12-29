@@ -121,6 +121,8 @@ void resolveText(const std::vector<SmartCandidate>& all,
 {
     const auto list = select(all, field, [](const SmartCandidate& c)
     {
+        // Old catalogs stored a synthetic FX candidate. The current category decides now.
+        if (c.field == SmartField::Type && c.source == "ucs") return false;
         return c.status == CandidateStatus::Valid && c.textValue.isNotEmpty();
     });
     if (list.empty())
@@ -550,14 +552,26 @@ SmartResult resolveSmart(const std::vector<SmartCandidate>& candidates,
                          const SmartOverrideMap& overrides, const juce::String& ucsCategory)
 {
     SmartResult out;
-    resolveText(candidates, SmartField::Type, out.type, out.typeState, out.typeSource, out.explanation, "type");
+    const bool effect = isSoundDesignCategory(ucsCategory);
+    if (effect)
+    {
+        out.type = "FX";
+        out.typeState = SmartState::Resolved;
+        out.typeSource = "ucs";
+        out.genreState = SmartState::NotApplicable;
+    }
+    else
+        resolveText(candidates, SmartField::Type, out.type, out.typeState, out.typeSource, out.explanation, "type");
     resolveText(candidates, SmartField::Structure, out.structure, out.structureState,
                 out.structureSource, out.explanation, "structure");
-    resolveBpm(candidates, out);
-    resolveKey(candidates, out);
+    if (!effect)
+    {
+        resolveBpm(candidates, out);
+        resolveKey(candidates, out);
+        resolveGenre(candidates, out);
+    }
     resolvePitch(candidates, out);
     resolveRoot(candidates, out);
-    resolveGenre(candidates, out);
     applyOverride(overrides, SmartField::Type, out);
     applyOverride(overrides, SmartField::Structure, out);
     applyOverride(overrides, SmartField::Bpm, out);

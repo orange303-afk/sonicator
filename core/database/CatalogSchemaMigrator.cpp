@@ -1,4 +1,5 @@
 #include "CatalogSchemaMigrator.h"
+#include "core/smart/SampleClass.h"
 #include "CatalogCompatibility.h"
 #include "CatalogDbInternal.h"
 #include "SqliteHelpers.h"
@@ -229,6 +230,7 @@ void CatalogSchemaMigrator::createTables()
         detail::ensureColumn(handle, "samples", "disc_path", "TEXT NOT NULL DEFAULT ''");
         detail::ensureColumn(handle, "samples", "is_link", "INTEGER NOT NULL DEFAULT 0");
         detail::ensureColumn(handle, "samples", "ucs_category", "TEXT NOT NULL DEFAULT ''");
+        detail::ensureColumn(handle, "samples", "ucs_checked", "INTEGER NOT NULL DEFAULT 0");
         detail::ensureColumn(handle, "samples", "ucs_source", "INTEGER NOT NULL DEFAULT 0");
         detail::exec(handle,
             "CREATE INDEX IF NOT EXISTS samples_ucs ON samples((ucs_category=''),"
@@ -421,6 +423,19 @@ void CatalogSchemaMigrator::createTables()
                  + juce::String(detail::tagHistorySchemaVersion) + ";").toRawUTF8());
         }
         detail::clearInapplicableFieldValues(handle);
+        // Reuse stored evidence once so category edits, filters and existing catalogs
+        // all follow the same rules without re-reading audio or changing overrides.
+        if (!detail::hasMetaFlagLocked(handle, "ucs_effect_fields_v1"))
+        {
+            std::vector<int64_t> effects;
+            {
+                detail::Statement rows(handle, "SELECT id,ucs_category FROM samples WHERE ucs_category<>''");
+                while (rows.step())
+                    if (isSoundDesignCategory(rows.text(1))) effects.push_back(rows.integer(0));
+            }
+            for (auto id : effects) detail::refreshCategoryEffectiveValues(handle, id);
+            detail::setMetaFlagLocked(handle, "ucs_effect_fields_v1", 1);
+        }
         detail::normaliseCatalogPaths(handle);
         detail::exec(handle,
             "CREATE VIRTUAL TABLE IF NOT EXISTS samples_fts USING fts5("

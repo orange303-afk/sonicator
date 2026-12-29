@@ -23,6 +23,8 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
+      - name: Install both Rust targets for universal audio decoding
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -419,6 +421,10 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev \
             libxrender-dev libxi-dev libfreetype6-dev libfontconfig1-dev \
             libgl1-mesa-dev libglu1-mesa-dev libegl-dev xvfb
+      - name: Install Rust for the audio reader
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.90.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
       - name: Cache fetched dependencies
         uses: actions/cache@v4

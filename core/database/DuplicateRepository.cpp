@@ -83,7 +83,7 @@ void DuplicateRepository::updateDuplicateRepresentativesLocked(sqlite3* handle,
     if (affectedHashes.empty()) return;
 
     detail::Statement select(handle,
-        "SELECT id,path,starred,missing,error FROM samples WHERE hash=? AND ignored=0"
+        "SELECT id,path,starred,missing,error FROM samples INDEXED BY samples_hash WHERE hash=? AND ignored=0"
         " AND id NOT IN (SELECT sample_id FROM stereo_pairs WHERE is_representative=0)");
     detail::Statement insert(handle,
         "INSERT OR REPLACE INTO duplicates(sample_id,representative_id,group_hash,group_size,is_representative)"

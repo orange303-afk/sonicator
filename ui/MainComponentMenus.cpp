@@ -1,3 +1,4 @@
+#include "core/ucs/EditUcs.h"
 #include "MainComponentInternal.h"
 
 namespace sonicator {
@@ -1270,6 +1271,11 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
         }
         juce::PopupMenu categoryMenu;
         categoryMenu.addItem(58190, "Clear category", anyCategory);
+        if (!embeddedUi)
+        {
+            categoryMenu.addItem(58192, "Write UCS tags to files...", anyCategory);
+            categoryMenu.addItem(58193, "Remove UCS tags from files...");
+        }
         categoryMenu.addSeparator();
         const auto categoryNames = catalog.categories();
         for (int i = 0; i < categoryNames.size(); ++i)
@@ -1458,6 +1464,76 @@ void MainComponent::showSampleContextMenu(const std::vector<SampleRecord>& selec
                 if (result == 25003)
                 {
                     safe->clearBpmForRows(ids);
+                    return;
+                }
+                if ((result == 58192 || result == 58193) && !safe->embeddedUi)
+                {
+                    if (safe->diskDeletionBlocked() || safe->readRepo == nullptr)
+                    {
+                        safe->status.setText("Finish scanning or processing files first", juce::dontSendNotification);
+                        return;
+                    }
+                    const bool remove = result == 58193;
+                    struct Edit { juce::File file; juce::String stamp, code; int64_t id; };
+                    std::vector<Edit> edits;
+                    const auto assigned = safe->readRepo->ucsCategories(ids);
+                    for (const auto& row : safe->diskDeletionCandidates(files, &stamps))
+                    {
+                        juce::File f(row.filePath);
+                        if (!f.hasFileExtension("wav;aif;aiff;flac;ogg;mp3;m4a;aac")) continue;
+                        const auto it = assigned.find(row.id);
+                        if (!remove && (it == assigned.end() || !ucs::Catalog::get().contains(it->second))) continue;
+                        edits.push_back({ f, stamps.at(row.filePath), remove ? juce::String() : it->second, row.id });
+                    }
+                    if (edits.empty())
+                    {
+                        safe->status.setText("No eligible files for UCS editing", juce::dontSendNotification);
+                        return;
+                    }
+                    auto root = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+                   #if JUCE_WINDOWS
+                    if (juce::File("D:\\").isDirectory()) root = juce::File("D:\\");
+                   #endif
+                    const auto folder = root.getChildFile("Sonicator Backups").getChildFile(
+                        "UCS-edits-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")
+                        + "-" + juce::Uuid().toString().substring(0, 8));
+                    const juce::String title = remove ? "Remove embedded UCS tags" : "Write UCS tags to files";
+                    auto message = juce::String(remove ? "Remove embedded UCS fields from " : "Write each catalog category into ")
+                        + juce::String((int)edits.size()) + " of " + juce::String((int)files.size())
+                        + " selected file(s)? Manual catalog choices stay in place.\n\nOriginals will be backed up in\n"
+                        + folder.getFullPathName();
+                    dialogs::showAlert(*safe, title, message, { { remove ? "Remove" : "Write", 1 }, { "Cancel", 0 } },
+                        [safe, edits, folder, title](int choice)
+                        {
+                            if (choice != 1 || !safe || safe->diskDeletionBlocked()) return;
+                            safe->status.setText("Verifying UCS edits...", juce::dontSendNotification);
+                            safe->cacheMaintenance.addJob([safe, edits, folder, title]
+                            {
+                                std::vector<Edit> done;
+                                juce::StringArray errors;
+                                for (const auto& edit : edits)
+                                {
+                                    const auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob();
+                                    if (job && job->shouldExit()) break;
+                                    const auto backup = folder.getChildFile(juce::String((juce::int64)edit.id))
+                                                              .getChildFile(edit.file.getFileName());
+                                    auto outcome = ucs::editEmbedded(edit.file, edit.stamp, edit.code, backup);
+                                    if (outcome.wasOk()) done.push_back(edit);
+                                    else errors.add(edit.file.getFullPathName() + "  " + outcome.getErrorMessage());
+                                }
+                                juce::MessageManager::callAsync([safe, done, errors, folder, title]
+                                {
+                                    if (!safe) return;
+                                    for (const auto& edit : done)
+                                        safe->enqueueCatalogSync(edit.file, edit.id, false);
+                                    auto report = juce::String((int)done.size()) + " updated, " + juce::String(errors.size())
+                                        + " skipped.\n" + folder.getFullPathName();
+                                    if (!errors.isEmpty()) report += "\n\n" + errors.joinIntoString("\n", 0, 4);
+                                    dialogs::showAlert(*safe, title, report, { { "OK", 1 } }, [](int) {},
+                                        juce::MessageBoxIconType::InfoIcon);
+                                });
+                            });
+                        }, juce::MessageBoxIconType::WarningIcon);
                     return;
                 }
                 if (result == 58191)

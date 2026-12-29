@@ -517,8 +517,21 @@ std::map<int64_t, SmartDisplay> SmartMetadataRepository::smartDisplays(
     for (auto& [id, d] : out)
     {
         const auto found = categories.find(id);
-        const auto kind = classifySample(
-            d.structure, d.type, found != categories.end() ? found->second : juce::String());
+        const auto category = found != categories.end() ? found->second : juce::String();
+        if (isSoundDesignCategory(category))
+        {
+            if (d.typeOverride == OverrideState::None)
+            {
+                d.type = "FX";
+                d.typeState = SmartState::Resolved;
+            }
+            if (d.genreOverride == OverrideState::None)
+            {
+                d.genre.clear();
+                d.genreState = SmartState::NotApplicable;
+            }
+        }
+        const auto kind = classifySample(d.structure, d.type, category);
         if (d.bpmOverride == OverrideState::None && ! automaticBpmApplies(kind))
         {
             d.bpm = 0.0;

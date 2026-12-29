@@ -27,6 +27,10 @@ cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="ignore")
 onnx_sources = [] if "SONICATOR_ENABLE_ONNX:BOOL=OFF" in cache else sorted(build.glob("onnxruntime-*-src"))
 if onnx_sources:
     sources["onnxruntime"] = onnx_sources[-1]
+rust = build / "rust-vendor"
+subprocess.run(["cargo", "vendor", "--locked", "--manifest-path", str(repo / "core/media/Cargo.toml"),
+                str(rust)], check=True, stdout=subprocess.DEVNULL)
+sources["rust"] = rust
 sources["lame"] = build / "lame-src"
 zlib = build / "_deps/zlib-src"
 if zlib.is_dir():
@@ -51,17 +55,17 @@ instructions = f"""# SONICATOR {version} source and relinking materials
 Source commit: {commit}
 
 `source/` contains the matching project. `dependencies/` contains pinned JUCE,
-libxmp, LAME, libsamplerate, Rubber Band and WavPack sources{", and ONNX's MIT runtime package" if "onnxruntime" in sources else ""}.
+Rust crate sources, libxmp, LAME, libsamplerate, Rubber Band and WavPack sources{", and ONNX's MIT runtime package" if "onnxruntime" in sources else ""}.
 Licences are preserved inside each dependency. No sample library is included.
 
 To rebuild/relink against modified LGPL libraries, edit dependencies/libxmp or
-dependencies/lame as desired, then use CMake >=3.22, C++20 and the normal platform
+dependencies/lame as desired, then use CMake >=3.22, C++20, Rust 1.90 with Cargo and the normal platform
 SDK (Xcode Command Line Tools on macOS or Visual Studio 2022 C++ x64 on Windows).
 Copy dependencies/lame to <build>/lame-src before configure. Pass these CMake flags
 alongside -DSONICATOR_BUILD_PLUGIN=ON -DBUILD_TESTING=OFF and Release configuration:
 
 """ + "\n".join(f"-DFETCHCONTENT_SOURCE_DIR_{name.upper()}=<absolute-path>/dependencies/{name}"
-                   for name in sources if name not in ("lame", "onnxruntime")) + """
+                   for name in sources if name not in ("lame", "onnxruntime", "rust")) + """
 
 Build targets Sonicator and SonicatorPlugin_VST3; on macOS also SonicatorPlugin_AU.
 For macOS pass -DCMAKE_OSX_ARCHITECTURES with the architecture set of this package

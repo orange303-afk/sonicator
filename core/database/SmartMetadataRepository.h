@@ -48,7 +48,7 @@ struct SmartPublicationOutcome
 class SmartMetadataRepository
 {
 public:
-    enum class UcsSource { none = 0, manual = 1, fileName = 2, manualClear = 3, inferred = 4 };
+    enum class UcsSource { none = 0, manual = 1, fileName = 2, manualClear = 3, inferred = 4, embedded = 5 };
     struct UcsWriteOutcome { int changed = 0, skipped = 0; bool cancelled = false; };
     struct UcsPair { int64_t sampleId = 0; juce::String catId; };
 

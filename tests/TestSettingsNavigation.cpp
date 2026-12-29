@@ -314,6 +314,13 @@ TEST_CASE("Analysis presets display the effective count and remember Custom", "[
     mode->setSelectedId(3, juce::sendNotificationSync);
     CHECK(changed.analysisWorkers() == 4);
     CHECK(threads->getSelectedId() == 4);
+    mode->setSelectedId((int) AppSettings::Load::Unlimited, juce::sendNotificationSync);
+    REQUIRE(mode->getText() == "Unlimited");
+    CHECK(changed.analysisWorkers() == availableAnalysisWorkers());
+    CHECK_FALSE(threads->isEnabled());
+    CHECK(threads->getText() == juce::String(availableAnalysisWorkers())
+                              + (availableAnalysisWorkers() == 1 ? " thread" : " threads"));
+    CHECK(threads->getNumItems() == 8);
     mode->setSelectedId(4, juce::sendNotificationSync);
     CHECK(threads->getSelectedId() == 8);
     panel.setPluginMode(true);

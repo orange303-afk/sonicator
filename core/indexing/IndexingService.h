@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/AnalysisWorkers.h"
 #include "core/jobs/ScanIssues.h"
 #include "core/jobs/ProgressClock.h"
 #include "core/database/SampleRepository.h"
@@ -43,7 +44,7 @@ public:
     ~IndexingService();
     void setWorkerLimit(int n)
     {
-        { std::lock_guard lock(pauseMutex); workerLimit = juce::jlimit(1, 8, n); }
+        { std::lock_guard lock(pauseMutex); workerLimit = analysisWorkerLimit(n); }
         pauseCondition.notify_all();
     }
     void prioritizeFolder(const juce::String& folder)

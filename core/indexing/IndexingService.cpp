@@ -1,3 +1,4 @@
+#include "core/ucs/EmbeddedUcs.h"
 #include "IndexingService.h"
 #include "core/dsp/AnalysisHandoff.h"
 #include "core/jobs/AnalysisPermit.h"
@@ -115,7 +116,7 @@ IndexingProgress IndexingService::progress() const
     std::lock_guard lock(stateMutex);
     auto snapshot = state;
     snapshot.activeWorkers = activeWorkers.load();
-    snapshot.workers = juce::jlimit(1, workerLimit.load(), (int)std::thread::hardware_concurrency());
+    snapshot.workers = analysisWorkerLimit(workerLimit.load());
     return snapshot;
 }
 std::vector<int64_t> findMissingIds(const std::vector<PathEntry>& rows,
@@ -148,8 +149,8 @@ bool IndexingService::checkpoint()
 }
 void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, std::set<juce::String>* affected)
 {
-    const int workerCount = juce::jlimit(1, (int)std::min<size_t>(8, pending.size()),
-        (int) juce::jmax(1u, std::thread::hardware_concurrency()));
+    const int capacity = (int)std::min(pending.size(), (size_t)availableAnalysisWorkers());
+    if (capacity == 0) return;
 
     std::deque<AnalysisOutcome> completed;
     // Keep file storage stable while workers hold references. Three of every
@@ -188,14 +189,13 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
         }
         return nextIndex++;
     };
-    // Reserve every slot before launching so early exits cannot signal premature completion.
-    std::atomic<int> runningWorkers { workerCount };
+    std::atomic<int> runningWorkers { 0 };
     // Set when the writer cannot continue (a catalog write threw). Unlike Cancel it drops every
     // unqueued result but must still release the workers: they are joined before the rethrow.
     std::atomic<bool> abort { false };
     bool allWorkersDone = false; // guarded by pipelineMutex
     // Bounded, so a fast analyzer cannot pile thousands of records up in memory.
-    const size_t maxPending = (size_t) workerCount * 2 + 1;
+    const size_t maxPending = (size_t) capacity * 2 + 1;
     const auto stopRequested = [this, &abort] { return cancelled.load() || abort.load(); };
 
     struct WorkerDone
@@ -273,28 +273,42 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
     };
 
     std::vector<std::unique_ptr<AnalysisWorker>> workers;
-    for (int i = 0; i < workerCount; ++i)
+    workers.reserve((size_t)capacity);
+    // Only the coordinator grows the pool. A lower live limit parks surplus
+    // workers via AnalysisPermit, so returning to Unlimited can reuse them.
+    const auto grow = [&]
     {
-        auto worker = std::make_unique<AnalysisWorker>(body);
-        if (worker->start())
+        const int requested = std::min(capacity, workerLimit.load());
+        while ((int)workers.size() < requested && !stopRequested())
         {
+            const int ordinal = (int)workers.size();
+            auto worker = std::make_unique<AnalysisWorker>([&body, ordinal]
+            {
+                prepareAnalysisWorker(ordinal);
+                body();
+            });
+            {
+                std::lock_guard lock(pipelineMutex);
+                if (allWorkersDone) break;
+                ++runningWorkers;
+            }
+            if (!worker->start())
+            {
+                std::lock_guard lock(pipelineMutex);
+                if (--runningWorkers == 0) allWorkersDone = true;
+                break;
+            }
             workers.push_back(std::move(worker));
         }
-        else
-        {
-            // A thread the OS refused to start must not leave the writer waiting forever.
-            std::lock_guard lock(pipelineMutex);
-            if (--runningWorkers == 0) allWorkersDone = true;
-            pipelineChanged.notify_one();
-        }
-    }
-
-    if (workers.empty()) throw std::runtime_error("Cannot start analysis workers");
-    // The service thread is the only writer, so SQLite sees one connection and one order.
+    };
+    // The service thread owns the pool and all catalog writes.
     try
     {
         for (;;)
         {
+            grow();
+            if (workers.empty() && !stopRequested())
+                throw std::runtime_error("Cannot start analysis workers");
             std::vector<SampleRecord> rows;
             std::vector<juce::File> sources;
             {
@@ -393,7 +407,7 @@ void IndexingService::run()
         };
         std::vector<AudioFileInfo> pending;
         // Only the current chunk and files requiring work retain File objects.
-        // On unchanged rescans no sample rows are written.
+        // After the one-time embedded tag check, unchanged rescans leave rows untouched.
         std::vector<AudioFileInfo> chunk;
         size_t checked = 0;
         auto flush = [&]
@@ -403,7 +417,7 @@ void IndexingService::run()
             paths.reserve(chunk.size());
             for (const auto& entry : chunk) paths.push_back(entry.file.getFullPathName());
             const auto stamps = repo.indexStamps(paths);
-            std::vector<SampleRecord> discovered;
+            std::vector<SampleRecord> discovered, backfill;
             int skipped = 0, added = 0, changed = 0;
             for (size_t j = 0; j < chunk.size(); ++j)
             {
@@ -430,13 +444,28 @@ void IndexingService::run()
                         && prior->size == entry.fileSize && prior->modified == entry.dateModified
                         && (prior->version == basicFeaturesVersion || prior->version == metadataOnlyVersion))))
                 {
+                    if (scanMode == ScanMode::Full && !prior->ucsChecked && prior->version == basicFeaturesVersion)
+                    {
+                        if (checkpoint()) return;
+                        const auto tag = ucs::readEmbedded(entry.file);
+                        if (tag && entry.file.getSize() == entry.fileSize
+                            && entry.file.getLastModificationTime().toMilliseconds() == entry.dateModified)
+                        {
+                            auto& row = backfill.emplace_back();
+                            row.filePath = paths[j];
+                            row.fileSize = entry.fileSize;
+                            row.dateModified = entry.dateModified;
+                            row.embeddedUcs = tag;
+                        }
+                    }
                     ++skipped;
                     continue;
                 }
                 if (!rebuild) trackChange(entry.file, prior ? prior->hash : juce::String());
                 pending.push_back(std::move(entry));
             }
-            if (!discovered.empty()) markDirty();
+            if (!discovered.empty() || !backfill.empty()) markDirty();
+            repo.backfillEmbeddedUcs(backfill);
             const auto published = repo.publishDiscovered(discovered);
             checked += chunk.size();
             chunk.clear();

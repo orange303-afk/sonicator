@@ -1,3 +1,4 @@
+#include "core/jobs/AnalysisWorkers.h"
 #include "SpectralAnalysisService.h"
 #include "OverviewParams.h"
 #include "core/audio/SonicatorFormats.h"
@@ -106,7 +107,7 @@ void SpectralAnalysisService::startLoading(FileLoader load)
 void SpectralAnalysisService::configure(int workers, const juce::File& catalog, juce::int64 limitBytes)
 {
     if (running.load()) return;
-    workerCount = juce::jlimit(1, 8, workers);
+    workerCount = analysisWorkerLimit(workers);
     catalogFile = catalog;
     limit = limitBytes;
 }
@@ -258,7 +259,7 @@ void SpectralAnalysisService::run(FileLoader load)
         workers.reserve(count);
         try
         {
-            for (int i = 0; i < count; ++i) workers.emplace_back(work);
+            for (int i = 0; i < count; ++i) workers.emplace_back([&work, i] { prepareAnalysisWorker(i); work(); });
         }
         catch (...) { fatalError = true; }
         for (auto& thread : workers) thread.join();

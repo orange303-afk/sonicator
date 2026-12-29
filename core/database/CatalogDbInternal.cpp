@@ -587,7 +587,15 @@ void refreshCategoryEffectiveValues(sqlite3* h, int64_t sampleId)
 {
     bool found = false;
     auto result = resolvedFromStored(h, sampleId, &found);
-    if (! found) return;
+    if (!found)
+    {
+        // Category-only rows must also be searchable before the first Smart pass.
+        Statement type(h, "UPDATE samples SET eff_type=NULLIF(?, '') WHERE id=?");
+        type.text(1, result.type);
+        type.integer(2, sampleId);
+        type.step();
+        return;
+    }
     result.revision += 1;
     result.analyzedAt = juce::Time::currentTimeMillis();
     writeSmartResult(h, sampleId, result);

@@ -1,4 +1,5 @@
 #pragma once
+#include "core/jobs/AnalysisWorkers.h"
 #include "core/jobs/ScanIssues.h"
 #include "core/jobs/ProgressClock.h"
 #include "core/database/SampleRepository.h"
@@ -39,10 +40,6 @@ struct SmartCollection
     std::optional<MlFeedbackRepository::SampleVector> sampleVector;
 };
 
-// Sound Design: true when a confident, non-musical category makes an automatically guessed musical
-// Type noise (a door slam classified as Lead). Explicit container metadata and a person's override
-// are never dismissed, and a MUSICAL category keeps its Type. Pure; the service and tests share it.
-bool categoryDismissesType(const ucs::Suggestion& category, const juce::String& typeSource);
 // Background metadata extraction. It never touches measured Phase 1 features and never runs on
 // the audio thread. Cancelling keeps every completed sample and the last completed generation.
 class SmartAnalysisService final : private juce::Thread
@@ -51,10 +48,10 @@ public:
     ScanIssues issues;
     bool retryFailed();
     explicit SmartAnalysisService(SampleRepository& r, int workers = 2)
-        : Thread("Smart analysis"), repo(r), workerLimit(juce::jlimit(1, 8, workers)) {}
+        : Thread("Smart analysis"), repo(r), workerLimit(analysisWorkerLimit(workers)) {}
     void setWorkerLimit(int n)
     {
-        { std::lock_guard lock(pauseMutex); workerLimit = juce::jlimit(1, 8, n); }
+        { std::lock_guard lock(pauseMutex); workerLimit = analysisWorkerLimit(n); }
         pauseCondition.notify_all();
     }
     ~SmartAnalysisService() override;

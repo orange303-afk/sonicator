@@ -1,4 +1,5 @@
 #include "FormatRegistry.h"
+#include "Mpeg4AudioFormat.h"
 #include "WavPackAudioFormat.h"
 #include "ContentSniffer.h"
 #include "core/caf/CafAudioFormat.h"
@@ -24,7 +25,7 @@ FormatRegistry::FormatRegistry()
     entries = {
         {
             "audio-pcm", FormatKind::AudioPcm,
-            { "wav", "aif", "aiff", "flac", "wv", "mp3", "ogg", "ebl", "voc", "caf", "snd", "iff", "8svx", "16sv", "svx" },
+            { "wav", "aif", "aiff", "flac", "wv", "mp3", "m4a", "aac", "ogg", "ebl", "voc", "caf", "snd", "iff", "8svx", "16sv", "svx" },
             true, false, true
         },
         {
@@ -129,6 +130,7 @@ void FormatRegistry::registerAudioFormats(juce::AudioFormatManager& manager) con
     // `.caf` through CoreAudioFormat, and the catalog must decode the same way on every platform.
     manager.registerFormat(new CafAudioFormat(), false);
     manager.registerFormat(new WavPackAudioFormat(), false);
+    manager.registerFormat(new Mpeg4AudioFormat(), false);
     manager.registerBasicFormats();
     manager.registerFormat(new EblAudioFormat(), false);
     manager.registerFormat(new VocAudioFormat(), false);

@@ -13,7 +13,6 @@
 #include "core/dsp/AnalysisAudio.h"
 #include "core/dsp/AnalysisHandoff.h"
 #include "core/dsp/FeatureExtractorV2.h"
-#include "core/ucs/UcsCatalog.h"
 #include "core/ucs/UcsModel.h"
 #include "core/smart/SampleClass.h"
 #include <algorithm>
@@ -28,7 +27,8 @@
 namespace sonicator {
 namespace {
 constexpr size_t selectedQueueLimit = 10000;
-constexpr int batchSize = 64;
+// Keep SQL parameter batches independent of the extraction pool size.
+constexpr int inputCheckBatch = 64;
 bool isAppleDouble(const juce::File& file) { return file.getFileName().startsWith("._"); }
 void append(std::vector<SmartCandidate>& destination, std::vector<SmartCandidate> source)
 {
@@ -315,16 +315,6 @@ bool SmartAnalysisService::takeQueued(int64_t& sampleId)
     queued.erase(sampleId);
     return true;
 }
-bool categoryDismissesType(const ucs::Suggestion& category, const juce::String& typeSource)
-{
-    if (category.catId.isEmpty()) return false;
-    const auto entry = ucs::Catalog::get().find(category.catId);
-    if (! entry || entry->category.equalsIgnoreCase("MUSICAL")) return false;
-    return typeSource == "user_adaptive" || typeSource == "global_adaptive"
-           || typeSource == "global_model" || typeSource == "dsp_acoustic"
-           || typeSource == "dsp" || typeSource == "ml_classifier"
-           || typeSource == "filename" || typeSource == "folder" || typeSource == "path";
-}
 SmartCollection SmartAnalysisService::collect(const SampleRecord& record, CancelCheck cancel, AnalysisHandoff* handoff)
 {
     SmartCollection out;
@@ -411,7 +401,9 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
         extraction.source = "dsp";
         extraction.extractorVersion = smartDspVersion;
         extraction.updatedAt = juce::Time::currentTimeMillis();
-        const auto metadataResolved = resolveSmart(out.candidates, {}, out.category.catId);
+        // A path suggestion can lose to an embedded or manual MUSICAL category.
+        // Keep the evidence until the catalog decides which fields apply.
+        const auto metadataResolved = resolveSmart(out.candidates);
         const auto metadataType = (metadataResolved.typeState == SmartState::Resolved
                                    && metadataResolved.typeSource.isNotEmpty()
                                    && metadataResolved.typeSource != "path")
@@ -426,7 +418,7 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
         // A Foley effect has no musical key, and a one-shot's name may carry its pack's tempo
         // rather than its own. The resolver enforces both; skipping the work here keeps the pass
         // from measuring something the result will never publish.
-        const auto metadataClass = classifySample(metadataStructure, metadataType, out.category.catId);
+        const auto metadataClass = classifySample(metadataStructure, metadataType);
         const bool needKey = ! hasValidKeyMetadata(out.candidates)
                              && ! typeIsDrum(metadataType) && ! percussivePath
                              && ! structureOneShot && automaticKeyApplies(metadataClass);
@@ -535,7 +527,7 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
             else if (rhythm.status == "ok") anyRan = true;
         }
         // Resolve the structure and type again: the rhythm candidates may have settled them.
-        const auto resolved = resolveSmart(out.candidates, {}, out.category.catId);
+        const auto resolved = resolveSmart(out.candidates);
         const auto gatingType = resolved.typeState == SmartState::Resolved
                                     ? resolved.type : juce::String();
         const auto gatingStructure = resolved.structureState == SmartState::Resolved
@@ -617,7 +609,7 @@ std::vector<SmartInput> readInputs(const juce::String& path, const SampleRecord*
 
 auto checkBatch(const SampleRepository& repo, std::span<const int64_t> ids, size_t offset, bool infer)
 {
-    return repo.smartRepo().inputChecks(ids.subspan(offset, std::min<size_t>(batchSize, ids.size() - offset)), infer);
+    return repo.smartRepo().inputChecks(ids.subspan(offset, std::min<size_t>(inputCheckBatch, ids.size() - offset)), infer);
 }
 }
 
@@ -647,12 +639,13 @@ public:
     ExtractionPool(std::mutex& m, std::condition_variable& cv) : pauseMutex(m), pauseCondition(cv) {}
     bool stoppingWhileLocked() const { return stopping; }
 
-    void start(int count)
+    void grow(int count)
     {
+        if ((int)workers.size() >= count) return;
         workers.reserve((size_t)count);
-        for (int i = 0; i < count; ++i)
+        for (int i = (int)workers.size(); i < count; ++i)
         {
-            auto worker = std::make_unique<Worker>(*this);
+            auto worker = std::make_unique<Worker>(*this, i);
             if (!worker->startThread(juce::Thread::Priority::low)) break;
             workers.push_back(std::move(worker));
         }
@@ -689,9 +682,10 @@ public:
 private:
     struct Worker final : juce::Thread
     {
-        explicit Worker(ExtractionPool& p) : Thread("Smart extraction"), pool(p) {}
+        Worker(ExtractionPool& p, int i) : Thread("Smart extraction"), pool(p), ordinal(i) {}
         void run() override
         {
+            prepareAnalysisWorker(ordinal);
             for (;;)
             {
                 Task task;
@@ -706,6 +700,7 @@ private:
             }
         }
         ExtractionPool& pool;
+        const int ordinal;
     };
 
     std::vector<std::unique_ptr<Worker>> workers;
@@ -814,39 +809,13 @@ bool SmartAnalysisService::publishSample(PendingSample& sample, const juce::Stri
         repo.markSmartError(sampleId, "extract-error", collection.error);
         return false;
     }
-    // A UCS category is evidence about the family of sound a file belongs to. With the Sound Design
-    // module on, such a file is an effect, not an instrument that resembles one: a door slam keeps
-    // its category and is typed FX. The old automatic guesses (name, adaptive, acoustic) are
-    // removed; explicit container metadata keeps its type through the resolver's priority, and a
-    // person's override is applied afterwards.
+    // Retain original candidates for edits. The repository resolves against the winning
+    // stored category after applying inference, including embedded tags and manual clears.
     const bool infer = categoryInference.load();
-    if (infer && collection.category.catId.isNotEmpty())
-    {
-        const auto entry = ucs::Catalog::get().find(collection.category.catId);
-        if (entry && ! entry->category.equalsIgnoreCase("MUSICAL"))
-        {
-            std::erase_if(collection.candidates, [&](const SmartCandidate& candidate)
-            {
-                return candidate.field == SmartField::Type
-                       && categoryDismissesType(collection.category, candidate.source);
-            });
-            SmartCandidate fx;
-            fx.field = SmartField::Type;
-            fx.source = "ucs";
-            fx.textValue = "FX";
-            fx.detail = "category " + entry->category;
-            fx.status = CandidateStatus::Valid;
-            fx.extractorId = "ucs";
-            fx.extractorVersion = smartExtractorsVersion;
-            fx.rawValue = fx.textValue;
-            fx.limitation = "sound design category " + entry->category;
-            collection.candidates.push_back(std::move(fx));
-        }
-    }
     SmartPublication publication;
     publication.sampleId = sampleId;
     publication.expectedRevision = revision;
-    publication.ucsCategory = collection.category.catId;
+    if (infer) publication.ucsCategory = collection.category.catId;
     publication.publishInference = infer;
     collection.extractions.push_back({ "sound-design", 1, infer ? "ok" : "absent", {},
                                        juce::Time::currentTimeMillis() });
@@ -915,7 +884,6 @@ void SmartAnalysisService::run()
     try
     {
         ExtractionPool pool(pauseMutex, pauseCondition);
-        bool started = false;
         const auto processBatch = [&](const std::vector<int64_t>& ids, bool resume)
         {
             std::deque<PendingSample> pending;
@@ -953,7 +921,7 @@ void SmartAnalysisService::run()
             {
                 if (checkpoint()) return;
                 const auto id = ids[j];
-                if (resume && j % batchSize == 0)
+                if (resume && j % inputCheckBatch == 0)
                     checks = checkBatch(repo, ids, j, categoryInference.load());
                 // Don't keep a finished extraction waiting through thousands of cache hits.
                 if (resume && !pending.empty())
@@ -970,11 +938,8 @@ void SmartAnalysisService::run()
                         ++state.reused;
                         continue;
                     }
-                    if (!started && ids.size() > 1)
-                    {
-                        pool.start(8);
-                        started = true;
-                    }
+                    if (ids.size() > 1)
+                        pool.grow((int)std::min(ids.size(), (size_t)workerLimit.load()));
                     pending.emplace_back(*this, id, pool);
                 }
                 catch (const std::exception& e) { failed(id, e); }
@@ -988,13 +953,18 @@ void SmartAnalysisService::run()
             }
             while (!pending.empty() && !checkpoint()) publishNext();
         };
+        const auto extractionBatch = [this]
+        {
+            // Feed large machines enough independent files without changing SQL limits.
+            return std::max<size_t>(64, (size_t)workerLimit.load() * 2);
+        };
         const auto processQueued = [&]
         {
             while (!cancelled)
             {
                 std::vector<int64_t> ids;
                 int64_t id = 0;
-                while (ids.size() < batchSize && takeQueued(id)) ids.push_back(id);
+                while (ids.size() < extractionBatch() && takeQueued(id)) ids.push_back(id);
                 if (ids.empty()) break;
                 processBatch(ids, false);
             }
@@ -1022,7 +992,7 @@ void SmartAnalysisService::run()
                     continue;
                 }
                 ids.push_back(row->id);
-                if (ids.size() == batchSize) { processBatch(ids, false); ids.clear(); }
+                if (ids.size() >= extractionBatch()) { processBatch(ids, false); ids.clear(); }
             }
             if (!cancelled && !ids.empty()) processBatch(ids, false);
         }
@@ -1050,7 +1020,7 @@ void SmartAnalysisService::run()
                                                         : "Finding missing and stale metadata");
                     std::deque<std::vector<int64_t>> pages;
                     int64_t lastId = 0;
-                    constexpr int pageSize = 1024;
+                    const int pageSize = std::max(1024, availableAnalysisWorkers());
                     while (!checkpoint())
                     {
                         auto ids = verify ? repo.samplesWithSmartResultAfterId(lastId, pageSize)
@@ -1060,7 +1030,7 @@ void SmartAnalysisService::run()
                         pages.push_back(std::move(ids));
                         std::lock_guard lock(stateMutex);
                         (verify ? state.verificationTotal : state.total) += (int) pages.back().size();
-                        if (pages.back().size() < pageSize) break;
+                        if (pages.back().size() < (size_t)pageSize) break;
                     }
                     std::lock_guard lock(stateMutex);
                     state.clock.nextPhase();
@@ -1073,11 +1043,12 @@ void SmartAnalysisService::run()
                 while (!pending.empty() && !checkpoint())
                 {
                     const auto& page = pending.front();
-                    for (size_t i = 0; i < page.size() && !checkpoint(); i += batchSize)
+                    for (size_t i = 0; i < page.size() && !checkpoint();)
                     {
                         processQueued();
-                        const auto end = std::min(page.size(), i + batchSize);
+                        const auto end = std::min(page.size(), i + extractionBatch());
                         processBatch(std::vector<int64_t>(page.begin() + i, page.begin() + end), false);
+                        i = end;
                     }
                     pending.pop_front();
                 }
@@ -1095,7 +1066,7 @@ void SmartAnalysisService::run()
                     for (size_t j = 0; j < ids.size(); ++j)
                     {
                         if (cancelled || checkpoint()) break;
-                        if (j % batchSize == 0)
+                        if (j % inputCheckBatch == 0)
                             checks = checkBatch(repo, ids, j, categoryInference.load());
                         const auto id = ids[j];
                         try

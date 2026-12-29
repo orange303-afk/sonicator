@@ -57,6 +57,15 @@ Catalog portability: when a catalog's stored roots do not exist on this computer
 
 Large-file indexing measures every frame in 2,048-frame windows. Silent channel windows contribute zero energy, so the FFT can be skipped without shortening the RMS denominator. Only the non-negative frequency bins are needed. On Windows, WAV files of at least 1 MiB can feed a Windows CNG SHA-256 stream during decoding. The stream hashes a contiguous prefix and ignores overlaps and out-of-order probes. It reads any remaining bytes, including trailing metadata, before finalization. Failed reads, seeks and size checks invalidate the operation. Other formats still use a separate hash pass. Standalone file hashing on Windows uses CNG from 64 KiB when available, with JUCE as the portable fallback.
 
+Analysis load is a per-job limit. Unlimited (settings ID 5) recomputes the logical CPU count
+for each launch. Windows queries active processors across groups and checks process affinity
+on single-group machines. Older Windows versions distribute analysis threads across groups.
+Linux uses the process affinity mask. Other platforms use hardware concurrency, with a
+minimum of one. Indexing and Smart extraction grow their pools as work arrives and park
+surplus workers on a lower limit. Spectral jobs take their budget at startup. The Smart
+extraction queue scales independently of the 64-row SQL verification batch. Catalog writes
+remain serialized. Memory use grows with the number of active decoders.
+
 Smart analysis decodes its own prefix in 16,384-frame blocks with pause and cancellation checks. Its PCM limit is 64 MiB per worker, with a shorter time limit of 15, 30 or 60 seconds depending on the analysis requested. This limit excludes decoder internals, feature extraction and other jobs. The optional Release tests `[big-bench]`, `[.large-file]` and `[rf64-scale]` cover ten minutes of stereo PCM, a 1.2 GB file with a final impulse and RF64 beyond 4 GiB. Allow at least 5 GiB of temporary disk space for the RF64 fixture.
 
 Discovery uses the existing version column. A pending row (-2) has no content hash or measurements. Name search, direct preview and favorites work immediately. Hide empty keeps an unknown peak visible. Similarity and the automatic Smart worklist skip pending rows. Full and new-only rescans finish them even if their timestamps match. Cancellation leaves the last committed chunk intact. Older full scans see an unfamiliar version and reanalyze. The existing metadata-only version (-1) still denotes a completed container. No catalog migration is required.

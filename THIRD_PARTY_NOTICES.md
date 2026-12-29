@@ -22,6 +22,13 @@ component is present and what the project does not ship.
 | LAME | 3.100 | Pinned archive, encoder sources compiled into a static library | LGPL-2.1-or-later | <https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz> (`COPYING` in the archive) |
 | Rubber Band Library | 3.3.0 | FetchContent archive pinned by SHA256, single-file amalgamation compiled into a static library for the plugin's offline Match renderer | GPL-2.0-or-later | <https://github.com/breakfastquay/rubberband/blob/v3.3.0/COPYING> |
 
+### MPEG-4 audio and embedded tags
+
+The static media reader uses Symphonia 0.5.5 (MPL-2.0, https://mozilla.org/MPL/2.0/),
+Lofty 0.22.4 (MIT or Apache-2.0) and id3 1.16.3 (MIT). Cargo.lock pins the
+dependencies. Source for Symphonia and the other crates is in the matching source
+archive under dependencies/rust. See Rust-media.txt for individual notices.
+
 ### Manrope and the OFL
 
 The interface font is embedded in the binary from `resources/fonts/`. The four faces are static

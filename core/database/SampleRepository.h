@@ -27,6 +27,7 @@ struct IndexStamp
     int version = 0;
     bool missing = false, failed = false;
     juce::String hash;
+    bool ucsChecked = false;
 };
 struct DiscIndexState
 {
@@ -78,6 +79,7 @@ public:
     // Insert only absent paths. Return the number of new searchable rows.
     int publishDiscovered(const std::vector<SampleRecord>&);
     // Commit a bounded group in order, counting duplicates at each insertion.
+    void backfillEmbeddedUcs(const std::vector<SampleRecord>&);
     int writeAnalysisBatch(const std::vector<SampleRecord>&);
     std::optional<SampleRecord> findByPath(const juce::String&) const;
     std::vector<SampleRecord> page(int limit = 10000, int offset = 0) const;

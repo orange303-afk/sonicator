@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 # systems). 10.15 is the last system the Intel Macs that cannot run Big Sur receive; an arm64 slice
 # is promoted to 11.0 by the toolchain because no Apple Silicon Mac runs anything older.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(Sonicator VERSION 0.10.0 LANGUAGES C CXX)
+project(Sonicator VERSION 0.11.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -231,9 +231,9 @@ if(NOT MSVC)
 endif()
 add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/diagnostics/Diagnostics.cpp
-    core/settings/ShortcutPreferences.cpp core/database/Database.cpp core/database/CatalogDbInternal.cpp core/database/CatalogSchemaMigrator.cpp core/database/CollectionRepository.cpp core/database/TagRepository.cpp core/database/DuplicateRepository.cpp core/database/SmartMetadataRepository.cpp core/database/MlFeedbackRepository.cpp core/database/CatalogPaths.cpp core/database/CatalogCompatibility.cpp core/database/PathRelocation.cpp core/database/SearchSyntax.cpp core/database/CollectionFilter.cpp core/database/SampleRepository.cpp core/database/FolderIndex.cpp core/settings/AppSettings.cpp core/jobs/JobCoordinator.cpp
+    core/settings/ShortcutPreferences.cpp core/database/Database.cpp core/database/CatalogDbInternal.cpp core/database/CatalogSchemaMigrator.cpp core/database/CollectionRepository.cpp core/database/TagRepository.cpp core/database/DuplicateRepository.cpp core/database/SmartMetadataRepository.cpp core/database/MlFeedbackRepository.cpp core/database/CatalogPaths.cpp core/database/CatalogCompatibility.cpp core/database/PathRelocation.cpp core/database/SearchSyntax.cpp core/database/CollectionFilter.cpp core/database/SampleRepository.cpp core/database/FolderIndex.cpp core/settings/AppSettings.cpp core/jobs/JobCoordinator.cpp core/jobs/AnalysisWorkers.cpp
     core/files/FileDisposal.cpp core/files/DuplicateCleanup.cpp
-    core/scanner/FileScanner.cpp core/dsp/BasicAnalyzer.cpp core/dsp/RhythmAnalyzer.cpp core/dsp/AnalysisAudio.cpp core/dsp/TonalAnalyzer.cpp core/dsp/AcousticFeatures.cpp core/dsp/FastAcousticRules.cpp core/dsp/FeatureExtractorV2.cpp core/dsp/FeatureJson.cpp core/audio/AudioEngine.cpp core/audio/MidiSampler.cpp core/audio/FormatRegistry.cpp core/audio/ContentSniffer.cpp core/audio/SonicatorFormats.cpp core/audio/PreviewReaderSource.cpp core/audio/SampleAudition.cpp core/audio/HoverAudition.cpp core/audio/ContainerValidation.cpp
+    core/scanner/FileScanner.cpp core/dsp/BasicAnalyzer.cpp core/dsp/RhythmAnalyzer.cpp core/dsp/AnalysisAudio.cpp core/dsp/TonalAnalyzer.cpp core/dsp/AcousticFeatures.cpp core/dsp/FastAcousticRules.cpp core/dsp/FeatureExtractorV2.cpp core/dsp/FeatureJson.cpp core/audio/AudioEngine.cpp core/audio/MidiSampler.cpp core/audio/FormatRegistry.cpp core/audio/Mpeg4AudioFormat.cpp core/audio/ContentSniffer.cpp core/audio/SonicatorFormats.cpp core/audio/PreviewReaderSource.cpp core/audio/SampleAudition.cpp core/audio/HoverAudition.cpp core/audio/ContainerValidation.cpp
     core/emu/EblReader.cpp core/emu/EblAudioFormat.cpp
     core/voc/VocAudioFormat.cpp
     core/iff/IffAudioFormat.cpp
@@ -294,10 +294,11 @@ add_library(SonicatorCore STATIC core/Version.cpp resources/sqlite/sqlite3.c
     core/ml/LearningModel.cpp
     core/cloud/CloudSource.cpp core/cloud/CloudLayoutBuilder.cpp core/cloud/CloudCache.cpp core/cloud/CloudBuildService.cpp
     core/match/MatchPolicy.cpp core/match/SourceMetadata.cpp core/match/MatchRenderService.cpp core/match/MatchBatchService.cpp
-    core/ucs/UcsCatalog.cpp core/ucs/UcsInference.cpp core/ucs/UcsModel.cpp core/modules/ModuleRegistry.cpp
+    core/ucs/EmbeddedUcs.cpp core/ucs/EditUcs.cpp core/ucs/UcsCatalog.cpp core/ucs/UcsInference.cpp core/ucs/UcsModel.cpp core/modules/ModuleRegistry.cpp
     core/search/SimilaritySearch.cpp core/search/LibraryVectorPass.cpp)
 set_source_files_properties(resources/sqlite/sqlite3.c PROPERTIES
     COMPILE_DEFINITIONS "SQLITE_ENABLE_FTS5;SQLITE_ENABLE_DBPAGE_VTAB")
+include(core/media/Media.cmake)
 target_include_directories(SonicatorCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} resources/sqlite)
 target_compile_definitions(SonicatorCore PUBLIC
     SONICATOR_VERSION="${PROJECT_VERSION}"

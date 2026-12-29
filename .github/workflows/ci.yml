@@ -85,6 +85,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     steps:
+      - name: Install both Rust targets for universal audio decoding
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: actions/checkout@v4
 
       - name: Toolchain versions
@@ -244,12 +246,16 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build git ca-certificates \
+            build-essential cmake ninja-build git ca-certificates curl \
             libasound2-dev libjack-jackd2-dev ladspa-sdk \
             libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev \
             libxrender-dev libxi-dev libfreetype6-dev libfontconfig1-dev \
             libgl1-mesa-dev libglu1-mesa-dev libegl-dev \
             xvfb
+      - name: Install Rust for the audio reader
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.90.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Toolchain versions
         run: |

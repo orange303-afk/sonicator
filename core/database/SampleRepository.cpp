@@ -906,6 +906,32 @@ int SampleRepository::schemaVersionOnDisk() { return migratorRepo.schemaVersionO
 int64_t SampleRepository::dataVersion() const { return migratorRepo.dataVersion(); }
 void SampleRepository::requireCompatibleSchema() { migratorRepo.requireCompatibleSchema(); }
 void SampleRepository::createTables() { migratorRepo.createTables(); }
+namespace {
+void applyEmbedded(sqlite3* handle, const SampleRecord& row)
+{
+    if (!row.embeddedUcs) return;
+    detail::Statement checked(handle,
+        "UPDATE samples SET ucs_checked=1 WHERE path=? AND size=? AND modified=? AND ucs_checked=0");
+    const auto path = nativePath(row.filePath);
+    checked.text(1, path);
+    checked.integer(2, row.fileSize);
+    checked.integer(3, row.dateModified);
+    checked.step();
+
+    // Refresh smart results only when the category or its provenance actually changed.
+    // Manual assignments and explicit clears survive every rescan.
+    detail::Statement update(handle,
+        "UPDATE samples SET ucs_category=?1, ucs_source=CASE WHEN ?1='' THEN 0 ELSE 5 END"
+        " WHERE path=?2 AND size=?3 AND modified=?4 AND"
+        " ((ucs_source=5 AND ucs_category<>?1) OR (ucs_source IN (0,2,4) AND ?1<>'')) RETURNING id");
+    update.text(1, *row.embeddedUcs);
+    update.text(2, path);
+    update.integer(3, row.fileSize);
+    update.integer(4, row.dateModified);
+    if (update.step()) detail::refreshCategoryEffectiveValues(handle, update.integer(0));
+}
+}
+
 int64_t SampleRepository::upsertLocked(const SampleRecord& r,
                                        const std::vector<IgnoredPath>* cachedIgnores)
 {
@@ -946,6 +972,7 @@ int64_t SampleRepository::upsertLocked(const SampleRecord& r,
     if (! s.step()) throw std::runtime_error("Insert did not return a sample ID");
     const auto id = s.integer(0);
     upsertSearchFtsLocked(db.handle, id, key);
+    applyEmbedded(db.handle, r);
     // Reanalysed audio makes the derived smart result stale; candidates, overrides and the last
     // completed values are kept and the next smart run rebuilds them. The row is not deleted, so
     // the UI can still show the previous value as stale instead of pretending it was never known.
@@ -1018,6 +1045,17 @@ int SampleRepository::publishDiscovered(const std::vector<SampleRecord>& rows)
         return published;
     });
 }
+void SampleRepository::backfillEmbeddedUcs(const std::vector<SampleRecord>& rows)
+{
+    if (rows.empty()) return;
+    std::lock_guard lock(db.mutex);
+    scanTransaction(db.handle, [&]
+    {
+        for (const auto& row : rows) applyEmbedded(db.handle, row);
+        return (int) rows.size();
+    });
+}
+
 int SampleRepository::writeAnalysisBatch(const std::vector<SampleRecord>& rows)
 {
     if (rows.empty()) return 0;
@@ -1027,8 +1065,9 @@ int SampleRepository::writeAnalysisBatch(const std::vector<SampleRecord>& rows)
         const auto ignored = ignoredPathsLocked();
         // Only the existence of a second matching row matters. Counting an entire
         // group for each insertion is quadratic for large sets of identical files.
+        // SQLite can otherwise scan every visible row via samples_ignored for each file.
         detail::Statement duplicate(db.handle,
-            "SELECT 1 FROM samples WHERE hash=? AND ignored=0 LIMIT 1 OFFSET 1");
+            "SELECT 1 FROM samples INDEXED BY samples_hash WHERE hash=? AND ignored=0 LIMIT 1 OFFSET 1");
         int duplicates = 0;
         for (const auto& row : rows)
         {
@@ -1072,14 +1111,14 @@ std::vector<PathEntry> SampleRepository::pathsAfterId(int64_t lastId, int limit)
 std::vector<std::optional<IndexStamp>> SampleRepository::indexStamps(const std::vector<juce::String>& paths) const
 {
     std::lock_guard lock(db.mutex);
-    detail::Statement s(db.handle, "SELECT size,modified,version,missing,error,hash FROM samples WHERE path=?");
+    detail::Statement s(db.handle, "SELECT size,modified,version,missing,error,hash,ucs_checked FROM samples WHERE path=?");
     std::vector<std::optional<IndexStamp>> out(paths.size());
     for (size_t i = 0; i < paths.size(); ++i)
     {
         s.text(1, paths[i]);
         if (s.step())
             out[i] = IndexStamp { s.integer(0), s.integer(1), (int)s.integer(2), s.integer(3) != 0,
-                                  s.text(4).isNotEmpty(), s.text(5) };
+                                  s.text(4).isNotEmpty(), s.text(5), s.integer(6) != 0 };
         s.reset();
     }
     return out;
@@ -1562,7 +1601,7 @@ std::map<int64_t, juce::String> SampleRepository::stereoPairPartners(const std::
 int SampleRepository::countHash(const juce::String& hash) const
 {
     std::lock_guard lock(db.mutex);
-    detail::Statement s(db.handle, "SELECT COUNT(*) FROM samples WHERE hash=? AND hash<>'' AND ignored=0");
+    detail::Statement s(db.handle, "SELECT COUNT(*) FROM samples INDEXED BY samples_hash WHERE hash=? AND hash<>'' AND ignored=0");
     s.text(1,hash);
     return s.step() ? (int) s.integer(0) : 0;
 }

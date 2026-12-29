@@ -105,6 +105,17 @@ assigned by hand is never replaced by an import. Switching the module off hides 
 drops the active category filter; the categories you assigned stay in the catalog and return when it
 is switched on again.
 
+A regular rescan reads embedded CatIDs. Non-musical sound effects use *FX* by default
+and show `n/a` for automatic BPM and Key. Manual choices take priority.
+
+In the standalone app, *Category → Write UCS tags to files...* writes each selected
+file's catalog category into its metadata. Files without a valid category are skipped.
+*Remove UCS tags from files...* clears embedded fields and keeps manual catalog choices.
+Both commands ask for confirmation, verify the decoded audio and save originals in
+*Sonicator Backups* on drive D when available on Windows, otherwise in Documents.
+WAV uses iXML. AIFF, MP3, FLAC, Ogg Vorbis, M4A and AAC edits are limited to 256 MiB
+per file. Links, protected exports and unsupported layouts are skipped.
+
 #section("Hotkeys")
 
 *Hotkeys* is the command browser described in chapter 24.

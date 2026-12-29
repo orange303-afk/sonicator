@@ -1,3 +1,4 @@
+#include "core/ucs/EmbeddedUcs.h"
 #include "AnalysisFft.h"
 #include "BasicAnalyzer.h"
 #include "AnalysisHandoff.h"
@@ -167,12 +168,21 @@ SampleRecord BasicAnalyzer::analyzeAndHash(const juce::File& file, CancelCheck c
     auto r = measure(file, cancel, true, handoff, prefix);
     if (r.error.isNotEmpty())
     {
+        // A decoder failure can still leave readable container metadata.
+        if (!cancel || !cancel())
+        {
+            auto tag = ucs::readEmbedded(file);
+            if (tag && tag->isNotEmpty() && file.getSize() == r.fileSize
+                && file.getLastModificationTime().toMilliseconds() == r.dateModified)
+                r.embeddedUcs = tag;
+        }
         if (handoff) handoff->discard(prefix);
         return r;
     }
     try
     {
         if (r.fileHash.isEmpty()) r.fileHash = FileScanner::computeFileHash(file,cancel);
+        r.embeddedUcs = ucs::readEmbedded(file);
         if (file.getSize() != r.fileSize || file.getLastModificationTime().toMilliseconds() != r.dateModified)
             r.error = "File changed during analysis; rescan to retry";
     }
@@ -180,6 +190,7 @@ SampleRecord BasicAnalyzer::analyzeAndHash(const juce::File& file, CancelCheck c
     if (r.error.isNotEmpty())
     {
         r.version = 0;
+        r.embeddedUcs.reset();
         r.fileHash.clear();
         if (handoff) handoff->discard(prefix);
     }

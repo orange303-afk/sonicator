@@ -280,6 +280,19 @@ TEST_CASE("Analysis load persists and rejects invalid settings", "[settings][ana
     REQUIRE(store.load().analysisWorkers() == 2);
     store.update([](AppSettings& s) { s.analysisLoad = AppSettings::Load::Custom; s.customWorkers = 7; });
     CHECK(store.load().analysisWorkers() == 7);
+    store.update([](AppSettings& s) { s.analysisLoad = AppSettings::Load::Unlimited; });
+    const auto unlimited = store.load();
+    CHECK(unlimited.analysisLoad == AppSettings::Load::Unlimited);
+    CHECK(unlimited.analysisWorkers() == availableAnalysisWorkers());
+    CHECK(unlimited.customWorkers == 7);
+    CHECK(availableAnalysisWorkers() >= 1);
+    for (int n : { 1, 4, 8, 16, 32, 64, 96, 128, 256 })
+    {
+        CAPTURE(n);
+        CHECK(analysisWorkerLimit(n, n) == n);
+        CHECK(analysisWorkerLimit(n * 2, n) == n);
+    }
+    CHECK(analysisWorkerLimit(0, 0) == 1);
     REQUIRE(store.load().autoSmartAnalysis);
     store.update([](AppSettings& s) { s.autoSmartAnalysis = false; });
     CHECK_FALSE(store.load().autoSmartAnalysis);

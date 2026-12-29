@@ -52,6 +52,9 @@ shows newly built and cached spectrograms separately.
 
 In *Settings → General → Library*, choose *Analysis load*. Eco uses one worker, Balanced
 uses two by default, Performance uses four, and Custom lets you choose one to eight.
+*Unlimited* uses one worker per available logical processor when enough files are
+queued. The count follows the computer and can exceed eight. Choose a lower load
+when recording or playing a busy DAW project.
 During indexing or Smart analysis, click *Load* beside Pause to change the limit.
 The two numbers show busy workers and the limit. Active decoders can finish their current
 step before a lower limit takes effect. Spectral analysis reads the limit at startup.

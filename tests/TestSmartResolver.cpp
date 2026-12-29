@@ -274,3 +274,43 @@ TEST_CASE("A phrase is tempo-bearing like a loop", "[smart][resolver][applicabil
     REQUIRE(result.bpmState == SmartState::Resolved);
     REQUIRE(result.keyState == SmartState::Resolved);
 }
+
+TEST_CASE("Only known non-musical CatIDs suppress automatic music fields", "[ucs][resolver][ucs-effects]")
+{
+    const std::vector<SmartCandidate> guesses {
+        candidate(SmartField::Type, "filename", "Drumloop"),
+        candidate(SmartField::Structure, "filename", "loop"),
+        candidate(SmartField::Genre, "filename", "House"),
+        candidate(SmartField::Bpm, "filename", {}, 128),
+        candidate(SmartField::Key, "filename", "D minor")
+    };
+    for (auto code : {"FEETHmn", "DSGNImpt", "FOLYFeet", "WATRBubl"})
+    {
+        const auto fx = resolveSmart(guesses, {}, code);
+        CHECK(fx.type == "FX");
+        CHECK(fx.typeSource == "ucs");
+        CHECK(fx.genre.isEmpty());
+        CHECK_FALSE(fx.hasBpm);
+        CHECK(fx.keyTonic < 0);
+        CHECK(fx.bpmState == SmartState::NotApplicable);
+        CHECK(fx.keyState == SmartState::NotApplicable);
+    }
+    for (auto code : {"MUSCLoop", "MUSCSynth", "", "UnknownCat"})
+    {
+        const auto music = resolveSmart(guesses, {}, code);
+        CHECK(music.type == "Drumloop");
+        CHECK(music.genre == "House");
+        CHECK(music.hasBpm);
+        CHECK(music.keyTonic >= 0);
+    }
+    SmartOverrideMap manual;
+    manual[SmartField::Type].textValue = "Snare";
+    manual[SmartField::Genre].textValue = "Techno";
+    manual[SmartField::Bpm].numericValue = 100;
+    manual[SmartField::Key].textValue = "D minor";
+    const auto edited = resolveSmart(guesses, manual, "FEETHmn");
+    CHECK(edited.type == "Snare");
+    CHECK(edited.genre == "Techno");
+    CHECK(edited.bpm == 100);
+    CHECK(edited.keyTonic >= 0);
+}

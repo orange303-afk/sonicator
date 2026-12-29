@@ -600,7 +600,7 @@ TEST_CASE("Parallel incremental analysis pauses publication and drains all batch
 TEST_CASE("Metadata retry leaves previously successful revisions alone", "[smart][scan-issues]")
 {
     using Load = AppSettings::Load;
-    for (auto load : { Load::Eco, Load::Balanced, Load::Performance, Load::Custom })
+    for (auto load : { Load::Eco, Load::Balanced, Load::Performance, Load::Custom, Load::Unlimited })
     {
         CAPTURE((int)load);
         TestDirectory t;

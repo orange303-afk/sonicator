@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Collect pinned dependency notices into a payload (packaging-time only)."""
+import json
+import subprocess
 import pathlib
 import shutil
 import sys
@@ -48,6 +50,21 @@ for source, name in files.items():
     destination = output / name
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
+# Keep crate notices together so that installer file lists stay stable.
+metadata = json.loads(subprocess.check_output([
+    "cargo", "metadata", "--locked", "--format-version", "1",
+    "--manifest-path", str(repo / "core/media/Cargo.toml")
+]))
+notices = ["Rust media dependencies", "MPL-2.0 terms are at https://mozilla.org/MPL/2.0/"]
+for crate in metadata["packages"]:
+    if not crate["source"]:
+        continue
+    notices.append(f"{crate['name']} {crate['version']} ({crate['license']})")
+    notices.append(", ".join(crate["authors"]))
+    for notice in sorted(pathlib.Path(crate["manifest_path"]).parent.iterdir()):
+        if notice.is_file() and notice.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
+            notices.append(notice.read_text(encoding="utf-8", errors="replace"))
+(output / "Rust-media.txt").write_text("\n\n".join(notices), encoding="utf-8")
 (output / "SOURCE.txt").write_text(
     "SONICATOR is AGPL-3.0-or-later. Source: https://github.com/orange303-afk/sonicator\n"
     "Distribute the matching SONICATOR-<version>-sources.tar.gz alongside the installer.\n"

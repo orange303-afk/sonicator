@@ -1532,7 +1532,7 @@ std::vector<SampleRecord> MainComponent::diskDeletionCandidates(const std::vecto
 
 bool MainComponent::diskDeletionBlocked() const
 {
-    return isSplitRunning() || isExtractRunning() || isBatchRunning() || isNormalizeRunning()
+    return cacheMaintenance.getNumJobs() > 0 || isSplitRunning() || isExtractRunning() || isBatchRunning() || isNormalizeRunning()
         || fullScanRunning() || (spectralAnalysis && spectralAnalysis->progress().running)
         || (vectorPass && vectorPass->isRunning())
         || cleanupCatalogWork.valid() || folderDeletionWork.valid()

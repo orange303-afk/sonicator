@@ -1049,6 +1049,9 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
         menu.addItem(1, "Eco (1)");
         menu.addItem(2, "Balanced (2)");
         menu.addItem(3, "Performance (4)");
+        menu.addItem((int) AppSettings::Load::Unlimited,
+                     "Unlimited (" + juce::String(availableAnalysisWorkers()) + ")",
+                     true, appSettings.analysisLoad == AppSettings::Load::Unlimited);
         juce::PopupMenu custom;
         for (int n = 1; n <= 8; ++n)
             custom.addItem(10 + n, juce::String(n), true,
@@ -1361,6 +1364,8 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
 }
 MainComponent::~MainComponent()
 {
+    // Let an active file replacement finish before tearing down the pool.
+    cacheMaintenance.removeAllJobs(true, -1);
     if (issuesDialog) { issuesDialog->setLookAndFeel(nullptr); issuesDialog->exitModalState(0); }
     juce::PopupMenu::dismissAllActiveMenus();
     if (persistSessionState) saveSessionState();
@@ -1672,8 +1677,9 @@ MainComponent::UcsImportPlan MainComponent::planUcsImport(const std::vector<Samp
     {
         const auto sourceIt = sources.find(record.id);
         const int source = sourceIt == sources.end() ? 0 : sourceIt->second;
-        // A person's assignment and a deliberate clear both outrank the file name, now and later.
-        if (source == (int) SampleRepository::UcsSource::manual
+        // Embedded tags and manual decisions outrank the file name.
+        if (source == (int) SampleRepository::UcsSource::embedded
+            || source == (int) SampleRepository::UcsSource::manual
             || source == (int) SampleRepository::UcsSource::manualClear)
         {
             ++plan.manualKept;
@@ -1696,7 +1702,7 @@ void MainComponent::importUcsFromNames(const std::vector<SampleRecord>& records)
     message << "The UCS CatID in a file name is read from its first field, and only when the "
             << "category table knows it.\n\n"
             << "Files whose name gives a category: " << plan.fromName << "\n"
-            << "Left alone, assigned by hand: " << plan.manualKept << "\n"
+            << "Kept manual decisions and embedded tags: " << plan.manualKept << "\n"
             << "No UCS name: " << plan.noCatId << "\n\n"
             << "Original files and their names are not changed. Repeating this is safe.";
     if (plan.pairs.empty())
@@ -3431,23 +3437,21 @@ void MainComponent::timerCallback()
     // One pass per catalog reads the filesystem creation time of rows written before the column
     // existed. It waits for the indexer, which writes its own dates, so the two never stat the
     // same files at once.
-    if (readRepo != nullptr && ! createdDateWork.valid() && ! readRepo->createdDatesComplete()
-        && (indexer == nullptr || ! indexer->progress().running) && ! folderGenreWork.valid()
-        && ! cleanupCatalogWork.valid())
+    // Check job state before taking any catalog lock on the message thread.
+    // The scan writer may hold the mutex for an entire analysis batch.
+    const bool indexIdle = !indexer || !indexer->progress().running;
+    const bool maintenanceIdle = indexIdle && (!smart || !smart->progress().running)
+        && !folderGenreWork.valid() && !cleanupCatalogWork.valid();
+    if (indexIdle && readRepo != nullptr && !createdDateWork.valid()
+        && !folderGenreWork.valid() && !cleanupCatalogWork.valid() && !readRepo->createdDatesComplete())
         startCreatedDateRefresh();
     finishCreatedDateRefresh();
-    if (! embeddedUi && writeRepo != nullptr && ! searchIndexWork.valid()
-        && ! writeRepo->searchIndexComplete()
-        && (indexer == nullptr || ! indexer->progress().running)
-        && (smart == nullptr || ! smart->progress().running)
-        && ! folderGenreWork.valid() && ! cleanupCatalogWork.valid())
+    if (maintenanceIdle && !embeddedUi && writeRepo != nullptr && !searchIndexWork.valid()
+        && !writeRepo->searchIndexComplete())
         startSearchIndexRefresh();
     finishSearchIndexRefresh();
-    if (! embeddedUi && writeRepo != nullptr && ! effStructureWork.valid()
-        && ! writeRepo->effStructureComplete()
-        && (indexer == nullptr || ! indexer->progress().running)
-        && (smart == nullptr || ! smart->progress().running)
-        && ! folderGenreWork.valid() && ! cleanupCatalogWork.valid())
+    if (maintenanceIdle && !embeddedUi && writeRepo != nullptr && !effStructureWork.valid()
+        && !writeRepo->effStructureComplete())
         startEffStructureRefresh();
     finishEffStructureRefresh();
 }
@@ -3546,7 +3550,7 @@ void MainComponent::resized()
     pause.setBounds(footer.removeFromRight(70)); footer.removeFromRight(6);
     if (scanLoad.isVisible())
     {
-        scanLoad.setBounds(footer.removeFromRight(96));
+        scanLoad.setBounds(footer.removeFromRight(availableAnalysisWorkers() >= 100 ? 124 : 96));
         footer.removeFromRight(6);
     }
     if (issuesButton.isVisible())
