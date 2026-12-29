@@ -27,5 +27,6 @@ add_custom_target(SonicatorMedia DEPENDS "${media_lib}")
 add_dependencies(SonicatorCore SonicatorMedia)
 target_link_libraries(SonicatorCore PUBLIC "${media_lib}")
 if(WIN32)
-    target_link_libraries(SonicatorCore PUBLIC ws2_32 userenv bcrypt ntdll)
+    # Recent MSVC Rust runtimes use WaitOnAddress and WakeByAddress directly.
+    target_link_libraries(SonicatorCore PUBLIC ws2_32 userenv bcrypt ntdll synchronization)
 endif()

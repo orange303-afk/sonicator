@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <filesystem>
 #include "core/dsp/BasicAnalyzer.h"
 #include "core/files/FileDisposal.h"
 #include "core/ucs/EditUcs.h"
@@ -10,11 +11,18 @@ namespace {
 void exercise(const juce::File& original)
 {
     INFO(original.getFullPathName().toStdString());
-    juce::TemporaryFile copy(original.getFileExtension());
+    // The macOS TMPDIR often starts at /var, a symlink to /private/var.
+    // Test ordinary files without relaxing the editor's linked-parent check.
+    auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+   #if JUCE_MAC
+    dir = juce::File(juce::String::fromUTF8(std::filesystem::canonical(dir.getFullPathName().toRawUTF8()).c_str()));
+   #endif
+    juce::TemporaryFile copy(dir.getChildFile("test" + original.getFileExtension()));
     auto file = copy.getFile();
     REQUIRE(original.copyFileTo(file));
     auto stamp = files::deletionStamp(file);
-    juce::TemporaryFile first(".bak"), second(".bak"), third(".bak");
+    const auto target = dir.getChildFile("test.bak");
+    juce::TemporaryFile first(target), second(target), third(target);
     REQUIRE(ucs::editEmbedded(file, stamp, "INVALID", first.getFile()).failed());
     REQUIRE_FALSE(first.getFile().exists());
     auto check = [&](const juce::String& code, const juce::File& backup)
