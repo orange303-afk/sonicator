@@ -315,6 +315,20 @@ changing plugin identities or installer UpgradeCode.
 
 ## Publishing
 
+**Website and interactive manual are required for every stable release.** Before
+tagging, update the homepage feature text, Typst chapters, version and PDF with
+the app. Set `RELEASE_TAG=v<version>` in the environment. From the release tree run
+`npm --prefix site ci` and `npm --prefix site run check`. Fix any build, version,
+link, layout or browser failure before publishing.
+
+Once GitHub Latest has all six files, publish the checked site to
+[sonicator.app](https://sonicator.app/) in the same pass as Gumroad. Follow the
+[website checklist](../site/README.md#release-checklist) for Cloudflare deployment
+and rollback. Run `npm --prefix site run verify:live` and check the
+`release-site.yml` workflow. Both must pass before reporting the release complete.
+Keep the deployment ID in the release log. Website files stay off the GitHub
+and Gumroad download lists.
+
 **GitHub.** Tag the release commit with `v<version>` and create the release from
 `docs/release-notes/<version>.md` (title `SONICATOR <version>`). Six assets, nothing else:
 `SONICATOR-<version>-macOS-universal.pkg`, `SONICATOR-<version>-macOS-x86_64-10.15.pkg`,

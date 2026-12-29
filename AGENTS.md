@@ -35,10 +35,12 @@ Always consult `~/Documents/orange303/Sonicator Features.md` when:
 - Reviewing feature requests or integration ideas (e.g., Sample Dicer / Loop Dicer integration, crash reporting, tag cloud, VST3/AU DAW plugins, AI agents, etc.).
 
 ## Releases
-Publishing a release goes to **both** GitHub and Gumroad in the same pass, without asking for a
-separate confirmation, once the installer builds are green. Tokens and authorisations are kept
-outside the repository and reused. The exact recipe, product and page identifiers are in
-`docs/RELEASE_INSTALLERS.md#publishing`.
+Every stable release must publish to GitHub, Gumroad and sonicator.app in the same pass
+without separate confirmation. Update the homepage, interactive manual and PDF before tagging.
+Run the site build and browser checks, then deploy the checked site through Cloudflare once
+the installers are green and GitHub Latest has all six assets. Verify Gumroad, the live site,
+every manual page and the release PDF before reporting completion. Keep credentials outside
+the repository. Follow `docs/RELEASE_INSTALLERS.md#publishing` and `site/README.md`.
 
 ## Knowledge Graph & Architecture
 - Graphify knowledge graph is stored in `graphify-out/`.

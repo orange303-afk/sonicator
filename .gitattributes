@@ -1,1 +1,4 @@
 *.pdf binary
+site/**/*.css text eol=lf
+site/**/*.mjs text eol=lf
+site/**/*.webp binary
