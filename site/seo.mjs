@@ -1,3 +1,4 @@
+import { comparisons, comparisonIndex } from "./comparisons.mjs";
 export const origin = "https://sonicator.app";
 const metadata = {
   home: [
@@ -134,6 +135,7 @@ export function head(entry, version, repo) {
     ? [entry.seoTitle ?? entry.title, entry.summary]
     : metadata[key];
   const home = key === "home";
+  const index = key === comparisonIndex.key;
   const title = escape(label + (label.includes("SONICATOR") ? "" : " | SONICATOR"));
   const description = escape(summary);
   const canonical = origin + url;
@@ -141,7 +143,7 @@ export function head(entry, version, repo) {
   const alt = escape(entry.alt ?? "SONICATOR sample library, analysis panel and waveform preview");
   const schema = {
     "@context": "https://schema.org",
-    "@type": home ? "SoftwareApplication" : "TechArticle",
+    "@type": home ? "SoftwareApplication" : index ? "CollectionPage" : "TechArticle",
     name: home ? "SONICATOR" : label,
     description: summary,
     url: canonical,
@@ -154,15 +156,27 @@ export function head(entry, version, repo) {
       license: "https://www.gnu.org/licenses/agpl-3.0.html",
       downloadUrl: repo + "/releases/tag/v" + version,
       offers: { "@type": "Offer", price: 0, priceCurrency: "USD" },
+    } : index ? {
+      mainEntity: {
+        "@type": "ItemList",
+        itemListElement: comparisons.map((item, i) => ({
+          "@type": "ListItem", position: i + 1, name: item.title, url: origin + item.url,
+        })),
+      },
     } : {
       headline: label,
       about: { "@type": "SoftwareApplication", name: "SONICATOR", url: origin + "/" },
     }),
+    ...(entry.sources ? {
+      author: { "@type": "Organization", name: "SONICATOR", url: origin + "/" },
+      citation: entry.sources.map(([, url]) => url),
+      mentions: { "@type": "SoftwareApplication", name: entry.name, url: entry.sources[0][1] },
+    } : {}),
   };
   return `<title>${title}</title>
 <meta name="description" content="${description}">
 <link rel="canonical" href="${canonical}">
-<meta property="og:type" content="${home ? "website" : "article"}">
+<meta property="og:type" content="${home || index ? "website" : "article"}">
 <meta property="og:site_name" content="SONICATOR">
 <meta property="og:title" content="${title}">
 <meta property="og:description" content="${description}">

@@ -1,3 +1,5 @@
+import { comparisonPages, comparisonIndex, comparisons, reviewed } from "../comparisons.mjs";
+import { compareHome, renderIndex, renderComparison } from "../compare-layout.mjs";
 import { guides } from "../guides.mjs";
 import { guideIndex, chapterGuides, renderGuide } from "../guide-layout.mjs";
 import test from "node:test";
@@ -7,7 +9,7 @@ import { load } from "cheerio";
 import { book, version } from "../manual.mjs";
 import { head, sitemap } from "../seo.mjs";
 
-const pages = [{ key: "home", url: "/" }, ...book, ...guides];
+const pages = [{ key: "home", url: "/" }, ...book, ...guides, ...comparisonPages];
 const origin = "https://sonicator.app";
 const repo = "https://github.com/orange303-afk/sonicator";
 
@@ -43,6 +45,10 @@ test("unique metadata and consistent social previews for all pages", () => {
       assert.equal(schema.downloadUrl, repo + "/releases/tag/v" + version);
       assert.equal(schema.softwareVersion, version);
       assert.equal(schema.offers.price, 0);
+    } else if (page === comparisonIndex) {
+      assert.equal(schema["@type"], "CollectionPage");
+      assert.deepEqual(schema.mainEntity.itemListElement.map(i => i.url),
+        comparisons.map(c => origin + c.url));
     } else assert.equal(schema["@type"], "TechArticle");
   }
   assert.equal(titles.size, pages.length);
@@ -62,6 +68,9 @@ test("each guide is reachable from home and its chapter and links to related tas
     assert.equal(load(chapterGuides(chapter))(selector).length, 1);
     const $ = load(renderGuide(guide, () => "", repo, version));
     assert.equal($("h1").text(), guide.title);
+    for (const c of comparisons) {
+      assert.equal($('aside a[href="' + c.url + '"]').length, Number(c.guides.includes(guide.key)));
+    }
     assert($("ol li").length >= 3);
     assert($('a[href="/manual/' + guide.manual + '"]').length);
     assert.equal(new Set(guide.related).size, 2);
@@ -73,5 +82,33 @@ test("each guide is reachable from home and its chapter and links to related tas
       assert.equal($(".guide-downloads a").length, 2);
       assert($(".install").text().includes(version));
     }
+  }
+});
+
+test("comparison pages have consistent prices, sources, navigation and structured data", () => {
+  const home = load(compareHome());
+  const index = load(renderIndex());
+  assert.equal(comparisons.length, 6);
+  assert.equal(new Set(pages.map(page => page.url)).size, pages.length);
+  assert.equal(home('a[href="/compare/"]').length, 1);
+  for (const c of comparisons) {
+    for (const $ of [home, index]) assert.equal($('a[href="' + c.url + '"]').length, 1);
+    assert(index('a[href="' + c.url + '"]').text().includes(c.decision));
+    const $ = load(renderComparison(c, () => ""));
+    assert.equal($("h1").text(), c.title);
+    assert.equal($("thead th").last().text(), c.name);
+    assert.equal($("tbody tr").length, c.rows.length);
+    assert.equal($("tbody th").last().text(), "Price");
+    assert.equal($("tbody td").length, 2 * c.rows.length);
+    assert.equal($("time").first().attr("datetime"), reviewed);
+    assert.equal($(".compare-example a[href$='/']").length, 2);
+    assert.equal($("#sources a[href^='/manual/']").length, 1);
+    const external = $("#sources a[href^='https://']").toArray().map(a => a.attribs.href);
+    const data = JSON.parse(load(head(c, version, repo))("script").text());
+    assert(external.length > 0);
+    assert.deepEqual(external, data.citation);
+    assert.equal(data.mentions.name, c.name);
+    assert.equal($("footer a").length, comparisons.length);
+    assert.equal($('footer a[href="' + c.url + '"]').length, 0);
   }
 });

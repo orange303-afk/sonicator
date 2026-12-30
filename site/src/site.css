@@ -808,3 +808,189 @@ dialog img {
     padding-inline: 8px;
   }
 }
+
+/* Comparison directory and editorial tables */
+.compare-index,
+.comparison {
+  padding-top: clamp(24px, 4vw, 64px);
+}
+.compare-index h1,
+.comparison h1 {
+  font-size: clamp(44px, 6.3vw, 92px);
+  text-transform: uppercase;
+  line-height: 1;
+}
+.comparison h1 span,
+.compare-list a > span:last-child {
+  color: var(--color-accent);
+}
+.compare-lead {
+  font-size: clamp(19px, 1.8vw, 26px);
+  line-height: 1.4;
+  max-width: 76ch;
+  margin-top: 20px;
+}
+.compare-byline,
+.price-note {
+  margin-top: 16px;
+  color: var(--color-muted);
+  font-size: 15px;
+}
+.compare-list a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) auto;
+  align-items: center;
+  gap: 20px;
+  padding: 18px 0;
+  color: var(--color-ink-2);
+  text-decoration: none;
+  border-top: 1px solid var(--color-rule);
+}
+.compare-list strong {
+  font: 800 clamp(24px, 2.2vw, 34px)/1.08 var(--font-display);
+  color: var(--color-ink);
+}
+.compare-list a > span:last-child {
+  font-size: 26px;
+  line-height: 1;
+}
+.compare-list a:is(:hover, :focus-visible) strong {
+  color: var(--color-accent);
+}
+.compare-index .compare-list,
+.compare-grid {
+  margin-top: clamp(28px, 4vw, 48px);
+  font-size: clamp(17px, 1.38vw, 20px);
+}
+.compare-grid {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 0;
+  line-height: 1.45;
+}
+.compare-grid :is(th, td) {
+  padding: 18px 22px;
+  background: none;
+}
+.compare-grid th:first-child {
+  width: 20%;
+  padding-left: 0;
+}
+.compare-grid thead th {
+  font: 800 clamp(24px, 2.3vw, 36px)/1 var(--font-display);
+  border-block: 1px solid var(--color-muted);
+}
+.compare-grid thead th:first-child {
+  font: 600 16px/1.5 var(--font-body);
+  color: var(--color-muted);
+}
+.compare-grid thead th:nth-child(2) {
+  color: var(--color-accent);
+}
+.compare-grid tbody td {
+  color: var(--color-ink-2);
+}
+.compare-grid tr > :nth-child(2) {
+  background: #ffffff06;
+}
+.compare-example {
+  margin-top: 52px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--gap-columns);
+}
+.compare-example h2,
+.compare-note h2 {
+  font-size: clamp(30px, 2.8vw, 44px);
+  line-height: 1.08;
+}
+.compare-example p,
+.compare-note p {
+  margin: 14px 0 24px;
+  font-size: clamp(17px, 1.32vw, 20px);
+  color: var(--color-ink-2);
+}
+.compare-example code {
+  overflow-wrap: anywhere;
+}
+.compare-example figure {
+  margin: 0;
+}
+.compare-example img {
+  cursor: zoom-in;
+}
+.compare-note {
+  border-top: 1px solid var(--color-rule);
+  padding: 28px 0;
+  margin-top: 40px;
+}
+.compare-note ul {
+  padding-left: 20px;
+  line-height: 2;
+}
+.comparison + footer {
+  margin-top: 0;
+}
+@media (min-width: 961px) and (max-width: 1100px) {
+  header, header nav {
+    gap: 1.7vw;
+  }
+}
+@media (max-width: 850px) {
+  .compare-grid :is(th, td) {
+    padding: 14px 12px;
+  }
+  .compare-example {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 740px) {
+  header nav {
+    font-size: clamp(12px, 3.65vw, 16px);
+    gap: 2px;
+  }
+  .compare-list a {
+    grid-template-columns: 1fr auto;
+    gap: 5px 16px;
+    padding: 14px 0;
+  }
+  .compare-list a > span:last-child {
+    grid-area: 1 / 2 / span 2;
+  }
+  .compare-grid, .compare-grid thead, .compare-grid tbody {
+    display: block;
+  }
+  .compare-grid tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+    border-bottom: 1px solid var(--color-rule);
+  }
+  .compare-grid :is(th, td) {
+    font-size: 15px;
+    border: 0;
+    padding: 0 0 14px;
+  }
+  .compare-grid thead {
+    position: sticky;
+    top: 0;
+    background: var(--color-paper);
+  }
+  .compare-grid thead th {
+    font-size: clamp(19px, 5vw, 25px);
+    padding: 14px 0;
+  }
+  .compare-grid thead th:first-child {
+    display: none;
+  }
+  .compare-grid tbody th:first-child {
+    grid-column: 1/-1;
+    width: auto;
+    padding: 15px 0 7px;
+    font-size: 16px;
+  }
+  .compare-grid tr > :nth-child(2) {
+    background: none;
+  }
+}

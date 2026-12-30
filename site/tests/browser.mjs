@@ -1,3 +1,4 @@
+import { comparisonPages } from "../comparisons.mjs";
 import { guides } from "../guides.mjs";
 import fs from "node:fs";
 fs.mkdirSync("../outputs/site-review", { recursive: true });
@@ -125,6 +126,17 @@ for (const width of [360, 390, 640, 768, 1280, 1920]) {
     await page.evaluate(() => scrollTo(0, 0));
     await snap("mobile");
   }
+  for (const entry of comparisonPages) {
+    await page.goto(entry.url);
+    await page.evaluate(() => document.fonts.ready);
+    assert(await page.evaluate(() =>
+      document.body.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll(".compare-grid td, .compare-grid th, header nav")].every(el =>
+        el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1)
+    ), width + " " + entry.key);
+    if ([360, 1280].includes(width) && ["compare", "adsr-sample-manager", "sononym"].includes(entry.key))
+      await snap(entry.key + "-" + width);
+  }
   for (const entry of guides) {
     await page.goto(entry.url);
     await page.evaluate(() => document.fonts.ready);
@@ -173,6 +185,11 @@ await plain.locator('header a[href="/#guides"]').click();
 await plain.locator('#guides a[href="/reaper/"]').click();
 await plain.locator('.guide-body a[href="/manual/plugin/#reasonicator-for-reaper"]').click();
 assert(plain.url().endsWith("/manual/plugin/#reasonicator-for-reaper"));
+await plain.locator('header a[href="/compare/"]').click();
+await plain.locator('main a[href="/compare/sononym/"]').click();
+assert.equal(await plain.locator(".compare-grid tbody tr").count(), 6);
+await plain.locator('a[href="#sources"]').click();
+assert(plain.url().endsWith("/compare/sononym/#sources"));
 await plain.goto("/manual/selection/#selecting-a-range");
 assert(
   await plain

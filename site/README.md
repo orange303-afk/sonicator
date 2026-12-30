@@ -27,7 +27,7 @@ that bindings and routing are unchanged and production still serves the recorded
 version. Deploy the new version at 100 percent. Do not change DNS.
 
 Run `npm --prefix site run verify:live` from the same build. This compares the
-47 public HTML responses with local output and runs the Chrome checks on production.
+54 public HTML responses with local output and runs the Chrome checks on production.
 Allow caches to settle and retry on mismatches. If a broken deployment persists,
 restore the recorded version split and fix the build before publishing again.
 The GitHub workflow **Verify release website** independently checks the public
@@ -55,6 +55,18 @@ an existing screenshot, a chapter link with an optional anchor and two related g
 Use the release version when generating filenames and commands. The Linux guide
 links directly to the AppImage and Debian package. Keep these links in sync with
 the release assets. All 16 guides are static HTML and work with JavaScript disabled.
+
+## Product comparisons
+
+`comparisons.mjs` defines the six comparisons and the directory at `/compare/`.
+`compare-layout.mjs` renders the tables, examples and vendor references as static
+HTML. Each comparison links to two guides and a manual section. The same guide
+keys supply the return links. Keep published URL keys stable.
+
+Review all six vendors' product pages, license terms and prices before changing
+the shared review date. Link to the original source for each offer. Where the
+vendor lists no single price, describe the available plans and link to the current
+terms. An application release alone does not change the review date.
 
 ## Sources
 

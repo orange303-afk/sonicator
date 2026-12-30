@@ -1,3 +1,4 @@
+import { comparisons } from "./comparisons.mjs";
 import { guides } from "./guides.mjs";
 
 const link = (g) => `<a href="${g.url}">${g.label}</a>`;
@@ -22,6 +23,7 @@ export function renderGuide(g, img, repo, version) {
   const linux = g.key === "linux";
   const download = repo + "/releases/download/v" + version + "/SONICATOR-" + version + "-Linux-";
   const deb = "SONICATOR-" + version + "-Linux-amd64.deb";
+  const alternatives = comparisons.filter(c => c.guides.includes(g.key));
   const related = g.related.map(key => link(guides.find(item => item.key === key)));
   return `<main class="guide">
     <div class="guide-intro">
@@ -41,5 +43,7 @@ export function renderGuide(g, img, repo, version) {
       <a href="/manual/${g.manual}">${g.reference} in the manual</a>
     </div>
   </main>
+  ${alternatives.length ? `<aside class="guide-links"><b>Compare SONICATOR with</b>
+    ${alternatives.map(c => `<a href="${c.url}">${c.name}</a>`).join("")}</aside>` : ""}
   <footer class="guide-links"><b>Related guides</b>${related.join("")}<a href="/#guides">All guides</a></footer>`;
 }

@@ -1,3 +1,4 @@
+import { comparisonPages } from "./comparisons.mjs";
 import { guides } from "./guides.mjs";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -21,6 +22,12 @@ async function read(path) {
     assert(html.includes('"softwareVersion":"' + version + '"'), "application metadata");
     assert(html.includes("What’s new in " + version), "homepage version");
     assert(html.includes('href="/manual/"'), "manual link");
+  } else if (path.startsWith("/compare/")) {
+    if (path === "/compare/") assert(html.includes('class="compare-index"'), path);
+    else {
+      assert(html.includes('class="compare-grid"'), path + " table");
+      assert(html.includes('id="sources"'), path + " references");
+    }
   } else if (!path.startsWith("/manual/")) {
     assert(html.includes('class="guide"'), path + " guide");
     assert(html.includes('href="/manual/'), path + " reference");
@@ -36,7 +43,7 @@ async function verify() {
   const toc = await read("/manual/");
   const pages = [...new Set([...toc.matchAll(/href="(\/manual\/[a-z0-9-]+\/)"/g)].map(m => m[1]))];
   assert.equal(pages.length, 29, "manual navigation");
-  for (const { url } of guides) {
+  for (const { url } of [...guides, ...comparisonPages]) {
     assert(home.includes('href="' + url + '"'), url + " homepage link");
     pages.push(url);
   }
@@ -53,7 +60,7 @@ async function verify() {
   }));
   const r = await fetch(pdf, { method: "HEAD", signal: AbortSignal.timeout(30000) });
   assert.equal(r.status, 200, "release PDF");
-  console.log("Verified", tag, "on the homepage, all guides, 30 manual pages and the PDF download");
+  console.log("Verified", tag, "on the homepage, all comparisons, guides, 30 manual pages and the PDF download");
 }
 
 // The release event also starts Gumroad publication. Allow the website rollout

@@ -1,3 +1,4 @@
+import { comparisonPages } from "./comparisons.mjs";
 import { guides } from "./guides.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -20,13 +21,15 @@ for (const name of fs.readdirSync("dist", { recursive: true })) {
   files.set(url, file);
 }
 assert.equal(book.length, 30);
-for (const { url } of [{url: "/"}, ...book, ...guides]) {
+for (const { url } of [{url: "/"}, ...book, ...guides, ...comparisonPages]) {
   const html = fs.readFileSync(files.get(url), "utf8");
   assert(html.includes(release + "tag/v" + version), url);
   if (url.startsWith("/manual/")) {
     assert(html.includes("Manual / " + version), url);
     assert(html.includes(release + "download/v" + version + "/sonicator-manual.pdf"), url);
   } else if (url === "/") assert(html.includes("What’s new in " + version));
+  else if (url.startsWith("/compare/")) assert(html.includes(
+    url === "/compare/" ? 'class="compare-index"' : 'class="comparison"'), url);
   else assert(html.includes('class="guide"'), url);
 }
 
@@ -43,7 +46,7 @@ if (!live) {
 const origin = live ? "https://sonicator.app" : "http://127.0.0.1:" + server.address().port;
 try {
   if (live) {
-    const pages = ["/", "/sitemap.xml", ...[...book, ...guides].map(b => b.url)];
+    const pages = ["/", "/sitemap.xml", ...[...book, ...guides, ...comparisonPages].map(b => b.url)];
     // Cloudflare may prepend managed comments to robots.txt.
     const robots = await fetch(origin + "/robots.txt", { signal: AbortSignal.timeout(30000) });
     assert.equal(robots.status, 200);
@@ -70,7 +73,7 @@ try {
   });
   const [code] = await once(test, "exit");
   assert.equal(code, 0);
-  console.log(origin, version, "homepage, guides and all manual pages checked");
+  console.log(origin, version, "homepage, comparisons, guides and manual checked");
 } finally {
   if (!live) server.close();
 }
