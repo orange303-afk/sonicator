@@ -1,4 +1,5 @@
 #include "SettingsPanel.h"
+#include "AnalysisLoadWarning.h"
 #include "AboutText.h"
 #include "core/spectral/SpectrogramCache.h"
 #include "HotkeysPanel.h"
@@ -235,7 +236,8 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     loadKey.setFont(studio::controlFont());
     analysisLoad.setComponentID("settingsAnalysisLoad");
     customWorkers.setComponentID("settingsCustomWorkers");
-    analysisLoad.setTooltip("Unlimited uses all available logical processors. Changes apply to running indexing and Smart analysis jobs and the next spectral analysis.");
+    analysisLoad.setTooltip(juce::String(analysisLoadUi::warning)
+        + "\nChanges apply to running indexing and Smart analysis jobs and the next spectral analysis.");
     customWorkers.setTooltip("Maximum number of worker threads per analysis job");
     analysisLoad.addItemList({"Eco", "Balanced", "Performance", "Custom", "Unlimited"}, 1);
     analysisLoad.setSelectedId((int)initial.analysisLoad, juce::dontSendNotification);
@@ -243,6 +245,7 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
         customWorkers.addItem(juce::String(n) + (n == 1 ? " thread" : " threads"), n);
     const auto refreshWorkers = [this]
     {
+        analysisLoadUi::updateColours(analysisLoad);
         customWorkers.setEnabled(current.analysisLoad == AppSettings::Load::Custom);
         const int workers = current.analysisWorkers();
         if (workers > 8)
@@ -253,7 +256,22 @@ SettingsPanel::SettingsPanel(const AppSettings& initial, juce::File file, bool b
     refreshWorkers();
     analysisLoad.onChange = [this, refreshWorkers]
     {
-        current.analysisLoad = static_cast<AppSettings::Load>(analysisLoad.getSelectedId());
+        const auto requested = static_cast<AppSettings::Load>(analysisLoad.getSelectedId());
+        if (requested == AppSettings::Load::Unlimited && current.analysisLoad != requested)
+        {
+            analysisLoad.setSelectedId((int)current.analysisLoad, juce::dontSendNotification);
+            analysisLoadUi::confirmUnlimited(*this,
+                [safe = juce::Component::SafePointer<SettingsPanel>(this), refreshWorkers]
+                {
+                    if (!safe) return;
+                    safe->current.analysisLoad = AppSettings::Load::Unlimited;
+                    safe->analysisLoad.setSelectedId((int) AppSettings::Load::Unlimited, juce::dontSendNotification);
+                    refreshWorkers();
+                    safe->notifySettings();
+                });
+            return;
+        }
+        current.analysisLoad = requested;
         refreshWorkers();
         notifySettings();
     };
@@ -754,6 +772,7 @@ void SettingsPanel::setDatabaseStatus(const juce::String& text, bool error)
 
 void SettingsPanel::lookAndFeelChanged()
 {
+    analysisLoadUi::updateColours(analysisLoad);
     appearance.setColour(juce::Label::textColourId, theme::muted);
     languageHeading.setColour(juce::Label::textColourId, theme::muted);
     libraryHeading.setColour(juce::Label::textColourId, theme::muted);

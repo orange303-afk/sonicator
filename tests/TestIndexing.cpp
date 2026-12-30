@@ -652,6 +652,44 @@ TEST_CASE("An unchanged root scan leaves duplicate groups untouched", "[indexing
     CHECK(repo.duplicateInfo(id)->groupSize == 2);
 }
 
+TEST_CASE("Wide scans start in pairs and keep room for periodic rests", "[analysis-load][scan-guard]")
+{
+    using namespace std::chrono_literals;
+    AnalysisPacing ramp;
+    const AnalysisPacing::Time start {};
+    CHECK(ramp.allowance(16, start) == 2);
+    CHECK(ramp.allowance(16, start + 59ms) == 2);
+    CHECK(ramp.allowance(16, start + 60ms) == 4);
+    CHECK(ramp.allowance(16, start + 420ms) == 16);
+    CHECK(ramp.allowance(1, start + 421ms) == 1);
+    CHECK(ramp.allowance(8, start + 422ms) == 2);
+    CHECK(ramp.allowance(8, start + 602ms) == 8);
+    CHECK(ramp.allowance(4, start + 603ms) == 4);
+    AnalysisPacing reduced;
+    CHECK(reduced.allowance(16, start) == 2);
+    CHECK(reduced.allowance(8, start + 10ms) == 2);
+    CHECK(reduced.allowance(8, start + 70ms) == 4);
+    CHECK(AnalysisPacing::intensive(8, 24));
+    CHECK(AnalysisPacing::intensive(4, 4));
+    CHECK_FALSE(AnalysisPacing::intensive(4, 16));
+    CHECK_FALSE(AnalysisPacing::intensive(1, 1));
+}
+
+TEST_CASE("Short work items share the same high-load rest deadline", "[analysis-load][scan-guard]")
+{
+    AnalysisPacing::Clock::duration elapsed {};
+    std::thread worker([&]
+    {
+        AnalysisPacing::checkpoint(8);
+        std::this_thread::sleep_for(AnalysisPacing::work);
+        const auto start = AnalysisPacing::Clock::now();
+        AnalysisPacing::checkpoint(8);
+        elapsed = AnalysisPacing::Clock::now() - start;
+    });
+    worker.join();
+    CHECK(elapsed >= AnalysisPacing::rest);
+}
+
 TEST_CASE("A parked decoder is quiet and a live limit wakes waiting workers", "[indexing][analysis-load]")
 {
     ScanIssues issues;
@@ -667,12 +705,13 @@ TEST_CASE("A parked decoder is quiet and a live limit wakes waiting workers", "[
     std::atomic<int> limit { 8 }, busy { 0 };
     bool paused = false, cancel = false;
     const auto stop = [&] { return cancel; };
-    AnalysisPermit first(mutex, changed, paused, limit, busy);
+    AnalysisPacing ramp;
+    AnalysisPermit first(mutex, changed, paused, limit, busy, ramp);
     REQUIRE_FALSE(first.shouldStop(stop));
     std::atomic<int> phase { 0 };
     std::thread worker([&]
     {
-        AnalysisPermit second(mutex, changed, paused, limit, busy);
+        AnalysisPermit second(mutex, changed, paused, limit, busy, ramp);
         if (second.shouldStop(stop)) return;
         phase = 1;
         while (phase == 1) std::this_thread::yield();
@@ -710,6 +749,56 @@ TEST_CASE("A parked decoder is quiet and a live limit wakes waiting workers", "[
     changed.notify_all();
     worker.join();
     CHECK(phase == 5);
+}
+
+TEST_CASE("Wide scan admissions wake on the timer without a completed file", "[analysis-load][scan-guard]")
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::atomic<int> limit { 8 }, busy { 0 };
+    bool paused = false;
+    AnalysisPacing ramp;
+    const auto stop = [] { return false; };
+    AnalysisPermit first(mutex, changed, paused, limit, busy, ramp);
+    AnalysisPermit second(mutex, changed, paused, limit, busy, ramp);
+    AnalysisPermit third(mutex, changed, paused, limit, busy, ramp);
+    const auto start = AnalysisPacing::Clock::now();
+    REQUIRE_FALSE(first.shouldStop(stop));
+    REQUIRE_FALSE(second.shouldStop(stop));
+    REQUIRE_FALSE(third.shouldStop(stop));
+    CHECK(AnalysisPacing::Clock::now() - start >= AnalysisPacing::step);
+    CHECK(busy == 3);
+}
+
+TEST_CASE("Time on pause cannot advance the scan ramp", "[analysis-load][scan-guard]")
+{
+    using namespace std::chrono_literals;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::atomic<int> limit { 8 }, busy { 0 };
+    bool paused = true;
+    AnalysisPacing ramp;
+    const auto now = AnalysisPacing::Clock::now();
+    ramp.allowance(8, now - 1s);
+    REQUIRE(ramp.allowance(8, now) == 8);
+    juce::WaitableEvent entered;
+    int resumed = 0;
+    std::thread worker([&]
+    {
+        AnalysisPermit permit(mutex, changed, paused, limit, busy, ramp);
+        permit.shouldStop([&] { entered.signal(); return false; });
+        std::lock_guard lock(mutex);
+        resumed = ramp.allowance(8, AnalysisPacing::Clock::now());
+    });
+    const bool waiting = entered.wait(2000);
+    {
+        std::lock_guard lock(mutex);
+        paused = false;
+    }
+    changed.notify_all();
+    worker.join();
+    REQUIRE(waiting);
+    CHECK(resumed == 2);
 }
 
 TEST_CASE("A live scan resumes at a lower limit and keeps all rows", "[analysis-load][live-limit]")

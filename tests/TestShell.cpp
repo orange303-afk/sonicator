@@ -19,6 +19,41 @@ TEST_CASE("Library popup uses the application theme for hover rendering", "[ui][
     juce::PopupMenu::dismissAllActiveMenus();
     juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
 }
+TEST_CASE("Live Load requires confirmation and saves only an accepted Unlimited choice", "[ui][analysis-load]")
+{
+    TestDirectory t;
+    const auto file = t.dir.getChildFile("settings.json");
+    SettingsStore store(file);
+    MainComponent app(t.dir.getChildFile("catalog.sqlite"), false, store.load(), file);
+    auto* load = dynamic_cast<juce::Button*>(app.findChildWithID("scanLoad"));
+    REQUIRE(load);
+    auto* loop = juce::MessageManager::getInstance();
+    for (const int answer : { 0, 1 })
+    {
+        load->onClick();
+        auto* menu = juce::Component::getCurrentlyModalComponent();
+        REQUIRE(menu);
+        CHECK(&menu->getLookAndFeel() == &app.getLookAndFeel());
+        const auto shotDir = juce::SystemStats::getEnvironmentVariable("SONICATOR_LOAD_SHOTS", {});
+        if (answer == 0 && shotDir.isNotEmpty())
+        {
+            auto stream = juce::File(shotDir).getChildFile("load-menu.png").createOutputStream();
+            REQUIRE(stream);
+            stream->setPosition(0);
+            stream->truncate();
+            REQUIRE(juce::PNGImageFormat().writeImageToStream(menu->createComponentSnapshot(menu->getLocalBounds()), *stream));
+        }
+        menu->exitModalState((int) AppSettings::Load::Unlimited);
+        loop->runDispatchLoopUntil(100);
+        auto* warning = dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+        REQUIRE(warning);
+        CHECK(store.load().analysisLoad == AppSettings::Load::Balanced);
+        warning->exitModalState(answer);
+        loop->runDispatchLoopUntil(100);
+        CHECK(store.load().analysisLoad == (answer ? AppSettings::Load::Unlimited : AppSettings::Load::Balanced));
+    }
+}
+
 TEST_CASE("Folder context menu stays beside the click instead of jumping above it", "[ui][menu-polish]")
 {
     TestDirectory t; MainComponent app(t.dir.getChildFile("context.sqlite"), false);

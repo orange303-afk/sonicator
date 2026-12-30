@@ -211,7 +211,7 @@ TEST_CASE("Alternating cache hits cannot hide misses from space preflight", "[sp
 TEST_CASE("Spectral cancellation and retry respect each analysis load", "[spectral][analysis-load][p2]")
 {
     using Load = AppSettings::Load;
-    for (const auto load : { Load::Eco, Load::Balanced, Load::Performance, Load::Custom })
+    for (const auto load : { Load::Eco, Load::Balanced, Load::Performance, Load::Custom, Load::Unlimited })
     {
         CAPTURE((int)load);
         TestDirectory t;

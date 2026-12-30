@@ -113,6 +113,27 @@ juce::AudioBuffer<float> makePulseTrain(double sampleRate, double rateHz, double
 }
 } // namespace
 
+TEST_CASE("Analysis checkpoints never alter or publish partial feature vectors", "[features][analysis-load]")
+{
+    const auto audio = makeSine(48000, 440.0, 2.0);
+    const auto reference = FeatureExtractorV2::extract(audio, 48000);
+    int checks = 0;
+    const auto paced = FeatureExtractorV2::extract(audio, 48000, [&] { ++checks; return false; });
+    REQUIRE(reference.ok());
+    REQUIRE(checks > 4);
+    CHECK(paced.values == reference.values);
+    CHECK(paced.inBandShare == reference.inBandShare);
+    const int last = checks;
+    for (int stop : {1, last / 2, last})
+    {
+        checks = 0;
+        const auto result = FeatureExtractorV2::extract(audio, 48000, [&] { return ++checks == stop; });
+        CHECK_FALSE(result.ok());
+        CHECK(result.error == "Cancelled");
+        CHECK(result.values.empty());
+    }
+}
+
 TEST_CASE("FeatureExtractorV2 layout is fixed and declared", "[dsp][features]")
 {
     REQUIRE(FeatureExtractorV2::dimensions() == 84);

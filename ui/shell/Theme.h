@@ -9,7 +9,7 @@ inline juce::Colour hover { 0xff3a3c40 }, selection { 0xff484b50 };
 inline juce::Colour table { 0xff131416 }, rowAlternate { 0xff191a1d };
 inline juce::Colour text { 0xffeeeef0 }, muted { 0xffa3a5a9 };
 inline juce::Colour line { 0xff34363a }, accent { 0xfff39a43 };
-// Destructive actions only: Delete from disk, permanent disposal confirmations.
+// Destructive actions and explicit risk warnings, including Unlimited analysis.
 inline juce::Colour danger { 0xffe05a5a };
 // Spectrum heat map, quiet to loud. The theme owns the ramp so the preview card stays readable
 // in both variants; the renderer only asks for a colour by level and never picks its own.
@@ -336,6 +336,23 @@ public:
         g.drawRoundedRectangle(area.reduced(0.5f), radius, 1.0f);
     }
 
+    void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area, bool separator,
+                           bool active, bool highlighted, bool ticked, bool subMenu,
+                           const juce::String& text, const juce::String& shortcut,
+                           const juce::Drawable* icon, const juce::Colour* colour) override
+    {
+        // JUCE otherwise replaces a warning's explicit red with normal text on hover.
+        const bool risk = active && highlighted && colour != nullptr && *colour == theme::danger;
+        const auto red = juce::Colour(theme::isDark ? 0xffffaaa5 : 0xff921b15);
+        if (risk)
+        {
+            g.setColour(theme::selection);
+            g.fillRect(area.reduced(1));
+        }
+        LookAndFeel_V4::drawPopupMenuItem(g, area, separator, active, highlighted && !risk,
+                                          ticked, subMenu, text, shortcut, icon, risk ? &red : colour);
+    }
+
     void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool, bool) override
     {
         // An icon button draws its icon and never its text; the text stays as the accessible name.
@@ -375,7 +392,8 @@ public:
         }
 
         g.setFont(getTextButtonFont(button, button.getHeight()));
-        g.setColour(button.isEnabled() ? theme::text : theme::muted);
+        const bool risk = button.getProperties().getWithDefault("riskWarning", false);
+        g.setColour(button.isEnabled() ? (risk ? theme::danger : theme::text) : theme::muted);
         // A list-style surface (the Settings navigation) opts into left aligned labels.
         const bool leftAligned = (bool) button.getProperties().getWithDefault("leftAligned", false);
         g.drawFittedText(button.getButtonText(),

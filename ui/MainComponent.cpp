@@ -1,5 +1,6 @@
 #include "MainComponentInternal.h"
 #include "ScanStatus.h"
+#include "ui/settings/AnalysisLoadWarning.h"
 #include "ui/preview/PluginMatchControls.h"
 
 namespace sonicator {
@@ -1046,12 +1047,13 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
     scanLoad.onClick = [this]
     {
         juce::PopupMenu menu;
+        menu.setLookAndFeel(&getLookAndFeel());
         menu.addItem(1, "Eco (1)");
         menu.addItem(2, "Balanced (2)");
         menu.addItem(3, "Performance (4)");
-        menu.addItem((int) AppSettings::Load::Unlimited,
-                     "Unlimited (" + juce::String(availableAnalysisWorkers()) + ")",
-                     true, appSettings.analysisLoad == AppSettings::Load::Unlimited);
+        menu.addColouredItem((int) AppSettings::Load::Unlimited,
+                             "Unlimited (" + juce::String(availableAnalysisWorkers()) + ")",
+                             theme::danger, true, appSettings.analysisLoad == AppSettings::Load::Unlimited);
         juce::PopupMenu custom;
         for (int n = 1; n <= 8; ++n)
             custom.addItem(10 + n, juce::String(n), true,
@@ -1061,6 +1063,18 @@ MainComponent::MainComponent(const juce::File& databaseFile,bool openDevice,AppS
             [safe = juce::Component::SafePointer<MainComponent>(this)](int choice)
             {
                 if (!safe || choice == 0) return;
+                if (choice == (int) AppSettings::Load::Unlimited)
+                {
+                    if (safe->appSettings.analysisLoad == AppSettings::Load::Unlimited) return;
+                    analysisLoadUi::confirmUnlimited(*safe, [safe]
+                    {
+                        if (!safe) return;
+                        auto confirmed = safe->appSettings;
+                        confirmed.analysisLoad = AppSettings::Load::Unlimited;
+                        safe->applySettings(confirmed);
+                    });
+                    return;
+                }
                 auto next = safe->appSettings;
                 next.analysisLoad = choice > 10 ? AppSettings::Load::Custom : static_cast<AppSettings::Load>(choice);
                 if (choice > 10) next.customWorkers = choice - 10;
@@ -3107,6 +3121,13 @@ void MainComponent::timerCallback()
     {
         const auto active = p.running ? p.activeWorkers : s.activeWorkers;
         const auto limit = p.running ? p.workers : appSettings.analysisWorkers();
+        const bool unlimited = appSettings.analysisLoad == AppSettings::Load::Unlimited;
+        if ((bool)scanLoad.getProperties().getWithDefault("riskWarning", false) != unlimited)
+        {
+            scanLoad.getProperties().set("riskWarning", unlimited);
+            scanLoad.setTooltip(unlimited ? analysisLoadUi::warning : "Active workers / limit. Change the analysis load now.");
+            scanLoad.repaint();
+        }
         scanLoad.setButtonText("Load " + juce::String(active) + "/" + juce::String(limit));
         scanLoad.setEnabled(settingsPanel == nullptr && embeddedSettingsPanel == nullptr);
     }

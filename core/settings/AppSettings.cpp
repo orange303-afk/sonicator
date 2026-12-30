@@ -206,6 +206,9 @@ AppSettings SettingsStore::load() const
     const auto workers = object->getProperty("customWorkers");
     if (mode.isInt() && (int)mode >= 1 && (int)mode <= (int) AppSettings::Load::Unlimited)
         settings.analysisLoad = static_cast<AppSettings::Load>((int)mode);
+    // 0.11.0 could save Unlimited without ever showing the CPU warning.
+    if (settings.analysisLoad == AppSettings::Load::Unlimited && !readBool("unlimitedConfirmed", false))
+        settings.analysisLoad = AppSettings::Load::Balanced;
     if (workers.isInt() && (int)workers >= 1 && (int)workers <= 8)
         settings.customWorkers = (int)workers;
     const auto limit = object->getProperty("spectraLimitGB");
@@ -317,6 +320,7 @@ void SettingsStore::save(const AppSettings& settings) const
     object->setProperty("spectralCache", settings.spectralCache);
     object->setProperty("autoSmartAnalysis", settings.autoSmartAnalysis);
     object->setProperty("analysisLoad", (int)settings.analysisLoad);
+    object->setProperty("unlimitedConfirmed", settings.analysisLoad == AppSettings::Load::Unlimited);
     object->setProperty("customWorkers", settings.customWorkers);
     object->setProperty("spectraLimitGB", settings.spectraLimitGB);
     object->setProperty("automaticCrashReports", settings.automaticCrashReports);

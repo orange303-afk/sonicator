@@ -931,8 +931,11 @@ TEST_CASE("Measure scan phases on an existing library in a disposable catalog", 
     SampleRepository repo(db);
     repo.createTables();
     IndexingService index(repo);
-    SmartAnalysisService smart(repo, 4);
-    index.setWorkerLimit(4);
+    const auto workers = analysisWorkerLimit(
+        juce::SystemStats::getEnvironmentVariable("SONICATOR_BENCH_WORKERS", "4").getIntValue());
+    std::printf("analysis workers %d of %d\n", workers, availableAnalysisWorkers());
+    SmartAnalysisService smart(repo, workers);
+    index.setWorkerLimit(workers);
     const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
     for (int pass = 0; pass < 2; ++pass)
     {

@@ -138,7 +138,8 @@ double periodicity(const std::vector<double>& envelope, double secondsPerFrame, 
 
 } // namespace
 
-FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buffer, double sampleRate)
+FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                           const std::function<bool()>& cancel)
 {
     FeatureVectorV2 out;
     const int numChannels = buffer.getNumChannels();
@@ -225,6 +226,7 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
     const float invChannels = 1.0f / static_cast<float>(numChannels);
     for (int offset = 0; offset < analysisSamples; offset += fftHop)
     {
+        if (cancel && (offset / fftHop) % 32 == 0 && cancel()) return {{}, "Cancelled"};
         const bool shared = AcousticSpectrum::includes(offset, analysisSamples);
         const int count = std::min(fftSize, analysisSamples - offset);
         std::fill(mixed.begin(), mixed.end(), 0.0f);
@@ -319,6 +321,7 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
         const double bandHigh = std::min(analysisHighHz, analysisRate * 0.5);
         for (int frame = 0; frame < frameCount; ++frame)
         {
+            if (cancel && frame % 32 == 0 && cancel()) return {{}, "Cancelled"};
             if (! keep[static_cast<size_t>(frame)]) continue;
             const auto* band = frameAt(frame);
             double sum = 0.0, sumFrequency = 0.0;
@@ -493,6 +496,7 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
         perFrame.reserve((size_t)keptFrames);
         for (int frame = 0; frame < frameCount; ++frame)
         {
+            if (cancel && frame % 32 == 0 && cancel()) return {{}, "Cancelled"};
             if (! keep[static_cast<size_t>(frame)]) continue;
             const auto* band = frameAt(frame);
             const auto logFrame = logMel([&](size_t k)
@@ -604,6 +608,7 @@ FeatureVectorV2 FeatureExtractorV2::extract(const juce::AudioBuffer<float>& buff
 
         for (int frame = 0; frame < frameCount; ++frame)
         {
+            if (cancel && frame % 32 == 0 && cancel()) return {{}, "Cancelled"};
             const auto* band = frameAt(frame);
             if (!keep[static_cast<size_t>(frame)]) continue;
             const double sum = frameSums[(size_t)frame];

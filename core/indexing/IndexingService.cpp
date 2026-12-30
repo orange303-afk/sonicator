@@ -216,14 +216,15 @@ void IndexingService::analyzePending(const std::vector<AudioFileInfo>& pending, 
         }
     };
 
-    auto body = [this, &pending, &completed, &claim, &runningWorkers, &allWorkersDone,
+    AnalysisPacing ramp;
+    auto body = [this, &pending, &completed, &claim, &runningWorkers, &allWorkersDone, &ramp,
                  maxPending, &stopRequested]
     {
         WorkerDone done { runningWorkers, allWorkersDone, pipelineMutex, pipelineChanged };
         for (;;)
         {
             if (stopRequested()) break;
-            AnalysisPermit permit(pauseMutex, pauseCondition, paused, workerLimit, activeWorkers);
+            AnalysisPermit permit(pauseMutex, pauseCondition, paused, workerLimit, activeWorkers, ramp);
             if (permit.shouldStop(stopRequested)) break;
             const size_t index = claim();
             if (index >= pending.size()) break;

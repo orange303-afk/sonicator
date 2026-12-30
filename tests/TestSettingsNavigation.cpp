@@ -288,8 +288,11 @@ TEST_CASE("About shows the running version and offers an update check", "[settin
 
 TEST_CASE("Analysis presets display the effective count and remember Custom", "[settings][analysis-load]")
 {
+    theme::apply(ThemeMode::Dark);
+    SonicatorLookAndFeel look;
     AppSettings changed;
     SettingsPanel panel({}, juce::File("/tmp/catalog.sqlite"), false);
+    panel.setLookAndFeel(&look);
     panel.onSettingsChanged = [&](AppSettings next) { changed = next; };
     panel.setSize(720, 560);
     auto* mode = dynamic_cast<juce::ComboBox*>(findDescendantWithID(panel, "settingsAnalysisLoad"));
@@ -314,18 +317,97 @@ TEST_CASE("Analysis presets display the effective count and remember Custom", "[
     mode->setSelectedId(3, juce::sendNotificationSync);
     CHECK(changed.analysisWorkers() == 4);
     CHECK(threads->getSelectedId() == 4);
+    const auto unlimited = (int) AppSettings::Load::Unlimited;
+    const auto checkRedMenu = [&]
+    {
+        juce::PopupMenu::MenuItemIterator items(*mode->getRootMenu());
+        int red = 0;
+        while (items.next())
+            if (items.getItem().colour == theme::danger)
+            {
+                CHECK(items.getItem().itemID == unlimited);
+                ++red;
+            }
+        CHECK(red == 1);
+        for (const bool hovered : {false, true})
+        {
+            juce::Image image(juce::Image::RGB, 200, 28, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g(image);
+                g.fillAll(theme::panel);
+                look.drawPopupMenuItem(g, image.getBounds(), false, true, hovered, false,
+                                       false, "Unlimited", {}, nullptr, &theme::danger);
+            }
+            int redPixels = 0;
+            for (int y = 0; y < image.getHeight(); ++y)
+                for (int x = 0; x < image.getWidth(); ++x)
+                {
+                    const auto pixel = image.getPixelAt(x, y);
+                    if (pixel.getRed() > pixel.getGreen() + 40) ++redPixels;
+                }
+            CHECK(redPixels > 20);
+        }
+    };
+    checkRedMenu();
+    CHECK(mode->getTooltip().containsIgnoreCase("overclocked"));
+    CHECK(mode->getTooltip().containsIgnoreCase("at your own risk"));
+    auto* loop = juce::MessageManager::getInstance();
+    const auto shotDir = juce::SystemStats::getEnvironmentVariable("SONICATOR_LOAD_SHOTS", {});
+    const auto shot = [&](juce::Component& c, const char* name)
+    {
+        if (shotDir.isEmpty()) return;
+        auto file = juce::File(shotDir).getChildFile(name);
+        auto stream = file.createOutputStream();
+        REQUIRE(stream);
+        stream->setPosition(0);
+        stream->truncate();
+        REQUIRE(juce::PNGImageFormat().writeImageToStream(c.createComponentSnapshot(c.getLocalBounds()), *stream));
+    };
+    for (const int key : {juce::KeyPress::escapeKey, juce::KeyPress::returnKey})
+    {
+        mode->setSelectedId(unlimited, juce::sendNotificationSync);
+        CHECK(changed.analysisLoad == AppSettings::Load::Performance);
+        CHECK(mode->getText() == "Performance");
+        auto* modal = juce::Component::getCurrentlyModalComponent();
+        REQUIRE(dynamic_cast<juce::AlertWindow*>(modal));
+        CHECK(modal->keyPressed(juce::KeyPress(key)));
+        loop->runDispatchLoopUntil(100);
+        CHECK(juce::Component::getCurrentlyModalComponent() == nullptr);
+        CHECK(changed.analysisLoad == AppSettings::Load::Performance);
+    }
     mode->setSelectedId((int) AppSettings::Load::Unlimited, juce::sendNotificationSync);
+    auto* warning = dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
+    REQUIRE(warning);
+    REQUIRE(warning->getButton("Use Unlimited"));
+    shot(*warning, "warning.png");
+    warning->triggerButtonClick("Use Unlimited");
+    loop->runDispatchLoopUntil(100);
     REQUIRE(mode->getText() == "Unlimited");
+    CHECK(mode->findColour(juce::ComboBox::textColourId) == theme::danger);
+    if (auto* view = mode->findParentComponentOfClass<juce::Viewport>())
+        view->setViewPosition(0, mode->getY() - 230);
+    shot(panel, "settings-dark.png");
+    theme::apply(ThemeMode::Light);
+    look.refreshColours();
+    panel.sendLookAndFeelChange();
+    checkRedMenu();
+    CHECK(mode->findColour(juce::ComboBox::textColourId) == theme::danger);
+    shot(panel, "settings-light.png");
+    theme::apply(ThemeMode::Dark);
+    look.refreshColours();
+    panel.sendLookAndFeelChange();
     CHECK(changed.analysisWorkers() == availableAnalysisWorkers());
     CHECK_FALSE(threads->isEnabled());
     CHECK(threads->getText() == juce::String(availableAnalysisWorkers())
                               + (availableAnalysisWorkers() == 1 ? " thread" : " threads"));
     CHECK(threads->getNumItems() == 8);
     mode->setSelectedId(4, juce::sendNotificationSync);
+    CHECK(mode->findColour(juce::ComboBox::textColourId) == theme::text);
     CHECK(threads->getSelectedId() == 8);
     panel.setPluginMode(true);
     CHECK_FALSE(mode->isVisible());
     CHECK_FALSE(threads->isVisible());
+    panel.setLookAndFeel(nullptr);
 }
 
 TEST_CASE("Cache limit and crash consent are standalone settings", "[settings][navigation]")

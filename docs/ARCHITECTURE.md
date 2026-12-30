@@ -66,6 +66,17 @@ surplus workers on a lower limit. Spectral jobs take their budget at startup. Th
 extraction queue scales independently of the 64-row SQL verification batch. Catalog writes
 remain serialized. Memory use grows with the number of active decoders.
 
+Since 0.11.1 both load selectors require confirmation before enabling Unlimited.
+An older saved Unlimited setting without `unlimitedConfirmed` loads as Balanced.
+For limits above four, indexing, Smart and bulk spectral analysis admit two workers initially
+and add two slots every 60 ms until the requested limit is reached. Lowering
+the limit parks surplus workers at their next checkpoint. At more than four
+workers or a multi-worker limit covering all available logical processors,
+indexing, Smart analysis and bulk spectrogram workers take an 8 ms break at
+the next checkpoint after 40 ms. The timer belongs to the worker and spans
+short files. These are scheduling targets. They cannot bound temperature,
+power or the time spent in a blocking decoder. Playback never uses this path.
+
 Smart analysis decodes its own prefix in 16,384-frame blocks with pause and cancellation checks. Its PCM limit is 64 MiB per worker, with a shorter time limit of 15, 30 or 60 seconds depending on the analysis requested. This limit excludes decoder internals, feature extraction and other jobs. The optional Release tests `[big-bench]`, `[.large-file]` and `[rf64-scale]` cover ten minutes of stereo PCM, a 1.2 GB file with a final impulse and RF64 beyond 4 GiB. Allow at least 5 GiB of temporary disk space for the RF64 fixture.
 
 Discovery uses the existing version column. A pending row (-2) has no content hash or measurements. Name search, direct preview and favorites work immediately. Hide empty keeps an unknown peak visible. Similarity and the automatic Smart worklist skip pending rows. Full and new-only rescans finish them even if their timestamps match. Cancellation leaves the last committed chunk intact. Older full scans see an unfamiliar version and reanalyze. The existing metadata-only version (-1) still denotes a completed container. No catalog migration is required.

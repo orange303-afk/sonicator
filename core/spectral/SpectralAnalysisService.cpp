@@ -1,4 +1,5 @@
 #include "core/jobs/AnalysisWorkers.h"
+#include "core/jobs/AnalysisPermit.h"
 #include "SpectralAnalysisService.h"
 #include "OverviewParams.h"
 #include "core/audio/SonicatorFormats.h"
@@ -9,7 +10,8 @@ namespace sonicator
 {
 namespace
 {
-SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& cancel, ScanIssues::Watch& watch)
+SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& cancel,
+                              ScanIssues::Watch& watch, int workers)
 {
     juce::AudioFormatManager formats;
     registerSonicatorFormats(formats);
@@ -28,7 +30,11 @@ SpectrogramGrid buildOverview(const juce::File& file, const std::atomic<bool>& c
     };
     const auto params = overviewParams((double) reader->lengthInSamples / reader->sampleRate);
     return computeSpectrogram(read, (int) std::lround(reader->sampleRate), channels, 0,
-                              reader->lengthInSamples, params, [&cancel] { return cancel.load(); });
+                              reader->lengthInSamples, params, [&cancel, workers]
+                              {
+                                  AnalysisPacing::checkpoint(workers);
+                                  return cancel.load();
+                              });
 }
 } // namespace
 
@@ -208,8 +214,18 @@ void SpectralAnalysisService::run(FileLoader load)
         total = (int)files.size();
         if (!checkSpace(files)) cancelling = true;
         std::atomic<size_t> next { 0 };
-        const auto work = [this, &files, &next]
+        // Bulk spectra use a fixed limit. Gate admission once per thread,
+        // then pace inside the spectrogram without locking for each column.
+        const int count = juce::jlimit(1, workerCount, (int)files.size());
+        std::atomic<int> limit { count }, active { 0 };
+        std::mutex admission;
+        std::condition_variable changed;
+        AnalysisPacing ramp;
+        const bool paused = false;
+        const auto work = [&, this]
         {
+            AnalysisPermit permit(admission, changed, paused, limit, active, ramp);
+            if (permit.shouldStop([&] { return cancelling || fatalError || next >= files.size(); })) return;
             for (;;)
             {
                 if (cancelling.load() || fatalError.load()) return;
@@ -231,7 +247,8 @@ void SpectralAnalysisService::run(FileLoader load)
                         const auto grid = [&]
                         {
                             ScanIssues::Watch watch(issues, file.getFullPathName());
-                            return buildOverview(file, cancelling, watch);
+                            AnalysisPacing::checkpoint(count);
+                            return buildOverview(file, cancelling, watch, count);
                         }();
                         if (cancelling.load()) return;
                         const auto canPublish = [&] { return !cancelling.load() && key == spectrumCacheKey(file); };
@@ -255,7 +272,6 @@ void SpectralAnalysisService::run(FileLoader load)
 
         folder.createDirectory();
         std::vector<std::thread> workers;
-        const int count = juce::jlimit(1, workerCount, (int)files.size());
         workers.reserve(count);
         try
         {

@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
+#include <functional>
 #include <vector>
 
 namespace sonicator {
@@ -48,7 +49,8 @@ public:
     static constexpr int dimensions() { return 84; }
     static constexpr int version() { return 2; }
 
-    static FeatureVectorV2 extract(const juce::AudioBuffer<float>& buffer, double sampleRate);
+    static FeatureVectorV2 extract(const juce::AudioBuffer<float>& buffer, double sampleRate,
+                                   const std::function<bool()>& cancel = {});
     static juce::StringArray dimensionNames();
 };
 

@@ -293,6 +293,10 @@ TEST_CASE("Analysis load persists and rejects invalid settings", "[settings][ana
         CHECK(analysisWorkerLimit(n * 2, n) == n);
     }
     CHECK(analysisWorkerLimit(0, 0) == 1);
+    // Upgrades from 0.11.0 must not start an unacknowledged Unlimited scan.
+    REQUIRE(path.replaceWithText(R"({"analysisLoad":5,"customWorkers":7})"));
+    CHECK(store.load().analysisLoad == AppSettings::Load::Balanced);
+    CHECK(store.load().customWorkers == 7);
     REQUIRE(store.load().autoSmartAnalysis);
     store.update([](AppSettings& s) { s.autoSmartAnalysis = false; });
     CHECK_FALSE(store.load().autoSmartAnalysis);

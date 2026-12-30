@@ -476,7 +476,8 @@ SmartCollection SmartAnalysisService::collect(const SampleRecord& record, Cancel
         FeatureVectorV2 v2;
         if (needUcsAudio || (needAcoustic && needAdaptiveV2) || record.fileHash.isNotEmpty())
         {
-            v2 = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate);
+            v2 = FeatureExtractorV2::extract(audio.buffer, audio.sampleRate, cancel);
+            if (v2.error == "Cancelled") return out;
             if (v2.ok() && record.fileHash.isNotEmpty())
             {
                 MlFeedbackRepository::SampleVector sv;
@@ -637,6 +638,7 @@ public:
     using Task = std::packaged_task<SmartCollection()>;
 
     ExtractionPool(std::mutex& m, std::condition_variable& cv) : pauseMutex(m), pauseCondition(cv) {}
+    AnalysisPacing ramp;
     bool stoppingWhileLocked() const { return stopping; }
 
     void grow(int count)
@@ -742,7 +744,7 @@ struct SmartAnalysisService::PendingSample
                 return collect(source, [&] { watch.beat(); return owner.cancelled.load(); });
             }
             AnalysisPermit permit(owner.pauseMutex, owner.pauseCondition, owner.paused,
-                                  owner.workerLimit, owner.activeWorkers);
+                                  owner.workerLimit, owner.activeWorkers, pool.ramp);
             const auto stop = [&] { return owner.cancelled || pool.stoppingWhileLocked(); };
             if (permit.shouldStop(stop)) return SmartCollection{};
             ScanIssues::Watch watch(owner.issues, source.filePath);
