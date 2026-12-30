@@ -128,13 +128,17 @@ const metadata = {
 
 const escape = (text) => text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
-export function head({ key, url }, version, repo) {
-  const [label, summary] = metadata[key];
+export function head(entry, version, repo) {
+  const { key, url } = entry;
+  const [label, summary] = entry.summary
+    ? [entry.seoTitle ?? entry.title, entry.summary]
+    : metadata[key];
   const home = key === "home";
   const title = escape(label + (label.includes("SONICATOR") ? "" : " | SONICATOR"));
   const description = escape(summary);
   const canonical = origin + url;
-  const image = origin + "/library.webp";
+  const image = origin + "/" + (entry.image ?? "library") + ".webp";
+  const alt = escape(entry.alt ?? "SONICATOR sample library, analysis panel and waveform preview");
   const schema = {
     "@context": "https://schema.org",
     "@type": home ? "SoftwareApplication" : "TechArticle",
@@ -164,7 +168,7 @@ export function head({ key, url }, version, repo) {
 <meta property="og:description" content="${description}">
 <meta property="og:url" content="${canonical}">
 <meta property="og:image" content="${image}">
-<meta property="og:image:alt" content="SONICATOR sample library, analysis panel and waveform preview">
+<meta property="og:image:alt" content="${alt}">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">${JSON.stringify(schema).replaceAll("<", "\\u003c")}</script>`;
 }

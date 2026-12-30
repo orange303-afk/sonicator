@@ -1,3 +1,4 @@
+import { guides } from "./guides.mjs";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -20,6 +21,9 @@ async function read(path) {
     assert(html.includes('"softwareVersion":"' + version + '"'), "application metadata");
     assert(html.includes("What’s new in " + version), "homepage version");
     assert(html.includes('href="/manual/"'), "manual link");
+  } else if (!path.startsWith("/manual/")) {
+    assert(html.includes('class="guide"'), path + " guide");
+    assert(html.includes('href="/manual/'), path + " reference");
   } else {
     assert(html.includes("Manual / " + version + "<"), path + " version");
     assert(html.includes('href="' + pdf + '"'), path + " PDF link");
@@ -28,10 +32,14 @@ async function read(path) {
 }
 
 async function verify() {
-  await read("/");
+  const home = await read("/");
   const toc = await read("/manual/");
   const pages = [...new Set([...toc.matchAll(/href="(\/manual\/[a-z0-9-]+\/)"/g)].map(m => m[1]))];
   assert.equal(pages.length, 29, "manual navigation");
+  for (const { url } of guides) {
+    assert(home.includes('href="' + url + '"'), url + " homepage link");
+    pages.push(url);
+  }
   const [map, robots] = await Promise.all(["/sitemap.xml", "/robots.txt"].map(async path => {
     const response = await fetch(origin + path, { signal: AbortSignal.timeout(20000), redirect: "error" });
     assert.equal(response.status, 200, path);
@@ -45,7 +53,7 @@ async function verify() {
   }));
   const r = await fetch(pdf, { method: "HEAD", signal: AbortSignal.timeout(30000) });
   assert.equal(r.status, 200, "release PDF");
-  console.log("Verified", tag, "on the homepage, all 30 manual pages and the PDF download");
+  console.log("Verified", tag, "on the homepage, all guides, 30 manual pages and the PDF download");
 }
 
 // The release event also starts Gumroad publication. Allow the website rollout

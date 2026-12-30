@@ -1,3 +1,4 @@
+import { guides } from "../guides.mjs";
 import fs from "node:fs";
 fs.mkdirSync("../outputs/site-review", { recursive: true });
 import { chromium } from "playwright";
@@ -124,6 +125,17 @@ for (const width of [360, 390, 640, 768, 1280, 1920]) {
     await page.evaluate(() => scrollTo(0, 0));
     await snap("mobile");
   }
+  for (const entry of guides) {
+    await page.goto(entry.url);
+    await page.evaluate(() => document.fonts.ready);
+    assert(await page.evaluate(() =>
+      document.body.scrollWidth <= innerWidth &&
+      document.querySelector(".guide-visual img").naturalWidth > 0 &&
+      document.querySelector("header nav").getBoundingClientRect().right <= innerWidth
+    ), width + " " + entry.key);
+    if ([390, 1280].includes(width) && ["reaper", "linux", "sample-manager"].includes(entry.key))
+      await snap(entry.key + "-" + width);
+  }
   for (const entry of book) {
     await page.goto(entry.url);
     assert(
@@ -157,6 +169,10 @@ const plain = await browser.newPage({
 });
 await plain.goto("/");
 assert(await plain.locator(".fallback").isVisible());
+await plain.locator('header a[href="/#guides"]').click();
+await plain.locator('#guides a[href="/reaper/"]').click();
+await plain.locator('.guide-body a[href="/manual/plugin/#reasonicator-for-reaper"]').click();
+assert(plain.url().endsWith("/manual/plugin/#reasonicator-for-reaper"));
 await plain.goto("/manual/selection/#selecting-a-range");
 assert(
   await plain

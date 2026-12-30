@@ -27,7 +27,7 @@ that bindings and routing are unchanged and production still serves the recorded
 version. Deploy the new version at 100 percent. Do not change DNS.
 
 Run `npm --prefix site run verify:live` from the same build. This compares the
-31 public HTML responses with local output and runs the Chrome checks on production.
+47 public HTML responses with local output and runs the Chrome checks on production.
 Allow caches to settle and retry on mismatches. If a broken deployment persists,
 restore the recorded version split and fix the build before publishing again.
 The GitHub workflow **Verify release website** independently checks the public
@@ -46,6 +46,15 @@ Keep the Cloudflare redirect rule for the apex over HTTP and for www over
 both protocols. It preserves paths and query strings. The live check verifies
 these redirects, the sitemap and the crawl policy alongside the HTML pages.
 Keep the search consoles' DNS verification records across website deployments.
+
+## Practical guides
+
+The homepage directory, guide pages and links from relevant manual chapters use
+`guides.mjs` and `guide-layout.mjs`. Each guide has a stable key for its public URL,
+an existing screenshot, a chapter link with an optional anchor and two related guides.
+Use the release version when generating filenames and commands. The Linux guide
+links directly to the AppImage and Debian package. Keep these links in sync with
+the release assets. All 16 guides are static HTML and work with JavaScript disabled.
 
 ## Sources
 

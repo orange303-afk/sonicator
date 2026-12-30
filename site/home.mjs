@@ -1,3 +1,4 @@
+import { guideIndex } from "./guide-layout.mjs";
 const zones = [
   [
     0,
@@ -160,6 +161,7 @@ ${Object.entries(modes)
 <div class="copy"><h3>Scan on your schedule</h3><p>Search and preview files as they appear. Scans with more than four workers start gradually and take short breaks to reduce CPU load. Switch to Eco or Balanced while recording. Unlimited can use every logical processor and asks for confirmation before you enable it. <a href="/manual/folders/#the-first-scan-and-its-controls">Scan controls</a></p>
 <h3>Clean up an archive</h3><p>Review duplicates, silent files and unwanted takes before deleting them. Replace identical copies with symbolic links or pair left and right channels in the browser without changing the source files.</p>
 <h3>Recover and relocate</h3><p>SONICATOR reads file headers to identify supported audio with missing or damaged extensions. Move a catalog to another computer, reconnect its folders and keep the analysis. The database is backed up automatically before relocation.</p></div></section>
+${guideIndex()}
 <section id="about" class="band"><div class="portrait">${img("ilya", "Ilya Orange")}</div><div class="bio"><h2>Ilya Orange</h2><p>Ilya Orange created SONICATOR. He is a sound designer and producer with a background in music and game development. He writes music and designs sounds for video games and advertising. He also releases music as Naukograd and Legobyte.</p>
 <h3>Listen on Bandcamp</h3><p><a href="https://ilyaorange.bandcamp.com/">Ilya Orange</a> / <a href="https://naukograd.bandcamp.com/">Naukograd</a> / <a href="https://legobyte.bandcamp.com/">Legobyte</a></p>
 <p>You’ll also find his music on Spotify, Apple Music, Deezer, Tidal and Yandex Music.</p>

@@ -1,3 +1,5 @@
+import { guides } from "./guides.mjs";
+import { chapterGuides, renderGuide } from "./guide-layout.mjs";
 import { head, origin, sitemap } from "./seo.mjs";
 import fs from "node:fs";
 import sharp from "sharp";
@@ -77,19 +79,21 @@ function img(n, alt, lazy = true) {
   return `<img src="/${n}.webp" ${dims[n]} alt="${alt}" ${lazy ? 'loading="lazy"' : ""}>`;
 }
 const repo = "https://github.com/orange303-afk/sonicator";
-function page({ url, key }, body) {
+function page(entry, body) {
+  const { url } = entry;
   const dir = "dist" + url;
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     output(url.slice(1) + "index.html"),
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${head({ key, url }, version, repo)}<link rel="stylesheet" href="/site.css"><script type="module" src="/ui.mjs"></script></head><body class="container"><header><a href="/">${img("logo", "SONICATOR home", false)}</a><nav><a href="/#explore">Explore</a><a href="/#formats">Formats</a><a href="/manual/">Manual</a><a href="/#about">About</a></nav><a class="cta" href="${repo}/releases/tag/v${version}">Download for free <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14L14 2M3 2H14V13" fill="none" stroke="currentColor" stroke-width="2"/></svg></a></header>${body}</body></html>`,
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${head(entry, version, repo)}<link rel="stylesheet" href="/site.css"><script type="module" src="/ui.mjs"></script></head><body class="container"><header><a href="/">${img("logo", "SONICATOR home", false)}</a><nav><a href="/#explore">Explore</a><a href="/#formats">Formats</a><a href="/#guides">Guides</a><a href="/manual/">Manual</a><a href="/#about">About</a></nav><a class="cta" href="${repo}/releases/tag/v${version}">Download for free <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14L14 2M3 2H14V13" fill="none" stroke="currentColor" stroke-width="2"/></svg></a></header>${body}</body></html>`,
   );
 }
 const homepage = { key: "home", url: "/" };
-const pages = [homepage, ...book];
+const pages = [homepage, ...book, ...guides];
 fs.writeFileSync(output("sitemap.xml"), sitemap(pages));
 fs.writeFileSync(output("robots.txt"), "User-agent: *\nAllow: /\n\nSitemap: " + origin + "/sitemap.xml\n");
 page(homepage, home(img, repo, version));
+for (const guide of guides) page(guide, renderGuide(guide, img, repo, version));
 
 for (const [i, b] of book.entries()) {
   const $ = b.$;
@@ -151,7 +155,7 @@ for (const [i, b] of book.entries()) {
       : "";
   page(
     b,
-    `<main class="book"><details class="toc" open><summary>Contents</summary><strong>Manual / ${version}</strong><a href="${repo}/releases/download/v${version}/sonicator-manual.pdf">Download PDF</a>${index}</details><article>${$.html()}<footer>${adjacent(book[i - 1], "prev")}${adjacent(book[i + 1], "next")}</footer></article></main><dialog aria-label="Enlarged screenshot"><button>Close</button><img alt=""></dialog>`,
+    `<main class="book"><details class="toc" open><summary>Contents</summary><strong>Manual / ${version}</strong><a href="${repo}/releases/download/v${version}/sonicator-manual.pdf">Download PDF</a>${index}</details><article>${$.html()}${chapterGuides(b.url)}<footer>${adjacent(book[i - 1], "prev")}${adjacent(book[i + 1], "next")}</footer></article></main><dialog aria-label="Enlarged screenshot"><button>Close</button><img alt=""></dialog>`,
   );
 }
 for (const { url } of pages) {
@@ -170,7 +174,7 @@ for (const { url } of pages) {
       throw Error(url + " " + href);
   });
 }
-console.log(book.length + " manual entries, local links checked");
+console.log(pages.length, "pages, including", guides.length, "guides, local links checked");
 
 for (const path of fs.readdirSync(out, { recursive: true })) {
   const stat = fs.lstatSync(out + path);
