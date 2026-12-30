@@ -1,89 +1,65 @@
 # SONICATOR
 
-**A free, open-source audio sample manager and browser for Windows, macOS and Linux.**
+**A free, open-source sample manager for music producers and sound designers on Windows, macOS and Linux.**
 
-[Website](https://sonicator.app/) · [User manual](https://sonicator.app/manual/) · [Download](https://github.com/orange303-afk/sonicator/releases/latest)
+Drop in a snare you like to find similar hits across your drives. Take a single footstep from a field recording and drag it straight into your DAW.
+SONICATOR indexes your existing folders in place. You can search and listen offline without an account.
 
-[Search your library](https://sonicator.app/manual/search/) · [REAPER, VST3 and AU](https://sonicator.app/manual/plugin/) · [Supported formats](https://sonicator.app/manual/formats/)
+**[Download the latest release](https://github.com/orange303-afk/sonicator/releases/latest)** · [Explore the interface](https://sonicator.app/) · [User manual](https://sonicator.app/manual/) · [Compare sample browsers](https://sonicator.app/compare/)
 
 [![CI](https://github.com/orange303-afk/sonicator/actions/workflows/ci.yml/badge.svg)](https://github.com/orange303-afk/sonicator/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
-[![The SONICATOR workspace](docs/manual/assets/workspace.png)](docs/manual/assets/workspace.png)
+[![SONICATOR showing the folder tree, searchable sample list, audio analysis and waveform preview](docs/manual/assets/workspace.png)](https://sonicator.app/)
 
-*The library at work: tags, smart Type/BPM/Key, the Analysis card and the preview band, over a
-313-file test library. [Read the user manual (PDF).](docs/manual/sonicator-manual.pdf)*
+## Try it with one sample pack
 
-SONICATOR turns the sample folders you already have into a library you can actually search. Point
-it at a pack, a drive, an old sampler collection; it builds an index of names, formats, measured
-audio features, tags and metadata, and then gets out of the way. Preview anything, drag it into a
-DAW, tag it, correct its tempo, find its twins. The audio is never imported, moved or rewritten by
-browsing — the catalog is a database beside your files, not a second copy of them.
+1. Open the standalone app, choose **Library → Add folder** and pick a folder of loops or one-shots. You can browse as it scans.
+2. Select a sound to hear it. Right-click and choose **Find similar** to see close matches across your indexed folders. You can also drop a reference file onto the window.
+3. Drag a file into your DAW, or highlight a section of the waveform and drag the selection to export just that part as a WAV.
 
-No account. No cloud library. Your audio never leaves the computer. The application works offline;
-the only network actions are ones you start yourself (an update check, a report you submit in your
-browser, and an optional anonymous feedback contribution, off by default). Every feature below is
-in the build today; the manual states the limits where they matter.
+Once SONICATOR has analyzed the folder, try these searches. Save a search as a smart collection to pick up new matches as your library grows.
 
-[User manual](docs/manual/sonicator-manual.pdf) · [Build](#build) · [Tests](#tests) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/BACKLOG.md)
+| Find | Type in the search field |
+| --- | --- |
+| Kicks shorter than a second | `type:kick dur:<1` |
+| Samples in A minor from 120 to 130 BPM | `bpm:120-130 key:Am` |
+| Favorite footstep effects with Sound Design enabled | `category:FOOTSTEPS star:yes` |
+| REX2 loops across all indexed folders | `ext:rx2` |
 
-Sonicator is free, but you can support further development:
-
-https://ko-fi.com/ilyaorange
-
-https://ilyaorange.gumroad.com/
-
-https://boosty.to/ilyaorange
-
+[Search syntax](https://sonicator.app/manual/search/) · [Find similar sounds](https://sonicator.app/find-similar-sounds/) · [Organize a library](https://sonicator.app/sample-manager/)
 
 ## What it does
 
-- **Indexes without touching.** Recursive scans with Pause / Cancel, incremental *Rescan*, *Rescan
-  and analyze new files*, hash-based duplicate groups, missing-file tracking and full SHA-256
-  identity. Originals are opened read-only.
-- **Reads WavPack** (`.wv`) in mono and stereo, including integer PCM and floating-point files.
-  Hybrid files play from their main stream only. Correction files (`.wvc`) are excluded from indexing.
-- **Finds in one field.** Plain words across names and paths, masks (`*.rx2`, `kick_*`), `ext:wav`,
-  `type:kick`, `tag:909`, `key:Am`, `note:C4`, `genre:house`, `name:kick`, `star:yes`, quoted
-  phrases, `-term` exclusions, `kick|snare` alternatives, numeric ranges (`bpm:120-130`, `dur:<2`,
-  `size:>10mb`, `rate:44.1khz`, `ch:2`) and a ten-item search history. Rest the pointer on the
-  magnifier for the reference card.
-- **Speaks sound design when asked.** The Sound Design module (off by default, Settings → Plugins)
-  adds Universal Category System categories — FOLEY, FOOTSTEPS, WEAPONS, AMB and the rest — as a
-  `CATEGORY` column, a category filter and `category:` search. Assign one from the row menu or read it
-  from a UCS file name such as `FEETHmn_Footsteps-Concrete_01.wav`.
-- **Finds by sound.** *Find similar...* ranks the whole catalog by acoustic closeness and shows the
-  results in the main table behind a `Similar: <file>` chip; a file dropped on the window works as a
-  reference without being catalogued. *Describe library for similar search...* prepares the whole
-  catalog once, resumably.
-- **Makes the library yours.** Coloured tags, a tag filter and Favorites; AutoTag proposes
-  instrument tags from filenames and metadata and waits for your review; Type, BPM, Key and Genre
-  can be corrected by hand, with the automatic value kept underneath.
-- **Auditions and shapes.** Auto Preview, loop, skip silence and MIDI preview; a waveform selection
-  exports exactly that range; a waveform editor trims, fades, normalizes, reverses and converts to
-  mono in an edit buffer, writing only when you choose *Overwrite* or *Save copy*; Split by silence,
-  Extract samples and Normalize selected work in batches.
-- **Shows the library as a map.** The Cloud view lays tagged files out as islands by tag and timbre,
-  with hover audition, a camera history and non-destructive drag out.
-- **Moves audio out.** Drag one file, many files or a prepared selection WAV; Batch Processing runs
-  an ordered chain (DC, trim, normalize, gain, fades, split) into WAV, AIFF, FLAC, MP3 or OGG with
-  naming, dither and conflict policies, a preview and a per-output report.
-- **Follows you into the DAW.** The SONICATOR VST3/AU plug-in shares the same catalog and settings,
-  stores its selection and size in the project, and adds Match BPM / Match Scale for loops.
-- **Plays the library over MIDI.** [SONICATOR Play](docs/PLAY.md) is a sampler instrument with
-  Oneshot, Loop, Slice and Instrument modes. Select it in the Windows or macOS installer.
-  [ReaSonicator](docs/REASONICATOR.md) can load a library sample into Play from REAPER.
-- **Reads the awkward formats.** REX2 slices, SoundFont 2, EXS24/NKI/SFZ instruments, MOD/XM/S3M
-  and XI trackers, E-mu EBL, Kurzweil banks, Akai volumes, VOC and ISO/BIN/CUE disc images — with
-  honest limits stated where they apply.
+- **Audition loops in your session.** The [VST3 and AU browser](https://sonicator.app/sample-browser-vst/) shares the standalone catalog. Match BPM follows the host tempo. Match Scale lets you choose a target key before you drag a compatible loop onto a track.
+- **Browse inside REAPER.** Dock [ReaSonicator](https://sonicator.app/reaper/) beside the arrangement, listen through REAPER and drag a file or a waveform selection onto a track.
+- **Play your library over MIDI.** Load a one-shot, loop, sliced break or supported multisample in [SONICATOR Play](docs/PLAY.md). Send a sound directly from ReaSonicator to the sampler.
+- **Edit a recording by ear and by sight.** Trim, fade, reverse or normalize a waveform. In [Spectrum](https://sonicator.app/manual/editor/#selecting-inside-the-spectrum), draw around a sound to audition and export only the selected time and frequency range.
+- **Organize sound effects.** Enable [Sound Design](https://sonicator.app/sound-effects-manager/) for Universal Category System (UCS) search. Review AutoTag suggestions, correct categories and write UCS metadata to supported files.
+- **Explore old sampler libraries.** Browse [REX2 slices](https://sonicator.app/rx2-to-wav/), [SoundFont 2 banks](https://sonicator.app/extract-sf2-samples/) and [Akai discs](https://sonicator.app/akai-sample-libraries/) alongside everyday WAV, AIFF, FLAC, WavPack, MP3 and M4A files. Check [format support](https://sonicator.app/manual/formats/) for details on EXS24, NKI, SFZ, E-mu EBL, Kurzweil banks, tracker modules and disc images.
+- **Prepare a pack.** Review [byte-identical duplicates](https://sonicator.app/duplicate-sample-finder/), split recordings at silent gaps, then [batch convert](https://sonicator.app/sample-converter/) to WAV, AIFF, FLAC, MP3 or OGG.
 
-[![The SONICATOR Cloud view](docs/manual/assets/cloud-mid.png)](docs/manual/assets/cloud-mid.png)
+[![SONICATOR Cloud view with colored samples grouped by tag and timbre](docs/manual/assets/cloud-mid.png)](https://sonicator.app/manual/cloud/)
 
-*The same library as a map. Islands are tags, points are files, hover auditions a point, and the
-camera keeps its history. [How the map is built →](docs/CLOUD_MAP.md)*
+*Explore by ear in [Cloud](https://sonicator.app/manual/cloud/). Each point is a tagged file on your drives. Hover to hear it, then move to a neighboring sound to compare. [How the map works](docs/CLOUD_MAP.md).*
 
-Built for people who have a hundred thousand samples and no patience for a cloud sample manager.
+## Choose your download
+
+[GitHub releases](https://github.com/orange303-afk/sonicator/releases/latest) and [Gumroad](https://ilyaorange.gumroad.com/l/sonicator) offer the same free downloads. Start with the standalone app to scan your folders.
+
+| System | Download | Included |
+| --- | --- | --- |
+| Windows 10 or later, x64 | MSI | Standalone, VST3 browser, optional SONICATOR Play and ReaSonicator |
+| macOS 11 or later, Apple silicon or Intel | Universal PKG | Standalone, VST3 and AU browser, optional SONICATOR Play and ReaSonicator |
+| macOS 10.15, Intel | Intel PKG | Same components as the universal Mac installer |
+| [Linux](https://sonicator.app/linux/), x86-64 | AppImage or DEB | Standalone preview |
+
+**Your library stays local.** Scanning and browsing leave your originals in place. The standalone app checks GitHub for updates on launch. Automatic crash reports and contributions to the classification model are optional and off by default. [Privacy details](docs/PRIVACY.md).
+
+**Support development** · [Ko-fi](https://ko-fi.com/ilyaorange) · [Gumroad](https://ilyaorange.gumroad.com/l/sonicator) · [Boosty](https://boosty.to/ilyaorange)
+
+[PDF manual](docs/manual/sonicator-manual.pdf) · [Build from source](#build) · [Tests](#tests) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/BACKLOG.md)
 
 ## Build
 
@@ -93,7 +69,7 @@ CMake builds the locked media crate as a static library. No Rust installation is
 to run SONICATOR.
 
 Requirements: CMake >=3.22, Git, C++20 compiler, macOS Command Line Tools/Xcode or Visual Studio 2022 with Desktop C++ workload and Windows SDK, or on Linux the JUCE system packages listed under [Linux](#linux).
-The first configure downloads pinned JUCE 9.0.5 and Catch2 3.7.1; subsequent application use is offline.
+The first configure downloads pinned JUCE 9.0.5 and Catch2 3.7.1.
 SQLite 3.47.2 is bundled. See [dependency/licensing notes](docs/DEPENDENCIES.md) and the
 [third-party notices](THIRD_PARTY_NOTICES.md) before distribution.
 
@@ -192,7 +168,7 @@ The source sample rate and channel count are preserved; 16-bit sources stay 16-b
 
 **Settings → REPORT** opens a new GitHub issue with the template and environment already filled in:
 bug report, feature request, or format/bank support (attach the smallest sample that reproduces it).
-Nothing is sent automatically; the report opens in your browser and you submit it.
+Review the draft in your browser and submit it when ready. [Automatic crash reporting](docs/PRIVACY.md#optional-automatic-crash-reporting) is a separate opt-in setting.
 
 The application writes a rolling log to `~/Library/Logs/Sonicator/sonicator.log` (Windows:
 `%APPDATA%\Sonicator\logs\sonicator.log`, Linux: `~/.config/Sonicator/logs/sonicator.log`), rotated at 2 MB into a single `sonicator.1.log`. A crash
@@ -317,7 +293,7 @@ The large-file test creates a sparse 1.2 GB WAV, decodes eight blocks and cancel
 - WAV/AIFF physical audio-chunk boundaries are checked before analysis/preview; inaccurate outer RIFF/FORM sizes and appended ancillary metadata are tolerated when the actual audio payload is complete. Compressed-format integrity still depends on the decoder; this is not a forensic file-repair validator. RF64 extended tables for non-data chunks are not supported.
 - Read-ahead keeps decoding away from the real device callback. JUCE's transport/player use internal locks; this is a practical browser preview, not a formally lock-free realtime engine.
 - Windows, Intel macOS, Linux, physical listening/latency and release packaging still need platform/user verification. External file drag (library rows and selection WAVs) is verified on macOS only; Windows and Linux use the same JUCE file-URL path and must be checked separately. On Linux, **Copy** writes newline-separated paths rather than file references.
-- The VST3/AU plugin `SONICATOR` shares the application's live catalog and settings, keeps its selection and window size in the DAW project, and disables scanning and file processing inside the plugin. Host acceptance in Live 12, REAPER, Cubase 15 and Bitwig is still manual, and Match BPM / Match Scale are P2. See `docs/PLUGIN.md`.
+- The VST3/AU plugin `SONICATOR` shares the application's live catalog and settings, keeps its selection and window size in the DAW project, and disables scanning and file processing inside the plugin. Host acceptance in Live 12, REAPER, Cubase 15 and Bitwig is still manual, including checks for Match BPM and Match Scale. See `docs/PLUGIN.md`.
 
 ## License
 
