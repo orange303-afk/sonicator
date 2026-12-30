@@ -1,6 +1,10 @@
 # SONICATOR
 
-**Intelligent Sample Explorer — a local sample browser for macOS, Windows and Linux.**
+**A free, open-source audio sample manager and browser for Windows, macOS and Linux.**
+
+[Website](https://sonicator.app/) · [User manual](https://sonicator.app/manual/) · [Download](https://github.com/orange303-afk/sonicator/releases/latest)
+
+[Search your library](https://sonicator.app/manual/search/) · [REAPER, VST3 and AU](https://sonicator.app/manual/plugin/) · [Supported formats](https://sonicator.app/manual/formats/)
 
 [![CI](https://github.com/orange303-afk/sonicator/actions/workflows/ci.yml/badge.svg)](https://github.com/orange303-afk/sonicator/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)

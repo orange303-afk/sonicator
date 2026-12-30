@@ -14,7 +14,10 @@ async function read(path) {
   assert.equal(response.status, 200, path);
   const html = await response.text();
   assert(html.includes('href="' + repo + '/tag/' + tag + '"'), path + " release link");
+  assert(html.includes('rel="canonical" href="' + url + '"'), path + " canonical");
+  assert(html.includes('property="og:url" content="' + url + '"'), path + " Open Graph URL");
   if (path === "/") {
+    assert(html.includes('"softwareVersion":"' + version + '"'), "application metadata");
     assert(html.includes("What’s new in " + version), "homepage version");
     assert(html.includes('href="/manual/"'), "manual link");
   } else {
@@ -29,6 +32,14 @@ async function verify() {
   const toc = await read("/manual/");
   const pages = [...new Set([...toc.matchAll(/href="(\/manual\/[a-z0-9-]+\/)"/g)].map(m => m[1]))];
   assert.equal(pages.length, 29, "manual navigation");
+  const [map, robots] = await Promise.all(["/sitemap.xml", "/robots.txt"].map(async path => {
+    const response = await fetch(origin + path, { signal: AbortSignal.timeout(20000), redirect: "error" });
+    assert.equal(response.status, 200, path);
+    return response.text();
+  }));
+  assert(robots.includes("Sitemap: " + origin + "/sitemap.xml"), "sitemap discovery");
+  const locations = [...map.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
+  assert.deepEqual(locations.sort(), ["/", "/manual/", ...pages].map(p => origin + p).sort());
   await Promise.all(Array.from({ length: 4 }, async () => {
     while (pages.length) await read(pages.shift());
   }));

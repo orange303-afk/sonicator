@@ -34,6 +34,19 @@ The GitHub workflow **Verify release website** independently checks the public
 release links, manual version on every page and availability of the PDF. Rerun it
 with the tag if a delayed rollout exceeded its polling window.
 
+## Search and link previews
+
+`seo.mjs` defines the public origin, titles and descriptions by chapter key.
+When adding a chapter, update both its slug and its metadata. The build uses
+the same list for navigation, canonical URLs and `sitemap.xml`. It also emits
+`robots.txt`, Open Graph tags and JSON-LD. The homepage software version and
+download link follow the release tag. The site has no tracking requirement.
+
+Keep the Cloudflare redirect rule for the apex over HTTP and for www over
+both protocols. It preserves paths and query strings. The live check verifies
+these redirects, the sitemap and the crawl policy alongside the HTML pages.
+Keep the search consoles' DNS verification records across website deployments.
+
 ## Sources
 
 The include order, parts and version come from docs/manual/manual.typ. An HTML adapter replaces the print style in memory. Typst compiles each chapter, then Cheerio adds links, heading IDs and navigation. The first chapter lives at /manual/. Keep the explicit slug list in manual.mjs in sync with future chapters. PDF sources stay unchanged.

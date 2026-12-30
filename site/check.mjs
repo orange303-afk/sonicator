@@ -9,7 +9,7 @@ const live = process.argv.includes("--live");
 const release = "https://github.com/orange303-afk/sonicator/releases/";
 const types = {
   html: "text/html", css: "text/css", mjs: "text/javascript", json: "application/json",
-  woff2: "font/woff2", webp: "image/webp", txt: "text/plain",
+  woff2: "font/woff2", webp: "image/webp", txt: "text/plain", xml: "application/xml",
 };
 const files = new Map();
 for (const name of fs.readdirSync("dist", { recursive: true })) {
@@ -41,7 +41,17 @@ if (!live) {
 const origin = live ? "https://sonicator.app" : "http://127.0.0.1:" + server.address().port;
 try {
   if (live) {
-    const pages = ["/", ...book.map(b => b.url)];
+    const pages = ["/", "/sitemap.xml", ...book.map(b => b.url)];
+    // Cloudflare may prepend managed comments to robots.txt.
+    const robots = await fetch(origin + "/robots.txt", { signal: AbortSignal.timeout(30000) });
+    assert.equal(robots.status, 200);
+    assert((await robots.text()).includes(fs.readFileSync(files.get("/robots.txt"), "utf8")));
+    for (const host of ["http://sonicator.app", "https://www.sonicator.app", "http://www.sonicator.app"]) {
+      const path = "/manual/?source=check";
+      const r = await fetch(host + path, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+      assert.equal(r.status, 301);
+      assert.equal(r.headers.get("location"), origin + path);
+    }
     await Promise.all(Array.from({ length: 4 }, async () => {
       while (pages.length) {
         const path = pages.shift();
@@ -49,7 +59,7 @@ try {
         assert.equal(response.status, 200, path);
         assert.equal(response.url, origin + path);
         const html = await response.text();
-        assert(html === fs.readFileSync(files.get(path), "utf8"), "Unexpected live HTML at " + path);
+        assert(html === fs.readFileSync(files.get(path), "utf8"), "Unexpected live content at " + path);
       }
     }));
   }

@@ -107,12 +107,12 @@ h3 {
   width: 34%;
   border-left: 1px solid var(--color-muted);
   padding-left: 3%;
-  font-size: clamp(22px, 2.55vw, 37px);
+  font-size: clamp(22px, 2.15vw, 32px);
   line-height: 1.1;
 }
 small {
   display: block;
-  font-size: 0.57em;
+  font-size: max(15px, 0.6em);
   margin-top: 1em;
   color: var(--color-ink-2);
 }

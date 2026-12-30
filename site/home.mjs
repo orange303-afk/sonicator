@@ -131,7 +131,7 @@ export function home(img, repo, version) {
 <div id="hint" hidden><button aria-label="Close explanation">×</button><div></div></div></div>
 <div class="fallback">${zones.map(([, , , , title, text, path, n]) => `<div><strong>${title}</strong><p>${text}</p>${img(n, title)}${manual(path)}</div>`).join("")}</div>`;
   const cloud = `<div class="map">${img("cloud", "Cloud map of tagged sounds")}<canvas hidden aria-label="Move or tap to magnify nearby points"></canvas></div><p class="caption">Each point is a tagged sound. Move or tap to magnify a cluster of related sounds. <a href="/manual/cloud/#hover">Cloud controls</a></p>`;
-  return `<main><section class="hero"><h1>Find the right<br>sound.</h1><div>A free, open-source sample browser for large libraries.<small>Windows / macOS / Linux</small><small><a href="${repo}/releases/tag/v${version}">What’s new in ${version}</a></small></div></section>
+  return `<main><section class="hero"><h1>Find the right<br>sound.</h1><div>A free, open-source audio sample manager and browser.<small>Find similar sounds, detect BPM and key, and drag samples into your DAW.</small><small>Windows / macOS / Linux</small><small><a href="${repo}/releases/tag/v${version}">What’s new in ${version}</a></small></div></section>
 <section id="explore"><div class="strip">${Object.keys(modes)
     .map(
       (m) =>
